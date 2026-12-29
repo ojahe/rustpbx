@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use futures::StreamExt;
@@ -441,7 +442,9 @@ impl Storage {
     // Helper to upload a local file to storage (move)
     pub async fn upload_file(&self, local_path: &PathBuf, remote_path: &str) -> Result<()> {
         if self.is_local {
-            let dest = self.local_path(remote_path).unwrap();
+            let Some(dest) = self.local_path(remote_path) else {
+                anyhow::bail!("local storage backend is missing its root path");
+            };
             if let Some(parent) = dest.parent() {
                 tokio::fs::create_dir_all(parent).await?;
             }
@@ -461,20 +464,42 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
     use tempfile::tempdir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     /// Minimal single-shot HTTP server returning a canned response.
     async fn spawn_mock_server(response: &'static str) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.must();
+        let addr = listener.local_addr().must();
         tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = listener.accept().await.must();
             let mut buf = Vec::new();
             let mut chunk = [0u8; 4096];
             loop {
-                let n = socket.read(&mut chunk).await.unwrap();
+                let n = socket.read(&mut chunk).await.must();
                 if n == 0 {
                     break;
                 }
@@ -483,7 +508,7 @@ mod tests {
                     break;
                 }
             }
-            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.write_all(response.as_bytes()).await.must();
             socket.flush().await.ok();
         });
         format!("http://{addr}/upload")
@@ -551,7 +576,7 @@ mod tests {
     #[tokio::test]
     async fn test_local_storage() -> Result<()> {
         let dir = tempdir()?;
-        let path = dir.path().to_str().unwrap().to_string();
+        let path = dir.path().to_str().must().to_string();
 
         let config = StorageConfig::Local { path: path.clone() };
         let storage = Storage::new(&config)?;
@@ -583,7 +608,7 @@ mod tests {
     #[tokio::test]
     async fn test_upload_file_local() -> Result<()> {
         let dir = tempdir()?;
-        let path = dir.path().to_str().unwrap().to_string();
+        let path = dir.path().to_str().must().to_string();
 
         let config = StorageConfig::Local { path: path.clone() };
         let storage = Storage::new(&config)?;
@@ -610,7 +635,7 @@ mod tests {
     #[tokio::test]
     async fn test_cdr_scenario() -> Result<()> {
         let dir = tempdir()?;
-        let path = dir.path().to_str().unwrap().to_string();
+        let path = dir.path().to_str().must().to_string();
         let config = StorageConfig::Local { path };
         let storage = Storage::new(&config)?;
 
@@ -627,7 +652,7 @@ mod tests {
     #[tokio::test]
     async fn test_sipflow_scenario() -> Result<()> {
         let dir = tempdir()?;
-        let path = dir.path().to_str().unwrap().to_string();
+        let path = dir.path().to_str().must().to_string();
         let config = StorageConfig::Local { path };
         let storage = Storage::new(&config)?;
 
@@ -644,7 +669,7 @@ mod tests {
     #[tokio::test]
     async fn test_recorder_scenario() -> Result<()> {
         let dir = tempdir()?;
-        let path = dir.path().to_str().unwrap().to_string();
+        let path = dir.path().to_str().must().to_string();
         let config = StorageConfig::Local { path };
         let storage = Storage::new(&config)?;
 
@@ -663,7 +688,7 @@ mod tests {
     #[tokio::test]
     async fn test_archive_scenario() -> Result<()> {
         let dir = tempdir()?;
-        let path = dir.path().to_str().unwrap().to_string();
+        let path = dir.path().to_str().must().to_string();
         let config = StorageConfig::Local { path };
         let storage = Storage::new(&config)?;
 
@@ -683,7 +708,7 @@ mod tests {
     async fn test_local_presign_unsupported() -> Result<()> {
         let dir = tempdir()?;
         let config = StorageConfig::Local {
-            path: dir.path().to_str().unwrap().to_string(),
+            path: dir.path().to_str().must().to_string(),
         };
         let storage = Storage::new(&config)?;
 

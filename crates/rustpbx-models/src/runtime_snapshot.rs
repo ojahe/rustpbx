@@ -88,13 +88,35 @@ impl MigrationTrait for Migration {
 
 #[cfg(test)]
 mod tests {
+
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
     use super::*;
     use sea_orm::{ActiveModelTrait, Database, NotSet, Set};
 
     #[tokio::test]
     async fn snapshot_roundtrip() {
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        Migration.up(&SchemaManager::new(&db)).await.unwrap();
+        let db = Database::connect("sqlite::memory:").await.must();
+        Migration.up(&SchemaManager::new(&db)).await.must();
         ActiveModel {
             id: NotSet,
             kind: Set("locator".to_string()),
@@ -108,12 +130,12 @@ mod tests {
         }
         .insert(&db)
         .await
-        .unwrap();
-        let rows = Entity::find().all(&db).await.unwrap();
+        .must();
+        let rows = Entity::find().all(&db).await.must();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].num1, 12);
         assert_eq!(
-            rows[0].data.as_ref().unwrap().get("WSS").and_then(|v| v.as_i64()),
+            rows[0].data.as_ref().must().get("WSS").and_then(|v| v.as_i64()),
             Some(3)
         );
     }

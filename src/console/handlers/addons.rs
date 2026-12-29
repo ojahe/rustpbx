@@ -162,14 +162,19 @@ pub async fn toggle_addon(
         Err(resp) => return resp,
     };
 
-    let proxy_table = ensure_table_mut(&mut doc, "proxy");
+    let proxy_table = match ensure_table_mut(&mut doc, "proxy") {
+        Ok(table) => table,
+        Err(resp) => return resp,
+    };
 
     // Ensure addons array exists
     if !proxy_table.contains_key("addons") || !proxy_table["addons"].is_array() {
         proxy_table["addons"] = Item::Value(Value::Array(Array::new()));
     }
 
-    let addons_array = proxy_table["addons"].as_array_mut().expect("array");
+    let Some(addons_array) = proxy_table["addons"].as_array_mut() else {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "invalid addons configuration");
+    };
 
     if payload.enabled {
         // Add if not exists
@@ -347,7 +352,10 @@ pub(super) fn parse_config_from_str(contents: &str) -> Result<Config, Response> 
     })
 }
 
-fn ensure_table_mut<'doc>(doc: &'doc mut DocumentMut, key: &str) -> &'doc mut Table {
+fn ensure_table_mut<'doc>(
+    doc: &'doc mut DocumentMut,
+    key: &str,
+) -> Result<&'doc mut Table, Response> {
     let needs_init = doc
         .as_table()
         .get(key)
@@ -361,7 +369,12 @@ fn ensure_table_mut<'doc>(doc: &'doc mut DocumentMut, key: &str) -> &'doc mut Ta
     doc.as_table_mut()
         .get_mut(key)
         .and_then(Item::as_table_mut)
-        .expect("table")
+        .ok_or_else(|| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("invalid configuration table: {key}"),
+            )
+        })
 }
 
 fn license_status_label(status: &crate::license::LicenseStatus) -> String {

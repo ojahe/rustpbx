@@ -8,6 +8,14 @@ fn main() {
         env!("CARGO_PKG_VERSION")
     );
 
+    // The debug async main future is larger than the Windows default 1 MB
+    // thread stack. Match the 8 MB stacks already used by the tokio workers.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        println!("cargo:rustc-link-arg=/STACK:8388608");
+    }
+
     if env::var("PROFILE").as_deref() != Ok("release") {
         let commercial = if env::var_os("CARGO_FEATURE_COMMERCE").is_some() {
             "commerce"

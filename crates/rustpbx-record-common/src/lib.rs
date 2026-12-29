@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Shared recording primitives.
 //!
 //! Both recording pipelines depend on this crate:

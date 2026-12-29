@@ -404,21 +404,43 @@ fn json_path<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a serde_j
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     /// Minimal single-shot HTTP server. Returns the raw request bytes captured
     /// and a canned response string.
     async fn spawn_mock_server(response: &'static str) -> (String, tokio::task::JoinHandle<Vec<u8>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.must();
+        let addr = listener.local_addr().must();
         let url = format!("http://{}/upload", addr);
         let handle = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = listener.accept().await.must();
             let mut buf = Vec::new();
             let mut chunk = [0u8; 4096];
             let header_end = loop {
-                let n = socket.read(&mut chunk).await.unwrap();
+                let n = socket.read(&mut chunk).await.must();
                 if n == 0 {
                     break buf.len();
                 }
@@ -438,13 +460,13 @@ mod tests {
                 .unwrap_or(0);
             let total = header_end + content_length;
             while buf.len() < total {
-                let n = socket.read(&mut chunk).await.unwrap();
+                let n = socket.read(&mut chunk).await.must();
                 if n == 0 {
                     break;
                 }
                 buf.extend_from_slice(&chunk[..n]);
             }
-            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.write_all(response.as_bytes()).await.must();
             socket.flush().await.ok();
             buf
         });
@@ -458,7 +480,7 @@ mod tests {
     }
 
     fn request_body(raw: &[u8]) -> String {
-        let pos = find_subslice(raw, b"\r\n\r\n").expect("headers terminator");
+        let pos = find_subslice(raw, b"\r\n\r\n").must();
         String::from_utf8_lossy(&raw[pos + 4..]).to_string()
     }
 
@@ -487,18 +509,18 @@ mod tests {
             response_url_path: Some("data.url".to_string()),
             ..Default::default()
         };
-        let uploader = HttpUploader::new(cfg).unwrap();
+        let uploader = HttpUploader::new(cfg).must();
         let result = uploader
             .upload_bytes(&UploadRequest::new("gift/a.wav", Bytes::from_static(b"hello")))
             .await
-            .unwrap();
+            .must();
 
         assert_eq!(
             result.url.as_deref(),
             Some("https://cdn.example.com/a.wav")
         );
 
-        let raw = handle.await.unwrap();
+        let raw = handle.await.must();
         let head = String::from_utf8_lossy(&raw);
         assert!(head.starts_with("POST /upload/gift/a.wav HTTP/1.1"));
         let body = request_body(&raw);
@@ -525,15 +547,15 @@ mod tests {
             )])),
             ..Default::default()
         };
-        let uploader = HttpUploader::new(cfg).unwrap();
+        let uploader = HttpUploader::new(cfg).must();
         let mut req = UploadRequest::new("cdr/1.json", Bytes::from_static(b"{\"a\":1}"));
         req.vars
             .insert("call_id".to_string(), "abc".to_string());
-        let result = uploader.upload_bytes(&req).await.unwrap();
+        let result = uploader.upload_bytes(&req).await.must();
 
         assert_eq!(result.url.as_deref(), Some(url.as_str()));
 
-        let raw = handle.await.unwrap();
+        let raw = handle.await.must();
         let head = String::from_utf8_lossy(&raw);
         assert!(head.contains("authorization: Bearer abc") || head.contains("Authorization: Bearer abc"));
         let body = request_body(&raw);
@@ -551,11 +573,11 @@ mod tests {
             url: format!("{url}/{{key}}"),
             ..Default::default()
         };
-        let uploader = HttpUploader::new(cfg).unwrap();
+        let uploader = HttpUploader::new(cfg).must();
         let result = uploader
             .upload_bytes(&UploadRequest::new("x/y.wav", Bytes::from_static(b"z")))
             .await
-            .unwrap();
+            .must();
         assert_eq!(result.url.as_deref(), Some(format!("{url}/x/y.wav").as_str()));
     }
 
@@ -572,7 +594,7 @@ mod tests {
             response_url_path: Some("data.url".to_string()),
             ..Default::default()
         };
-        let uploader = HttpUploader::new(cfg).unwrap();
+        let uploader = HttpUploader::new(cfg).must();
         let err = uploader
             .upload_bytes(&UploadRequest::new("k", Bytes::from_static(b"z")))
             .await
@@ -589,7 +611,7 @@ mod tests {
             url,
             ..Default::default()
         };
-        let uploader = HttpUploader::new(cfg).unwrap();
+        let uploader = HttpUploader::new(cfg).must();
         let err = uploader
             .upload_bytes(&UploadRequest::new("k", Bytes::from_static(b"z")))
             .await

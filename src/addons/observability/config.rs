@@ -15,6 +15,26 @@ pub struct MetricsConfig {
     pub token: Option<String>,
     #[serde(default = "default_healthz_path")]
     pub healthz_path: String,
+    /// Optional OTLP/HTTP JSON metrics collector endpoint (for example
+    /// `http://127.0.0.1:4318/v1/metrics`). OTLP export is disabled when unset.
+    #[serde(default)]
+    pub otlp_endpoint: Option<String>,
+    /// OTLP push interval in seconds (minimum 1).
+    #[serde(default = "default_otlp_interval_secs")]
+    pub otlp_interval_secs: u64,
+    /// OTLP request timeout in seconds (minimum 1).
+    #[serde(default = "default_otlp_timeout_secs")]
+    pub otlp_timeout_secs: u64,
+}
+
+impl MetricsConfig {
+    /// Trimmed, non-empty OTLP endpoint if OTLP export is configured.
+    pub fn otlp_endpoint(&self) -> Option<&str> {
+        self.otlp_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|endpoint| !endpoint.is_empty())
+    }
 }
 
 impl Default for MetricsConfig {
@@ -24,6 +44,9 @@ impl Default for MetricsConfig {
             path: default_metrics_path(),
             token: None,
             healthz_path: default_healthz_path(),
+            otlp_endpoint: None,
+            otlp_interval_secs: default_otlp_interval_secs(),
+            otlp_timeout_secs: default_otlp_timeout_secs(),
         }
     }
 }
@@ -38,4 +61,48 @@ fn default_metrics_path() -> String {
 
 fn default_healthz_path() -> String {
     "/healthz".to_string()
+}
+
+fn default_otlp_interval_secs() -> u64 {
+    15
+}
+
+fn default_otlp_timeout_secs() -> u64 {
+    5
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_disable_otlp_export() {
+        let config = MetricsConfig::default();
+        assert!(config.otlp_endpoint().is_none());
+        assert_eq!(config.otlp_interval_secs, 15);
+        assert_eq!(config.otlp_timeout_secs, 5);
+    }
+
+    #[test]
+    fn parses_otlp_endpoint_and_interval_with_defaults() {
+        let config: MetricsConfig = toml::from_str(
+            "enabled = true\notlp_endpoint = \" http://127.0.0.1:4318/v1/metrics \"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config.otlp_endpoint(),
+            Some("http://127.0.0.1:4318/v1/metrics")
+        );
+        assert_eq!(config.otlp_interval_secs, 15);
+        assert_eq!(config.otlp_timeout_secs, 5);
+        assert_eq!(config.path, "/metrics");
+
+        let config: MetricsConfig = toml::from_str(
+            "otlp_endpoint = \"\"\notlp_interval_secs = 30\notlp_timeout_secs = 0\n",
+        )
+        .unwrap();
+        assert!(config.otlp_endpoint().is_none());
+        assert_eq!(config.otlp_interval_secs, 30);
+        assert_eq!(config.otlp_timeout_secs, 0);
+    }
 }

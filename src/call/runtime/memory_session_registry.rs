@@ -184,6 +184,19 @@ impl SessionRegistry for MemorySessionRegistry {
     async fn lookup(&self, call_id: &str) -> Option<SessionInfo> {
         self.sessions.get(call_id).map(|e| e.info.clone())
     }
+
+    async fn live_nodes(&self) -> Result<Vec<String>, RegistryError> {
+        let now = Instant::now();
+        let mut nodes: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|entry| now.duration_since(entry.last_update) <= self.ttl)
+            .map(|entry| entry.info.node_id.clone())
+            .collect();
+        nodes.sort();
+        nodes.dedup();
+        Ok(nodes)
+    }
 }
 
 #[cfg(test)]

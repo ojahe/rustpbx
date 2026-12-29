@@ -359,6 +359,19 @@ impl MediaRecorder for SipflowRecorder {
     }
 }
 
+/// Non-blocking tap copy of one captured RTP packet, used by external
+/// consumers such as SIPREC RTP relays without touching the primary recorder.
+#[derive(Debug, Clone)]
+pub struct RtpTapPacket {
+    pub channel: CaptureChannel,
+    pub payload_type: u8,
+    pub sequence_number: u16,
+    pub timestamp: u32,
+    pub ssrc: u32,
+    pub marker: bool,
+    pub payload: Vec<u8>,
+}
+
 enum RecorderCommand {
     SetRecorder {
         recorder: Box<dyn MediaRecorder>,
@@ -372,6 +385,9 @@ enum RecorderCommand {
     Resume,
     StopRecorder {
         reply: oneshot::Sender<RecordingCompletion>,
+    },
+    AddRtpTap {
+        sink: mpsc::Sender<RtpTapPacket>,
     },
 }
 
@@ -490,6 +506,12 @@ impl RecorderHandle {
         response
             .await
             .map_err(|_| anyhow!("recording task stopped"))?
+    }
+
+    pub(crate) fn add_rtp_tap(&self, sink: mpsc::Sender<RtpTapPacket>) -> Result<()> {
+        self.tx
+            .send(RecorderCommand::AddRtpTap { sink })
+            .map_err(|_| anyhow!("recording task stopped"))
     }
 }
 
@@ -615,6 +637,7 @@ struct RecorderTask {
     command_rx: mpsc::UnboundedReceiver<RecorderCommand>,
     recorder_finished_tx: mpsc::UnboundedSender<RecordingCompletion>,
     recorder: Option<Box<dyn MediaRecorder>>,
+    rtp_taps: Vec<mpsc::Sender<RtpTapPacket>>,
     paused: bool,
     deadline: Option<tokio::time::Instant>,
 }
@@ -631,6 +654,7 @@ impl RecorderTask {
             command_rx,
             recorder_finished_tx,
             recorder: None,
+            rtp_taps: Vec::new(),
             paused: false,
             deadline: None,
         }
@@ -688,6 +712,10 @@ impl RecorderTask {
                         RecorderCommand::StopRecorder { reply } => {
                             let _ = reply.send(self.finalize_recorder(&mut video_rx).await);
                         }
+                        RecorderCommand::AddRtpTap { sink } => {
+                            self.rtp_taps.retain(|tap| !tap.is_closed());
+                            self.rtp_taps.push(sink);
+                        }
                     }
                 }
                 _ = wait_for_deadline(self.deadline), if self.deadline.is_some() => {
@@ -695,7 +723,10 @@ impl RecorderTask {
                 }
                 captured = self.rtp_rx.recv() => {
                     match captured {
-                        Some(captured) => self.write_rtp(&captured).await,
+                        Some(captured) => {
+                            self.forward_rtp_taps(&captured);
+                            self.write_rtp(&captured).await;
+                        }
                         None => {
                             self.finish_recorder(&mut video_rx).await;
                             return;
@@ -704,7 +735,10 @@ impl RecorderTask {
                 }
                 captured = recv_video_capture(&mut video_rx) => {
                     match captured {
-                        Some(captured) => self.write_rtp(&captured).await,
+                        Some(captured) => {
+                            self.forward_rtp_taps(&captured);
+                            self.write_rtp(&captured).await;
+                        }
                         None => {
                             // Video channel closed (task shutdown); drop the
                             // branch but keep draining audio/commands.
@@ -714,6 +748,26 @@ impl RecorderTask {
                 }
             }
         }
+    }
+
+    fn forward_rtp_taps(&mut self, captured: &CapturedRtp) {
+        if self.rtp_taps.is_empty() {
+            return;
+        }
+        let header = &captured.packet.header;
+        let tap = RtpTapPacket {
+            channel: captured.channel,
+            payload_type: header.payload_type,
+            sequence_number: header.sequence_number,
+            timestamp: header.timestamp,
+            ssrc: header.ssrc,
+            marker: header.marker,
+            payload: captured.packet.payload.to_vec(),
+        };
+        self.rtp_taps.retain(|sink| {
+            let _ = sink.try_send(tap.clone());
+            !sink.is_closed()
+        });
     }
 
     async fn finish_recorder(&mut self, video_rx: &mut Option<mpsc::Receiver<CapturedRtp>>) {
@@ -3347,6 +3401,15 @@ impl RecordingSession {
     /// call is held). `None` until [`Self::setup_recorder_task`] ran.
     pub fn capture_sender(&self) -> Option<RecorderSender> {
         self.capture_sender.clone()
+    }
+
+    /// Register an additional non-blocking RTP tap consumer (used by SIPREC
+    /// relays). Slow or closed taps drop packets without affecting recording.
+    pub fn add_rtp_tap(&self, sink: mpsc::Sender<RtpTapPacket>) -> Result<()> {
+        self.recorder_handle
+            .as_ref()
+            .ok_or_else(|| anyhow!("recording task is unavailable"))?
+            .add_rtp_tap(sink)
     }
 
     /// Install a recorder into the capture task without awaiting disk initialization.

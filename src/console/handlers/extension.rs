@@ -1,6 +1,7 @@
 use crate::call::Location;
-use crate::console::config_helpers::{bad_request, find_or_404, internal_error};
+use crate::console::config_helpers::{bad_request, internal_error};
 use crate::console::handlers::forms::{self, ExtensionPayload, ListQuery};
+use crate::console::tenant;
 use crate::console::{ConsoleState, middleware::AuthRequired};
 use crate::models::{
     department::{Column as DepartmentColumn, Entity as DepartmentEntity},
@@ -268,6 +269,129 @@ pub fn api_urls() -> Router<Arc<ConsoleState>> {
             get(reveal_extension_sip_password),
         )
         .route("/extensions/import", post(csv_import_extensions))
+        .route(
+            "/extensions/{id}/provisioning",
+            get(extension_provisioning),
+        )
+}
+
+fn render_qr_svg(text: &str) -> Result<String, String> {
+    let code = qrcodegen::QrCode::encode_text(text, qrcodegen::QrCodeEcc::Medium)
+        .map_err(|err| format!("failed to encode provisioning QR: {err:?}"))?;
+    let border = 4i32;
+    let size = code.size() + border * 2;
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {size} {size}\" shape-rendering=\"crispEdges\"><rect width=\"{size}\" height=\"{size}\" fill=\"#fff\"/><path fill=\"#000\" d=\""
+    );
+    for y in 0..code.size() {
+        for x in 0..code.size() {
+            if code.get_module(x, y) {
+                svg.push_str(&format!("M{0},{1}h1v1h-1z", x + border, y + border));
+            }
+        }
+    }
+    svg.push_str("\"/></svg>");
+    Ok(svg)
+}
+
+/// Build the SIP provisioning document (credentials + server + QR) for a
+/// device to auto-configure. QR encodes the JSON payload so a scanner can
+/// populate username/password/server/transport in one shot.
+fn build_provisioning_document(
+    realm: &str,
+    model: &crate::models::extension::Model,
+    udp_port: Option<u16>,
+    tls_port: Option<u16>,
+    ws_port: Option<u16>,
+) -> Result<serde_json::Value, String> {
+    let udp_port = udp_port.unwrap_or(5060);
+    let (transport, port) = if let Some(port) = tls_port {
+        ("tls", port)
+    } else if let Some(port) = ws_port {
+        ("wss", port)
+    } else {
+        ("udp", udp_port)
+    };
+    let server = format!("sip:{}:{}", realm, udp_port);
+    let provisioning_uri = format!("sip:{}@{}", model.extension, realm);
+    let payload = json!({
+        "protocol": "sip",
+        "extension": model.extension,
+        "username": model.extension,
+        "password": model.sip_password,
+        "realm": realm,
+        "server": server,
+        "transport": transport,
+        "port": port,
+        "provisioning_uri": provisioning_uri,
+    });
+    let payload_text = payload.to_string();
+    let qr_svg = render_qr_svg(&payload_text)?;
+    let qr_svg_data_uri = format!(
+        "data:image/svg+xml;base64,{}",
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, qr_svg.as_bytes())
+    );
+    let enabled = model.status.as_deref() != Some("disabled") && !model.login_disabled;
+    Ok(json!({
+        "id": model.id,
+        "tenant_id": model.tenant_id,
+        "extension": model.extension,
+        "display_name": model.display_name,
+        "email": model.email,
+        "enabled": enabled,
+        "realm": realm,
+        "sip_username": model.extension,
+        "sip_password": model.sip_password,
+        "server": server,
+        "transport": transport,
+        "port": port,
+        "provisioning_uri": provisioning_uri,
+        "qr_payload": payload_text,
+        "qr_svg": qr_svg,
+        "qr_svg_data_uri": qr_svg_data_uri,
+    }))
+}
+
+/// `GET /api/extensions/{id}/provisioning` — SIP account provisioning
+/// document with credentials, server address and a scannable QR code.
+async fn extension_provisioning(
+    AxumPath(id): AxumPath<i64>,
+    State(state): State<Arc<ConsoleState>>,
+    AuthRequired(user): AuthRequired,
+) -> Response {
+    if let Err(resp) = state.require_permission(&user, "extensions", "read").await {
+        return resp;
+    }
+    let tenant_id = tenant::user_tenant_id(&user);
+    let model = match ExtensionEntity::find()
+        .filter(ExtensionColumn::Id.eq(id))
+        .filter(ExtensionColumn::TenantId.eq(tenant_id))
+        .one(state.db())
+        .await
+    {
+        Ok(Some(model)) => model,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"message": "Extension not found"})),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            warn!("failed to load extension {} for provisioning: {}", id, err);
+            return internal_error(err.to_string());
+        }
+    };
+    let realm = resolve_default_realm(&state);
+    let proxy = state.app_state().map(|app| app.config().proxy.clone());
+    let (udp_port, tls_port, ws_port) = match proxy.as_ref() {
+        Some(proxy) => (proxy.udp_port, proxy.tls_port, proxy.ws_port),
+        None => (None, None, None),
+    };
+    match build_provisioning_document(&realm, &model, udp_port, tls_port, ws_port) {
+        Ok(document) => Json(document).into_response(),
+        Err(err) => internal_error(err),
+    }
 }
 
 /// Reveal the stored SIP password for one extension. Gated by
@@ -281,9 +405,16 @@ async fn reveal_extension_sip_password(
     if let Err(resp) = state.require_permission(&user, "extensions", "read").await {
         return resp;
     }
-    match ExtensionEntity::find_by_id(id).one(state.db()).await {
+    let tenant_id = tenant::user_tenant_id(&user);
+    match ExtensionEntity::find()
+        .filter(ExtensionColumn::Id.eq(id))
+        .filter(ExtensionColumn::TenantId.eq(tenant_id))
+        .one(state.db())
+        .await
+    {
         Ok(Some(model)) => Json(json!({
             "id": model.id,
+            "tenant_id": model.tenant_id,
             "sip_password": model.sip_password,
         }))
         .into_response(),
@@ -303,8 +434,9 @@ async fn reveal_extension_sip_password(
     }
 }
 
-async fn build_filters(state: Arc<ConsoleState>) -> serde_json::Value {
+async fn build_filters(state: Arc<ConsoleState>, tenant_id: i64) -> serde_json::Value {
     let departments = match DepartmentEntity::find()
+        .filter(DepartmentColumn::TenantId.eq(tenant_id))
         .order_by_asc(DepartmentColumn::Name)
         .all(state.db())
         .await
@@ -319,6 +451,7 @@ async fn build_filters(state: Arc<ConsoleState>) -> serde_json::Value {
     let statuses = match ExtensionEntity::find()
         .select_only()
         .column(ExtensionColumn::Status)
+        .filter(ExtensionColumn::TenantId.eq(tenant_id))
         .distinct()
         .into_tuple::<Option<String>>()
         .all(state.db())
@@ -383,11 +516,12 @@ async fn page_extensions(
         return resp;
     }
     let current_user = state.build_current_user_ctx(&user).await;
+    let tenant_id = tenant::user_tenant_id(&user);
     state.render_with_headers(
         "console/extensions.html",
         json!({
             "nav_active": "extensions",
-            "filters": build_filters(state.clone()).await,
+            "filters": build_filters(state.clone(), tenant_id).await,
             "create_url": state.url_for("/extensions/new"),
             "current_user": current_user,
         }),
@@ -407,8 +541,10 @@ async fn page_extension_detail(
         return resp;
     }
     let db = state.db();
+    let tenant_id = tenant::user_tenant_id(&user);
 
-    let (model, departments) = match ExtensionEntity::find_by_id_with_departments(db, id).await {
+    let (model, departments) =
+        match ExtensionEntity::find_by_id_with_departments(db, id, tenant_id).await {
         Ok(Some((model, departments))) => (model, departments),
         Ok(None) => {
             return (
@@ -446,7 +582,7 @@ async fn page_extension_detail(
             "nav_active": "extensions",
             "model": model_json,
             "departments": departments,
-            "filters": build_filters(state.clone()).await,
+            "filters": build_filters(state.clone(), tenant_id).await,
             "create_url": state.url_for("/extensions/new"),
             "registration_info": locator_info,
             "forwarding_catalog": forwarding_catalog,
@@ -467,11 +603,12 @@ async fn page_extension_create(
     }
     let forwarding_catalog = build_forwarding_catalog(&state).await;
     let current_user = state.build_current_user_ctx(&user).await;
+    let tenant_id = tenant::user_tenant_id(&user);
     state.render_with_headers(
         "console/extension_detail.html",
         json!({
             "nav_active": "extensions",
-            "filters": build_filters(state.clone()).await,
+            "filters": build_filters(state.clone(), tenant_id).await,
             "create_url": state.url_for("/extensions/new"),
             "registration_info": ExtensionLocatorSummary::default(),
             "forwarding_catalog": forwarding_catalog,
@@ -491,14 +628,26 @@ async fn create_extension(
         return resp;
     }
     let db = state.db();
+    let tenant_id = tenant::user_tenant_id(&user);
     let extension = match payload.extension {
         Some(ref ext) if !ext.is_empty() => ext,
         _ => {
             return bad_request("Extension is required");
         }
     };
+    let department_ids = match tenant::validate_tenant_departments(
+        db,
+        tenant_id,
+        payload.department_ids.as_deref().unwrap_or(&[]),
+    )
+    .await
+    {
+        Ok(ids) => ids,
+        Err(resp) => return resp,
+    };
     let now = chrono::Utc::now();
     let active = ExtensionActiveModel {
+        tenant_id: Set(tenant_id),
         extension: Set(extension.clone()),
         display_name: Set(payload.display_name),
         email: Set(payload.email),
@@ -526,22 +675,36 @@ async fn create_extension(
             return internal_error(err.to_string());
         }
     };
-    if let Err(e) = txn.commit().await {
-        warn!("failed to commit extension transaction: {}", e);
-        return internal_error(e.to_string());
-    }
-
-    if let Some(ref dept_ids) = payload.department_ids
-        && let Err(err) = ExtensionEntity::replace_departments(db, model.id, dept_ids).await
+    if let Err(err) =
+        ExtensionEntity::replace_departments(&txn, model.id, tenant_id, &department_ids).await
     {
         warn!(
             "failed to set departments for extension {}: {}",
             model.id, err
         );
+        let _ = txn.rollback().await;
         return internal_error(err.to_string());
     }
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        "POST /extensions",
+        &format!("/extensions/{}", model.id),
+        json!({"id": model.id, "extension": model.extension}),
+    )
+    .await
+    {
+        warn!("failed to audit extension create: {}", err);
+        let _ = txn.rollback().await;
+        return internal_error(format!("Failed to record audit entry: {}", err));
+    }
+    if let Err(e) = txn.commit().await {
+        warn!("failed to commit extension transaction: {}", e);
+        return internal_error(e.to_string());
+    }
 
-    // Notify addons that an extension was created.
+    // Notify addons that an extension was created (after the commit so the
+    // row is visible; the audit row was written atomically with it).
     if let Some(app_state) = state.app_state() {
         app_state
             .addon_registry
@@ -549,7 +712,7 @@ async fn create_extension(
             .await;
     }
 
-    Json(json!({"status": "ok", "id": model.id})).into_response()
+    tenant::mark_audited(Json(json!({"status": "ok", "id": model.id})).into_response())
 }
 
 async fn query_extensions(
@@ -561,9 +724,10 @@ async fn query_extensions(
         return resp;
     }
     let db = state.db();
+    let tenant_id = tenant::user_tenant_id(&user);
     let (_, per_page) = payload.normalize();
 
-    let mut selector = ExtensionEntity::find();
+    let mut selector = ExtensionEntity::find().filter(ExtensionColumn::TenantId.eq(tenant_id));
     if let Some(filters) = &payload.filters {
         if let Some(ref q_raw) = filters.q {
             let trimmed = q_raw.trim();
@@ -589,6 +753,7 @@ async fn query_extensions(
                         Expr::col(ExtensionDepartmentColumn::DepartmentId)
                             .is_in(department_ids.clone()),
                     )
+                    .and_where(Expr::col(ExtensionDepartmentColumn::TenantId).eq(tenant_id))
                     .group_by_col(ExtensionDepartmentColumn::ExtensionId)
                     .and_having(
                         Expr::col(ExtensionDepartmentColumn::DepartmentId)
@@ -742,10 +907,32 @@ async fn update_extension(
         return resp;
     }
     let db = state.db();
-    let model = find_or_404!(ExtensionEntity, id, db, "Extension");
+    let tenant_id = tenant::user_tenant_id(&user);
+    let model = match ExtensionEntity::find()
+        .filter(ExtensionColumn::Id.eq(id))
+        .filter(ExtensionColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(model)) => model,
+        Ok(None) => return tenant::tenant_not_found("Extension"),
+        Err(err) => {
+            warn!(%err, id, "failed to load extension for update");
+            return internal_error(format!("Failed to load Extension: {}", err));
+        }
+    };
 
     // Capture the original extension before model is consumed.
     let current_ext = model.extension.clone();
+
+    let department_ids = if let Some(ref dept_ids) = payload.department_ids {
+        match tenant::validate_tenant_departments(db, tenant_id, dept_ids).await {
+            Ok(ids) => Some(ids),
+            Err(resp) => return resp,
+        }
+    } else {
+        None
+    };
 
     let mut active: ExtensionActiveModel = model.into();
     if let Some(ref extension) = payload.extension {
@@ -783,23 +970,47 @@ async fn update_extension(
     }
     active.updated_at = Set(chrono::Utc::now());
 
-    if let Err(err) = active.update(db).await {
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
+        Err(err) => return internal_error(err.to_string()),
+    };
+    if let Err(err) = active.update(&txn).await {
         warn!("failed to update extension {}: {}", id, err);
+        let _ = txn.rollback().await;
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"message": err.to_string()})),
         )
             .into_response();
     }
-    if let Some(ref dept_ids) = payload.department_ids
-        && let Err(err) = ExtensionEntity::replace_departments(db, id, dept_ids).await
+    if let Some(ref dept_ids) = department_ids
+        && let Err(err) =
+            ExtensionEntity::replace_departments(&txn, id, tenant_id, dept_ids).await
     {
         warn!("failed to update departments for extension {}: {}", id, err);
+        let _ = txn.rollback().await;
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"message": err.to_string()})),
         )
             .into_response();
+    }
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        "PATCH /extensions/{id}",
+        &format!("/extensions/{}", id),
+        json!({"id": id}),
+    )
+    .await
+    {
+        warn!("failed to audit extension update {}: {}", id, err);
+        let _ = txn.rollback().await;
+        return internal_error(format!("Failed to record audit entry: {}", err));
+    }
+    if let Err(err) = txn.commit().await {
+        warn!("failed to commit extension update {}: {}", id, err);
+        return internal_error(err.to_string());
     }
 
     // Notify addons that an extension was updated.
@@ -813,7 +1024,7 @@ async fn update_extension(
         }
     }
 
-    Json(json!({"status": "ok"})).into_response()
+    tenant::mark_audited(Json(json!({"status": "ok"})).into_response())
 }
 
 async fn delete_extension(
@@ -828,37 +1039,72 @@ async fn delete_extension(
         return resp;
     }
     let db = state.db();
+    let tenant_id = tenant::user_tenant_id(&user);
 
-    // Resolve extension number before deletion for addon hooks.
-    let ext_number = ExtensionEntity::find_by_id(id)
+    // Resolve extension number before deletion for addon hooks; a row owned by
+    // another tenant is reported as not found.
+    let ext_number = match ExtensionEntity::find()
+        .filter(ExtensionColumn::Id.eq(id))
+        .filter(ExtensionColumn::TenantId.eq(tenant_id))
         .one(db)
         .await
-        .ok()
-        .flatten()
-        .map(|m| m.extension)
-        .unwrap_or_default();
-
-    match ExtensionEntity::delete_by_id(id).exec(db).await {
-        Ok(r) => {
-            if !ext_number.is_empty() {
-                if let Some(app_state) = state.app_state() {
-                    app_state
-                        .addon_registry
-                        .on_extension_deleting(app_state.config(), db, &ext_number)
-                        .await;
-                }
-            }
-            Json(json!({"status": r.rows_affected})).into_response()
+    {
+        Ok(Some(model)) => model.extension,
+        Ok(None) => return tenant::tenant_not_found("Extension"),
+        Err(err) => {
+            warn!(%err, id, "failed to load extension for delete");
+            return internal_error(format!("Failed to load Extension: {}", err));
         }
+    };
+
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
+        Err(err) => return internal_error(err.to_string()),
+    };
+    let deleted = match ExtensionEntity::delete_many()
+        .filter(ExtensionColumn::Id.eq(id))
+        .filter(ExtensionColumn::TenantId.eq(tenant_id))
+        .exec(&txn)
+        .await
+    {
+        Ok(res) => res.rows_affected,
         Err(err) => {
             warn!("failed to delete extension {}: {}", id, err);
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"message": err.to_string()})),
-            )
-                .into_response()
+            let _ = txn.rollback().await;
+            return internal_error(err.to_string());
+        }
+    };
+    if deleted == 0 {
+        let _ = txn.rollback().await;
+        return tenant::tenant_not_found("Extension");
+    }
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        "DELETE /extensions/{id}",
+        &format!("/extensions/{}", id),
+        json!({"id": id, "extension": ext_number}),
+    )
+    .await
+    {
+        warn!("failed to audit extension delete {}: {}", id, err);
+        let _ = txn.rollback().await;
+        return internal_error(format!("Failed to record audit entry: {}", err));
+    }
+    if let Err(err) = txn.commit().await {
+        warn!("failed to commit extension delete {}: {}", id, err);
+        return internal_error(err.to_string());
+    }
+
+    if !ext_number.is_empty() {
+        if let Some(app_state) = state.app_state() {
+            app_state
+                .addon_registry
+                .on_extension_deleting(app_state.config(), db, &ext_number)
+                .await;
         }
     }
+    tenant::mark_audited(Json(json!({"status": "ok", "rows_affected": deleted})).into_response())
 }
 
 fn parse_bool_string(s: &str) -> Option<bool> {
@@ -918,9 +1164,11 @@ pub async fn csv_import_extensions(
         return resp;
     }
     let db = state.db();
+    let tenant_id = tenant::user_tenant_id(&user);
     let now = Utc::now();
 
     let mut existing_extensions: std::collections::HashSet<String> = ExtensionEntity::find()
+        .filter(ExtensionColumn::TenantId.eq(tenant_id))
         .all(db)
         .await
         .unwrap_or_default()
@@ -928,7 +1176,11 @@ pub async fn csv_import_extensions(
         .map(|m| m.extension)
         .collect();
 
-    let all_depts = DepartmentEntity::find().all(db).await.unwrap_or_default();
+    let all_depts = DepartmentEntity::find()
+        .filter(DepartmentColumn::TenantId.eq(tenant_id))
+        .all(db)
+        .await
+        .unwrap_or_default();
     let dept_map: std::collections::HashMap<String, i64> =
         all_depts.iter().map(|d| (d.name.clone(), d.id)).collect();
 
@@ -1077,6 +1329,7 @@ pub async fn csv_import_extensions(
         }
 
         let active = ExtensionActiveModel {
+            tenant_id: Set(tenant_id),
             extension: Set(ext_number.clone()),
             display_name: Set(display_name),
             email: Set(email),
@@ -1095,31 +1348,23 @@ pub async fn csv_import_extensions(
             ..Default::default()
         };
 
-        match active.insert(db).await {
-            Ok(model) => {
-                if !dept_ids.is_empty() {
-                    if let Err(err) =
-                        ExtensionEntity::replace_departments(db, model.id, &dept_ids).await
-                    {
-                        errors.push(format!(
-                            "Row {}: extension '{}' imported but department assignment failed: {}",
-                            i + 1,
-                            ext_number,
-                            err
-                        ));
-                    }
-                }
-                // Notify addons that an extension was created via CSV import.
-                if let Some(app_state) = state.app_state() {
-                    app_state
-                        .addon_registry
-                        .on_extension_created(app_state.config(), db, &ext_number)
-                        .await;
-                }
-                imported += 1;
-                existing_extensions.insert(ext_number);
+        let txn = match db.begin().await {
+            Ok(txn) => txn,
+            Err(err) => {
+                skipped += 1;
+                errors.push(format!(
+                    "Row {}: extension '{}' failed to start transaction: {}",
+                    i + 1,
+                    ext_number,
+                    err
+                ));
+                continue;
             }
+        };
+        let model = match active.insert(&txn).await {
+            Ok(model) => model,
             Err(e) => {
+                let _ = txn.rollback().await;
                 skipped += 1;
                 errors.push(format!(
                     "Row {}: extension '{}' failed to insert: {}",
@@ -1127,17 +1372,78 @@ pub async fn csv_import_extensions(
                     ext_number,
                     e
                 ));
+                continue;
             }
+        };
+        if !dept_ids.is_empty()
+            && let Err(err) =
+                ExtensionEntity::replace_departments(&txn, model.id, tenant_id, &dept_ids).await
+        {
+            let _ = txn.rollback().await;
+            skipped += 1;
+            errors.push(format!(
+                "Row {}: extension '{}' department assignment failed: {}",
+                i + 1,
+                ext_number,
+                err
+            ));
+            continue;
         }
+        if let Err(err) = tenant::audit_in_tx(
+            &txn,
+            &user,
+            "POST /extensions/import",
+            &format!("/extensions/{}", model.id),
+            json!({"id": model.id, "extension": ext_number, "source": "csv_import"}),
+        )
+        .await
+        {
+            let _ = txn.rollback().await;
+            skipped += 1;
+            errors.push(format!(
+                "Row {}: extension '{}' audit failed: {}",
+                i + 1,
+                ext_number,
+                err
+            ));
+            continue;
+        }
+        if let Err(err) = txn.commit().await {
+            skipped += 1;
+            errors.push(format!(
+                "Row {}: extension '{}' commit failed: {}",
+                i + 1,
+                ext_number,
+                err
+            ));
+            continue;
+        }
+
+        // Notify addons that an extension was created via CSV import.
+        if let Some(app_state) = state.app_state() {
+            app_state
+                .addon_registry
+                .on_extension_created(app_state.config(), db, &ext_number)
+                .await;
+        }
+        imported += 1;
+        existing_extensions.insert(ext_number);
     }
 
-    Json(json!({
+    let response = Json(json!({
         "status": if imported > 0 { "ok" } else { "error" },
         "imported": imported,
         "skipped": skipped,
         "errors": errors,
     }))
-    .into_response()
+    .into_response();
+    if imported > 0 {
+        tenant::mark_audited(response)
+    } else {
+        // Every row failed or was skipped: let the generic audit layer record
+        // the rejected request.
+        response
+    }
 }
 
 #[cfg(test)]
@@ -1154,8 +1460,70 @@ mod tests {
     use serde_json::Value;
     use std::sync::Arc;
 
+    #[tokio::test]
+    async fn extension_provisioning_returns_credentials_and_qr() {
+        let state = setup_state().await;
+        let extension = ExtensionActiveModel {
+            tenant_id: Set(1),
+            extension: Set("1001".to_string()),
+            display_name: Set(Some("Front Desk".to_string())),
+            email: Set(Some("desk@example.com".to_string())),
+            sip_password: Set(Some("secret-123".to_string())),
+            login_disabled: Set(false),
+            voicemail_disabled: Set(false),
+            allow_guest_calls: Set(false),
+            ..Default::default()
+        }
+        .insert(state.db())
+        .await
+        .expect("insert extension");
+        let response =
+            extension_provisioning(AxumPath(extension.id), State(state.clone()), AuthRequired(superuser()))
+                .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &to_bytes(response.into_body(), 1024 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["extension"], "1001");
+        assert_eq!(body["sip_username"], "1001");
+        assert_eq!(body["sip_password"], "secret-123");
+        assert_eq!(body["enabled"], true);
+        assert!(body["provisioning_uri"].as_str().unwrap().starts_with("sip:1001@"));
+        assert_eq!(body["server"], format!("sip:{}:5060", body["realm"].as_str().unwrap()));
+        assert_eq!(body["transport"], "udp");
+        assert_eq!(body["port"], 5060);
+        let payload: Value =
+            serde_json::from_str(body["qr_payload"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["extension"], "1001");
+        assert_eq!(payload["password"], "secret-123");
+        let svg = body["qr_svg"].as_str().unwrap();
+        assert!(svg.starts_with("<svg "));
+        assert!(svg.contains("<path fill=\"#000\""));
+        assert!(body["qr_svg_data_uri"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/svg+xml;base64,"));
+
+        let response = extension_provisioning(
+            AxumPath(999_999),
+            State(state.clone()),
+            AuthRequired(superuser()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let response = extension_provisioning(
+            AxumPath(extension.id),
+            State(state),
+            AuthRequired(unprivileged_user()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
     async fn insert_extension(db: &sea_orm::DatabaseConnection, extension: &str) -> ExtensionModel {
         ExtensionActiveModel {
+            tenant_id: Set(1),
             extension: Set(extension.to_string()),
             login_disabled: Set(false),
             voicemail_disabled: Set(false),
@@ -1173,6 +1541,7 @@ mod tests {
         let db = state.db();
 
         let sales = department::ActiveModel {
+            tenant_id: Set(1),
             name: Set("Sales".to_string()),
             ..Default::default()
         }
@@ -1181,6 +1550,7 @@ mod tests {
         .expect("insert sales department");
 
         let support = department::ActiveModel {
+            tenant_id: Set(1),
             name: Set("Support".to_string()),
             ..Default::default()
         }
@@ -1192,13 +1562,13 @@ mod tests {
         let ext_support = insert_extension(db, "2002").await;
         let ext_both = insert_extension(db, "3003").await;
 
-        ExtensionEntity::replace_departments(db, ext_sales.id, &[sales.id])
+        ExtensionEntity::replace_departments(db, ext_sales.id, 1, &[sales.id])
             .await
             .expect("map sales department");
-        ExtensionEntity::replace_departments(db, ext_support.id, &[support.id])
+        ExtensionEntity::replace_departments(db, ext_support.id, 1, &[support.id])
             .await
             .expect("map support department");
-        ExtensionEntity::replace_departments(db, ext_both.id, &[sales.id, support.id])
+        ExtensionEntity::replace_departments(db, ext_both.id, 1, &[sales.id, support.id])
             .await
             .expect("map both departments");
 
@@ -1410,6 +1780,7 @@ mod tests {
         let state = setup_state().await;
         let db = state.db();
         let _ = department::ActiveModel {
+            tenant_id: Set(1),
             name: Set("Sales".to_string()),
             ..Default::default()
         }
@@ -1417,6 +1788,7 @@ mod tests {
         .await
         .expect("insert sales");
         let _ = department::ActiveModel {
+            tenant_id: Set(1),
             name: Set("Support".to_string()),
             ..Default::default()
         }

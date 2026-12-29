@@ -1,5 +1,5 @@
 use crate::console::middleware::AuthRequired;
-use crate::console::ConsoleState;
+use crate::console::{ConsoleState, tenant};
 use axum::response::IntoResponse;
 use axum::{extract::State, http::HeaderMap, response::Response};
 use chrono::Timelike;
@@ -86,7 +86,7 @@ impl DomainReportParams {
         Some((time - chrono::Duration::seconds(tz_offset)).and_utc())
     }
 
-    pub fn resolve(self) -> crate::report::domain_report::DomainQuery {
+    pub fn resolve(self, tenant_id: i64) -> crate::report::domain_report::DomainQuery {
         let tz = self.tz_offset_secs();
         let now = chrono::Utc::now();
         let to = self
@@ -113,6 +113,7 @@ impl DomainReportParams {
                 .unwrap_or(crate::report::TimeBucket::Day),
             tz_offset_secs: tz,
             direction: self.direction.filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case("any")),
+            tenant_id,
         }
     }
 }
@@ -151,7 +152,7 @@ async fn domain_call(
     if !has_reports_access(&state, &user, false).await {
         return crate::console::config_helpers::permission_denied();
     }
-    let q = params.resolve();
+    let q = params.resolve(tenant::user_tenant_id(&user));
     let db = state.db();
     let series = match crate::report::domain_report::call_series(db, &q).await {
         Ok(s) => s,
@@ -205,7 +206,7 @@ async fn domain_call_export(
     if !has_reports_access(&state, &user, false).await {
         return crate::console::config_helpers::permission_denied();
     }
-    let q = params.resolve();
+    let q = params.resolve(tenant::user_tenant_id(&user));
     let series = crate::report::domain_report::call_series(state.db(), &q)
         .await
         .unwrap_or_default();
@@ -237,7 +238,7 @@ async fn domain_trunk(
     if !has_reports_access(&state, &user, false).await {
         return crate::console::config_helpers::permission_denied();
     }
-    let q = params.resolve();
+    let q = params.resolve(tenant::user_tenant_id(&user));
     match crate::report::domain_report::trunk_report(state.db(), &q).await {
         Ok(rows) => Json(json!({
             "data": rows,
@@ -256,7 +257,7 @@ async fn domain_trunk_export(
     if !has_reports_access(&state, &user, false).await {
         return crate::console::config_helpers::permission_denied();
     }
-    let q = params.resolve();
+    let q = params.resolve(tenant::user_tenant_id(&user));
     let rows = crate::report::domain_report::trunk_report(state.db(), &q)
         .await
         .unwrap_or_default();
@@ -289,7 +290,7 @@ async fn domain_route(
     if !has_reports_access(&state, &user, false).await {
         return crate::console::config_helpers::permission_denied();
     }
-    let q = params.resolve();
+    let q = params.resolve(tenant::user_tenant_id(&user));
     match crate::report::domain_report::route_report(state.db(), &q).await {
         Ok(rows) => Json(json!({
             "data": rows,
@@ -313,7 +314,7 @@ async fn domain_trunk_heat(
         .clone()
         .filter(|g| !g.is_empty())
         .and_then(|g| g.parse::<i64>().ok());
-    let mut q = params.resolve();
+    let mut q = params.resolve(tenant::user_tenant_id(&user));
     // Heatmaps are always weekday × hour-of-day grids.
     q.bucket = crate::report::TimeBucket::Hour;
     match crate::report::domain_report::trunk_heat(state.db(), &q, trunk_id).await {
@@ -334,7 +335,7 @@ async fn domain_route_export(
     if !has_reports_access(&state, &user, false).await {
         return crate::console::config_helpers::permission_denied();
     }
-    let q = params.resolve();
+    let q = params.resolve(tenant::user_tenant_id(&user));
     let rows = crate::report::domain_report::route_report(state.db(), &q)
         .await
         .unwrap_or_default();
@@ -373,7 +374,7 @@ async fn domain_voicemail(
     if !has_reports_access(&state, &user, false).await {
         return crate::console::config_helpers::permission_denied();
     }
-    let q = params.resolve();
+    let q = params.resolve(tenant::user_tenant_id(&user));
     let report = if voicemail_active(&state) {
         crate::report::domain_report::voicemail_report(state.db(), &q).await
     } else {
@@ -397,7 +398,7 @@ async fn domain_voicemail_export(
     if !has_reports_access(&state, &user, false).await {
         return crate::console::config_helpers::permission_denied();
     }
-    let q = params.resolve();
+    let q = params.resolve(tenant::user_tenant_id(&user));
     let (_, trend, boxes) = if voicemail_active(&state) {
         crate::report::domain_report::voicemail_report(state.db(), &q)
             .await
@@ -439,7 +440,7 @@ async fn domain_locator(
     if !has_reports_access(&state, &user, false).await {
         return crate::console::config_helpers::permission_denied();
     }
-    let q = params.resolve();
+    let q = params.resolve(tenant::user_tenant_id(&user));
     let trend = crate::report::domain_report::locator_trend(state.db(), &q)
         .await
         .unwrap_or_default();
@@ -459,7 +460,7 @@ async fn domain_locator_export(
     if !has_reports_access(&state, &user, false).await {
         return crate::console::config_helpers::permission_denied();
     }
-    let q = params.resolve();
+    let q = params.resolve(tenant::user_tenant_id(&user));
     let trend = crate::report::domain_report::locator_trend(state.db(), &q)
         .await
         .unwrap_or_default();

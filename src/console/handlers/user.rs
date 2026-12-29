@@ -49,7 +49,17 @@ async fn load_mfa_user_or_redirect(
     Ok(user)
 }
 
-fn is_secure_request(headers: &HeaderMap) -> bool {
+pub(crate) fn is_secure_request(headers: &HeaderMap) -> bool {
+    // Set by the in-process HTTPS listener after stripping any spoofed value
+    // from the inbound request. Direct TLS termination must mark cookies
+    // `Secure` without requiring `trust_forward_headers` (that switch is about
+    // trusting proxy-supplied client IPs, not the local TLS transport).
+    if headers
+        .get("x-rustpbx-tls")
+        .is_some_and(|value| value == "1")
+    {
+        return true;
+    }
     use crate::handler::middleware::clientaddr;
     if !clientaddr::forwarded_headers_trusted() {
         return false;
@@ -213,10 +223,7 @@ pub async fn login_post(
             }
             let redirect_target = resolve_next_redirect(state.as_ref(), next.clone());
             let mut response = Redirect::to(&redirect_target).into_response();
-            if let Some(header) = state.session_cookie_header(&user, is_secure_request(&headers))
-            {
-                response.headers_mut().append(SET_COOKIE, header);
-            }
+            state.append_login_cookies(&mut response, &user, is_secure_request(&headers));
             response
         }
         Ok(None) => {
@@ -246,7 +253,7 @@ pub async fn login_post(
     }
 }
 
-fn resolve_next_redirect(state: &ConsoleState, next: Option<String>) -> String {
+pub(crate) fn resolve_next_redirect(state: &ConsoleState, next: Option<String>) -> String {
     if let Some(raw) = next {
         let candidate = raw.trim();
         if candidate.starts_with('/') && !candidate.starts_with("//") && !candidate.contains("://")
@@ -483,10 +490,7 @@ pub async fn register_post(
                 info!("created initial superuser account: {}", user.username);
             }
             let mut response = Redirect::to(&state.url_for("/")).into_response();
-            if let Some(header) = state.session_cookie_header(&user, is_secure_request(&headers))
-            {
-                response.headers_mut().append(SET_COOKIE, header);
-            }
+            state.append_login_cookies(&mut response, &user, is_secure_request(&headers));
             response
         }
         Err(err) => {
@@ -685,11 +689,11 @@ pub async fn reset_post(
             match state.update_password(&user, password).await {
                 Ok(updated_user) => {
                     let mut response = Redirect::to(&state.url_for("/")).into_response();
-                    if let Some(header) =
-                        state.session_cookie_header(&updated_user, is_secure_request(&headers))
-                    {
-                        response.headers_mut().append(SET_COOKIE, header);
-                    }
+                    state.append_login_cookies(
+                        &mut response,
+                        &updated_user,
+                        is_secure_request(&headers),
+                    );
                     response
                 }
                 Err(err) => {
@@ -833,9 +837,7 @@ pub async fn login_mfa_post(
     let mut response = Redirect::to(&redirect_target).into_response();
 
     // Add session cookie
-    if let Some(header) = state.session_cookie_header(&user, is_secure_request(&headers)) {
-        response.headers_mut().append(SET_COOKIE, header);
-    }
+    state.append_login_cookies(&mut response, &user, is_secure_request(&headers));
 
     // Clear MFA session cookie
     if let Some(header) = state.clear_mfa_session_cookie(is_secure_request(&headers)) {
@@ -935,10 +937,7 @@ pub async fn login_mfa_enroll_post(
             }
 
             let mut response = Redirect::to(&state.url_for("/")).into_response();
-            if let Some(header) = state.session_cookie_header(&user, is_secure_request(&headers))
-            {
-                response.headers_mut().append(SET_COOKIE, header);
-            }
+            state.append_login_cookies(&mut response, &user, is_secure_request(&headers));
             if let Some(header) = state.clear_mfa_session_cookie(is_secure_request(&headers)) {
                 response.headers_mut().append(SET_COOKIE, header);
             }

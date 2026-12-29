@@ -1,4 +1,5 @@
 use super::locator_db::DbLocator;
+use super::locator_redis::RedisLocator;
 use crate::{
     call::{LOCATOR_EXPIRE_GRACE_SECS, Location},
     config::{LocatorConfig, ProxyConfig},
@@ -1662,7 +1663,7 @@ pub(crate) fn is_local_realm(realm: &str) -> bool {
     false
 }
 
-async fn realm_matches(
+pub(crate) async fn realm_matches(
     locator: &dyn Locator,
     requested_realm: &str,
     candidate_realm: &str,
@@ -1726,6 +1727,22 @@ pub async fn create_locator_with_migrate(
         LocatorConfig::Database { url } => {
             let db_locator = DbLocator::new_with_migrate(url.clone(), migrate).await?;
             Ok(Box::new(db_locator) as Box<dyn Locator>)
+        }
+        LocatorConfig::Redis {
+            url,
+            prefix,
+            ttl_secs,
+        } => {
+            let redis_locator = RedisLocator::new(url, prefix.as_deref(), *ttl_secs)?;
+            // Fail fast when the shared registration store is unreachable:
+            // silently falling back to memory would split cluster state.
+            redis_locator.ping().await?;
+            info!(
+                backend = "redis",
+                prefix = %redis_locator.prefix(),
+                "Locator initialized"
+            );
+            Ok(Box::new(redis_locator) as Box<dyn Locator>)
         }
     }
 }

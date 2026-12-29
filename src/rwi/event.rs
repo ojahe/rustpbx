@@ -1498,7 +1498,8 @@ pub struct RealtimeEvent {
     pub call_id: String,
     /// Event kind: `connected` / `session_ready` / `speech_started` /
     /// `speech_stopped` / `barge_in` / `transcript_delta` / `transcript_final` /
-    /// `function_call` / `error` / `disconnected`.
+    /// `function_call` / `handoff` (transfer-to-human with summary and
+    /// transcript) / `error` / `disconnected`.
     pub kind: String,
     /// Kind-specific payload (e.g. `{"text": …}` for transcripts,
     /// `{"name": …, "arguments": …}` for function calls).

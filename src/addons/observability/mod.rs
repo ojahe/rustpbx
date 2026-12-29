@@ -162,7 +162,17 @@ impl ObservabilityAddon {
     /// Returns `None` when the recorder has not been installed via
     /// [`ObservabilityAddon::install_recorder`].
     pub fn render_prometheus() -> Option<String> {
-        PROMETHEUS_HANDLE.get().map(|h| h.render())
+        PROMETHEUS_HANDLE.get().map(|h| {
+            let mut out = h.render();
+            let quality = crate::telemetry::render_prometheus();
+            if !quality.is_empty() {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(&quality);
+            }
+            out
+        })
     }
 
     /// Load configuration from addon-specific config file (async).
@@ -288,6 +298,33 @@ impl Addon for ObservabilityAddon {
             healthz_path = %cfg.healthz_path,
             "ObservabilityAddon ready"
         );
+        let otlp_endpoint = cfg.otlp_endpoint().map(str::to_string);
+        let otlp_interval_secs = cfg.otlp_interval_secs;
+        let otlp_timeout_secs = cfg.otlp_timeout_secs;
+        drop(guard);
+        if let Some(endpoint) = otlp_endpoint {
+            match reqwest::Url::parse(&endpoint) {
+                Ok(url) if matches!(url.scheme(), "http" | "https") => {
+                    spawn_otlp_exporter(
+                        state.http_client.clone(),
+                        endpoint,
+                        otlp_interval_secs.max(1),
+                        otlp_timeout_secs.max(1),
+                        state.core.token.child_token(),
+                    );
+                    tracing::info!(
+                        interval_secs = otlp_interval_secs.max(1),
+                        timeout_secs = otlp_timeout_secs.max(1),
+                        "OTLP metrics exporter started"
+                    );
+                }
+                _ => {
+                    tracing::warn!(
+                        "Observability otlp_endpoint is not a valid http(s) URL; OTLP export disabled"
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
@@ -360,18 +397,84 @@ async fn healthz_handler(State(state): State<AppState>) -> impl IntoResponse {
     )
 }
 
+/// Push retained per-call quality metrics to an OTLP/HTTP JSON collector.
+/// Ticks with no samples are skipped; the loop stops when the application
+/// cancellation token fires. Failures are logged without the endpoint URL.
+fn spawn_otlp_exporter(
+    client: reqwest::Client,
+    endpoint: String,
+    interval_secs: u64,
+    timeout_secs: u64,
+    cancel: tokio_util::sync::CancellationToken,
+) {
+    let start_nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let timeout = std::time::Duration::from_secs(timeout_secs.max(1));
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(1)));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    tokio::spawn(async move {
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = ticker.tick() => {}
+            }
+            let now_nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let Some(body) = crate::telemetry::otlp_metrics_json(start_nanos, now_nanos) else {
+                continue;
+            };
+            let result = client
+                .post(&endpoint)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .timeout(timeout)
+                .body(body)
+                .send()
+                .await;
+            match result {
+                Ok(response) if response.status().is_success() => {
+                    tracing::debug!(status = %response.status(), "OTLP metrics export succeeded");
+                }
+                Ok(response) => {
+                    tracing::warn!(
+                        status = %response.status(),
+                        "OTLP metrics export rejected by collector"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "OTLP metrics export failed");
+                }
+            }
+        }
+    });
+}
+
 /// `GET /metrics` — Prometheus scrape endpoint.
 async fn metrics_handler() -> impl IntoResponse {
     match PROMETHEUS_HANDLE.get() {
-        Some(handle) => (
-            StatusCode::OK,
-            [(
-                header::CONTENT_TYPE,
-                "text/plain; version=0.0.4; charset=utf-8",
-            )],
-            handle.render(),
-        )
-            .into_response(),
+        Some(handle) => {
+            let mut body = handle.render();
+            let quality = crate::telemetry::render_prometheus();
+            if !quality.is_empty() {
+                if !body.is_empty() && !body.ends_with('\n') {
+                    body.push('\n');
+                }
+                body.push_str(&quality);
+            }
+            (
+                StatusCode::OK,
+                [(
+                    header::CONTENT_TYPE,
+                    "text/plain; version=0.0.4; charset=utf-8",
+                )],
+                body,
+            )
+                .into_response()
+        }
         None => (
             StatusCode::SERVICE_UNAVAILABLE,
             "Prometheus recorder not initialised",

@@ -12,6 +12,28 @@ use crate::{
     CipherHandles, CipherScope, FieldCipher, IdentityCipher, build_from_config, is_envelope_for,
 };
 
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
 /// Deterministic fake: `e1.<tag>.<prefix><value>`, passthrough for anything
 /// else. Counts encode calls so tests can assert delegation targets.
 struct FakeCipher {
@@ -60,9 +82,9 @@ impl FieldCipher for FakeCipher {
 async fn identity_cipher_passes_values_through_unchanged() {
     let cipher = IdentityCipher;
     let values = vec!["1001", "", "e1.cdr.already", "sip:a@b"];
-    let encoded = cipher.encode_many(&values).await.expect("encode");
+    let encoded = cipher.encode_many(&values).await.must();
     let encoded_refs: Vec<&str> = encoded.iter().map(String::as_str).collect();
-    let decoded = cipher.decode_many(&encoded_refs).await.expect("decode");
+    let decoded = cipher.decode_many(&encoded_refs).await.must();
     assert_eq!(encoded, values);
     assert_eq!(decoded, values);
 }
@@ -71,12 +93,12 @@ async fn identity_cipher_passes_values_through_unchanged() {
 async fn batch_preserves_positional_order_and_empty_passthrough() {
     let cipher = FakeCipher::new("p");
     let values = vec!["1001", "", "+8613800138000"];
-    let encoded = cipher.encode_many(&values).await.expect("encode");
+    let encoded = cipher.encode_many(&values).await.must();
     assert_eq!(encoded[0], "e1.cdr.p1001");
     assert_eq!(encoded[1], "");
     assert_eq!(encoded[2], "e1.cdr.p+8613800138000");
     let encoded_refs: Vec<&str> = encoded.iter().map(String::as_str).collect();
-    let decoded = cipher.decode_many(&encoded_refs).await.expect("decode");
+    let decoded = cipher.decode_many(&encoded_refs).await.must();
     assert_eq!(decoded, values);
 }
 
@@ -86,7 +108,7 @@ async fn capacity_guard_falls_back_to_plaintext_within_width() {
     let values = vec![("1001", 64usize), ("138000", 4usize)];
     let encoded = encode_many_fitting(cipher.as_ref(), &values)
         .await
-        .expect("encode");
+        .must();
     // "e1.cdr.p1001" is 12 chars: fits 64.
     assert_eq!(encoded[0], "e1.cdr.p1001");
     // Ciphertext would not fit 4 chars: original plaintext kept, row alive.
@@ -96,21 +118,21 @@ async fn capacity_guard_falls_back_to_plaintext_within_width() {
 #[tokio::test]
 async fn empty_input_batches_are_cheap() {
     let cipher = FakeCipher::new("p");
-    let encoded = cipher.encode_many(&[]).await.expect("encode");
+    let encoded = cipher.encode_many(&[]).await.must();
     assert!(encoded.is_empty());
 }
 
 #[tokio::test]
 async fn unconfigured_section_builds_identity_handles() {
-    let handles: CipherHandles = build_from_config(None).expect("identity handles");
-    let encoded = handles.cdr.encode_many(&["1001"]).await.expect("encode");
+    let handles: CipherHandles = build_from_config(None).must();
+    let encoded = handles.cdr.encode_many(&["1001"]).await.must();
     assert_eq!(encoded, vec!["1001".to_string()]);
     // The config handle is a distinct scope but still passthrough.
     let decoded = handles
         .config
         .decode_many(&["e1.cdr.x"])
         .await
-        .expect("decode");
+        .must();
     assert_eq!(decoded, vec!["e1.cdr.x".to_string()]);
 }
 
@@ -125,6 +147,6 @@ fn envelope_gate_never_matches_plaintext_lookalikes() {
 #[test]
 fn cipher_http_config_parses_minimal_section() {
     let parsed: CipherHttpConfig =
-        toml::from_str("endpoint = \"http://kms/\"").expect("parse");
+        toml::from_str("endpoint = \"http://kms/\"").must();
     assert_eq!(parsed.timeout_ms, 2000);
 }

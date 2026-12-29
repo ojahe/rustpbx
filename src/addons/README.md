@@ -1,36 +1,34 @@
-# RustPBX Addon Architecture
+# RustPBX Addon 架构
 
-RustPBX is built from a small core plus optional addons. An addon is a Rust crate
-that implements the `Addon` trait; it is compiled in through a Cargo feature and
-assembled at startup by the application binary.
+RustPBX 由一个小型核心加可选的 addon 组成。addon 是一个实现了 `Addon` trait 的 Rust crate，
+通过 Cargo feature 编入，并在启动时由应用程序二进制装配。
 
-Community addons live in this repository. Commercial addons ship as separate
-repositories and are not part of this tree.
+社区 addon 位于本仓库。商业 addon 以独立仓库发布，不在本代码树中。
 
-## 1. Components
+## 1. 组件
 
-1. **Addon trait** — lifecycle hooks, API/UI routes and sidebar injection
-   (`src/addons/mod.rs`).
-2. **Addon registry** — collects the enabled addons and merges their routers
-   (`src/addons/registry.rs`).
-3. **Feature flags** — control which addons are compiled (`Cargo.toml`).
-4. **Application binary** — composes the addons through `AppBuilder`.
+1. **Addon trait** —— 生命周期钩子、API/UI 路由与侧边栏注入
+   （`src/addons/mod.rs`）。
+2. **Addon 注册表** —— 收集已启用的 addon 并合并它们的 router
+   （`src/addons/registry.rs`）。
+3. **Feature 开关** —— 控制哪些 addon 被编译（`Cargo.toml`）。
+4. **应用程序二进制** —— 通过 `AppBuilder` 装配 addon。
 
-## 2. Directory structure
+## 2. 目录结构
 
 ```
 src/addons/
-  mod.rs          # Addon trait and shared types
-  registry.rs     # Addon registry
-  events.rs       # Addon-facing event channels
-  acme/           # ACME certificate management
-  archive/        # Call archive
-  transcript/     # Transcription
-  observability/  # Prometheus metrics
-  queue/          # Queue engine
+  mod.rs          # Addon trait 与共享类型
+  registry.rs     # Addon 注册表
+  events.rs       # 面向 addon 的事件通道
+  acme/           # ACME 证书管理
+  archive/        # 通话归档
+  transcript/     # 转写
+  observability/  # Prometheus 指标
+  queue/          # 队列引擎
 ```
 
-## 3. The Addon trait
+## 3. Addon trait
 
 ```rust
 #[async_trait]
@@ -47,7 +45,7 @@ pub trait Addon: Send + Sync {
 }
 ```
 
-## 4. Feature flags
+## 4. Feature 开关
 
 ```toml
 [features]
@@ -65,10 +63,10 @@ default = [
 ]
 ```
 
-## 5. Composing an application
+## 5. 装配应用程序
 
-The community binary is a thin wrapper around `AppBuilder`. A distribution that
-adds its own addons passes them to `main_with_addons`:
+社区版二进制是 `AppBuilder` 的一层薄封装。添加了自定义 addon 的发行版将 addon 传给
+`main_with_addons`：
 
 ```rust
 fn main() -> anyhow::Result<()> {
@@ -78,10 +76,10 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-`src/bin/rustpbx.rs` is the reference composition. `examples/external-demo-addon`
-shows a complete addon implemented without touching core sources.
+`src/bin/rustpbx.rs` 是参考装配方式。`examples/external-demo-addon` 展示了一个不触碰核心源码
+即可实现的完整 addon。
 
-## 6. Registering an addon in the core build
+## 6. 在核心构建中注册 addon
 
 ```rust
 #[cfg(feature = "addon-acme")]
@@ -91,13 +89,11 @@ pub mod acme;
 pub mod archive;
 ```
 
-Each addon is listed in the matching `Cargo.toml` feature and registered by the
-binary that needs it. Per-addon database migrations are tracked in a dedicated
-table so an addon can be added or removed without touching the others.
+每个 addon 都登记在 `Cargo.toml` 对应的 feature 中，并由需要它的二进制注册。各 addon 的数据库
+迁移记录在一张专用表中，从而可以增删某个 addon 而不影响其他 addon。
 
-## 7. Commercial addons
+## 7. 商业 addon
 
-Commercial addons follow the same `Addon` trait but live in their own
-repositories (for example `rustpbx-commerce`, `rustpbx-cc`,
-`rustpbx-wholesale`) and are pulled in as dependencies by those distributions.
-The community repository contains no commercial addon sources.
+商业 addon 遵循相同的 `Addon` trait，但位于各自独立的仓库（例如 `rustpbx-commerce`、
+`rustpbx-cc`、`rustpbx-wholesale`），由相应发行版作为依赖引入。
+社区仓库不包含任何商业 addon 源码。

@@ -20,6 +20,17 @@ pub const CALLEE_OFFLINE: CallErrInfo = CallErrInfo {
     remediation_key: Some("errors.proxy.callee_offline.remedy"),
 };
 
+pub const CALLEE_DND: CallErrInfo = CallErrInfo {
+    app: APP,
+    code: "proxy.callee_dnd",
+    message: "Target user is in do-not-disturb mode",
+    sip_status: Some(486),
+    hangup_reason: CallRecordHangupReason::Rejected,
+    severity: ErrSeverity::Warn,
+    locale_key: "errors.proxy.callee_dnd",
+    remediation_key: Some("errors.proxy.callee_dnd.remedy"),
+};
+
 pub const EXTERNAL_REALM_BOTH: CallErrInfo = CallErrInfo {
     app: APP,
     code: "proxy.external_realm_both",
@@ -213,6 +224,7 @@ pub const ROUTE_FAILED: CallErrInfo = CallErrInfo {
 
 pub const CATALOG: &[CallErrInfo] = &[
     CALLEE_OFFLINE,
+    CALLEE_DND,
     EXTERNAL_REALM_BOTH,
     CALLEE_URI_INVALID,
     MISSING_CALL_ID,

@@ -173,6 +173,7 @@ mod tests {
             started_at: Utc::now(),
             answered_at: None,
             status: ActiveProxyCallStatus::Ringing,
+            tenant_id: None,
         };
 
         registry.upsert(entry, handle.clone());

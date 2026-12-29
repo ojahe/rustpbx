@@ -1,7 +1,9 @@
+use crate::console::tenant;
 use crate::console::ConsoleState;
 use crate::models::user::{
     ActiveModel as UserActiveModel, Column as UserColumn, Entity as UserEntity, Model as UserModel,
 };
+use serde_json::json;
 use anyhow::{Context, Result, bail};
 use argon2::{
     Argon2,
@@ -74,7 +76,7 @@ impl ConsoleState {
     /// The token payload is `user_id:session_epoch:expires` plus an HMAC-SHA256
     /// tag. The epoch binds the token to the user's `session_epoch` column so a
     /// password change / reset invalidates every previously issued session.
-    fn parse_session_token(&self, cookie_value: Option<&str>) -> Option<(i64, i64)> {
+    pub(super) fn parse_session_token(&self, cookie_value: Option<&str>) -> Option<(i64, i64)> {
         let value = cookie_value?;
         let mut segments = value.split(':');
         let user_id: i64 = segments.next()?.parse().ok()?;
@@ -142,6 +144,46 @@ impl ConsoleState {
                 warn!("failed to build session cookie header: {}", err);
                 None
             }
+        }
+    }
+
+    /// Display-only cookie remembering the tenant of the last successful
+    /// login so the login page can render that tenant's branding. Never used
+    /// for authentication or authorization.
+    pub fn brand_tenant_cookie_header(
+        &self,
+        tenant_id: i64,
+        request_secure: bool,
+    ) -> Option<HeaderValue> {
+        let suffix = self.cookie_suffix(request_secure);
+        let cookie = format!(
+            "{}={}; Path=/; Max-Age={}{}",
+            crate::branding::LAST_TENANT_COOKIE,
+            tenant_id,
+            365 * 24 * 3600,
+            suffix
+        );
+        HeaderValue::from_str(&cookie).ok()
+    }
+
+    /// Append the session cookie and the display-only last-tenant cookie to a
+    /// completed-login response.
+    pub fn append_login_cookies(
+        &self,
+        response: &mut axum::response::Response,
+        user: &UserModel,
+        request_secure: bool,
+    ) {
+        for header in [
+            self.session_cookie_header(user, request_secure),
+            self.brand_tenant_cookie_header(user.tenant_id, request_secure),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            response
+                .headers_mut()
+                .append(axum::http::header::SET_COOKIE, header);
         }
     }
 
@@ -343,6 +385,72 @@ impl ConsoleState {
         Ok(user)
     }
 
+    pub async fn find_user_by_username(&self, username: &str) -> Result<Option<UserModel>> {
+        let user = UserEntity::find()
+            .filter(UserColumn::Username.eq(username))
+            .one(&self.db)
+            .await
+            .context("failed to lookup user by username")?;
+        Ok(user)
+    }
+
+    /// Provision a console account for an externally authenticated (OIDC /
+    /// SAML) identity. Unlike self-service registration this is not gated by
+    /// `allow_registration`; the account gets a random unusable password and
+    /// no roles (least privilege). Operators grant roles afterwards, or rely
+    /// on the acting user already existing with a local account.
+    pub async fn create_federated_user(
+        &self,
+        email: &str,
+        username: &str,
+        tenant_id: i64,
+    ) -> Result<UserModel> {
+        anyhow::ensure!(tenant_id > 0, "tenant_id must be positive");
+        let random_password = uuid::Uuid::new_v4().to_string();
+        let salt = SaltString::generate(&mut OsRng);
+        let hashed = Argon2::default()
+            .hash_password(random_password.as_bytes(), &salt)
+            .map_err(|e| anyhow::anyhow!("failed to hash password: {}", e))?
+            .to_string();
+        let now = Utc::now();
+        let model = UserActiveModel {
+            tenant_id: Set(tenant_id),
+            email: Set(email.to_string()),
+            username: Set(username.to_string()),
+            password_hash: Set(hashed),
+            created_at: Set(now),
+            updated_at: Set(now),
+            is_active: Set(true),
+            is_staff: Set(false),
+            is_superuser: Set(false),
+            reset_token: Set(None),
+            reset_token_expires: Set(None),
+            ..Default::default()
+        };
+        let tx = self
+            .db
+            .begin()
+            .await
+            .context("failed to start federated user transaction")?;
+        let created = model
+            .insert(&tx)
+            .await
+            .context("failed to insert federated user")?;
+        tenant::audit_in_tx(
+            &tx,
+            &created,
+            "auth.federated_provision",
+            "/login/federated",
+            json!({"registered_user_id": created.id}),
+        )
+        .await
+        .context("failed to audit federated user provisioning")?;
+        tx.commit()
+            .await
+            .context("failed to commit federated user transaction")?;
+        Ok(created)
+    }
+
     pub async fn username_exists(&self, username: &str) -> Result<bool> {
         let user = UserEntity::find()
             .filter(UserColumn::Username.eq(username))
@@ -358,10 +466,32 @@ impl ConsoleState {
         username: &str,
         password: &str,
     ) -> Result<UserModel> {
+        // Self-service / bootstrap registration creates platform-tenant
+        // accounts; tenant-bound accounts are provisioned by an administrator
+        // (`create_user_in_tenant`, console user management inherits the acting
+        // admin's tenant).
+        self.create_user_in_tenant(
+            email,
+            username,
+            password,
+            rustpbx_tenant::PLATFORM_TENANT_ID,
+        )
+        .await
+    }
+
+    pub async fn create_user_in_tenant(
+        &self,
+        email: &str,
+        username: &str,
+        password: &str,
+        tenant_id: i64,
+    ) -> Result<UserModel> {
         use crate::models::config_entry;
 
         const CLAIM_CATEGORY: &str = "console";
         const CLAIM_NAME: &str = "first_user_claimed";
+
+        anyhow::ensure!(tenant_id > 0, "tenant_id must be positive");
 
         let tx = self
             .db
@@ -431,6 +561,7 @@ impl ConsoleState {
             }
         }
         let model = UserActiveModel {
+            tenant_id: Set(tenant_id),
             email: Set(email.to_string()),
             username: Set(username.to_string()),
             password_hash: Set(hashed),
@@ -448,6 +579,15 @@ impl ConsoleState {
             .insert(&tx)
             .await
             .context("failed to insert new user")?;
+        tenant::audit_in_tx(
+            &tx,
+            &created,
+            "auth.register",
+            "/register",
+            json!({"registered_user_id": created.id, "first_user": is_first_user}),
+        )
+        .await
+        .context("failed to audit user registration")?;
 
         tx.commit()
             .await
@@ -464,14 +604,31 @@ impl ConsoleState {
         let token = uuid::Uuid::new_v4().to_string();
         let token_hash = hash_reset_token(&token);
         let expires = Utc::now() + Duration::from_secs(RESET_TOKEN_VALID_MINUTES * 60);
+        let tx = self
+            .db
+            .begin()
+            .await
+            .context("failed to start password reset transaction")?;
         let mut model: UserActiveModel = user.clone().into();
         model.reset_token = Set(Some(token_hash));
         model.reset_token_expires = Set(Some(expires));
         model.updated_at = Set(Utc::now());
         model
-            .update(&self.db)
+            .update(&tx)
             .await
             .context("failed to persist reset token")?;
+        tenant::audit_in_tx(
+            &tx,
+            user,
+            "auth.password_reset_request",
+            "/reset",
+            json!({"target_user_id": user.id}),
+        )
+        .await
+        .context("failed to audit password reset request")?;
+        tx.commit()
+            .await
+            .context("failed to commit password reset transaction")?;
         Ok((token, expires))
     }
 
@@ -492,6 +649,11 @@ impl ConsoleState {
             .map_err(|e| anyhow::anyhow!("failed to hash password: {}", e))?
             .to_string();
         let now = Utc::now();
+        let tx = self
+            .db
+            .begin()
+            .await
+            .context("failed to start password update transaction")?;
         let mut model: UserActiveModel = user.clone().into();
         model.password_hash = Set(hashed);
         model.reset_token = Set(None);
@@ -500,22 +662,52 @@ impl ConsoleState {
         // epoch and are rejected once it no longer matches the stored value.
         model.session_epoch = Set(user.session_epoch + 1);
         model.updated_at = Set(now);
-        model
-            .update(&self.db)
+        let updated = model
+            .update(&tx)
             .await
-            .context("failed to update password")
+            .context("failed to update password")?;
+        tenant::audit_in_tx(
+            &tx,
+            &updated,
+            "auth.password_change",
+            "/account/password",
+            json!({"target_user_id": user.id}),
+        )
+        .await
+        .context("failed to audit password change")?;
+        tx.commit()
+            .await
+            .context("failed to commit password update transaction")?;
+        Ok(updated)
     }
 
     pub async fn mark_login(&self, user: &UserModel, last_login_ip: String) -> Result<()> {
+        let tx = self
+            .db
+            .begin()
+            .await
+            .context("failed to start login transaction")?;
         let mut model: UserActiveModel = user.clone().into();
         let now = Utc::now();
         model.last_login_at = Set(Some(now));
         model.last_login_ip = Set(Some(last_login_ip));
         model.updated_at = Set(now);
         model
-            .update(&self.db)
+            .update(&tx)
             .await
             .context("failed to update last_login_at")?;
+        tenant::audit_in_tx(
+            &tx,
+            user,
+            "auth.login",
+            "/login",
+            json!({"target_user_id": user.id}),
+        )
+        .await
+        .context("failed to audit login")?;
+        tx.commit()
+            .await
+            .context("failed to commit login transaction")?;
         Ok(())
     }
 
@@ -592,25 +784,60 @@ impl ConsoleState {
 
         // Save the secret and enable MFA (credential scope, fail-closed)
         let stored = self.encipher_mfa_secret_for_storage(secret).await?;
+        let tx = self
+            .db
+            .begin()
+            .await
+            .context("failed to start MFA enable transaction")?;
         let mut model: UserActiveModel = user.clone().into();
         model.mfa_enabled = Set(true);
         model.mfa_secret = Set(Some(stored));
         model.updated_at = Set(Utc::now());
-        model.update(&self.db).await?;
+        model.update(&tx).await?;
+        tenant::audit_in_tx(
+            &tx,
+            user,
+            "auth.mfa_enable",
+            "/account/mfa",
+            json!({"target_user_id": user.id}),
+        )
+        .await
+        .context("failed to audit MFA enable")?;
+        tx.commit()
+            .await
+            .context("failed to commit MFA enable transaction")?;
 
         Ok(true)
     }
 
     /// Disable MFA for a user
     pub async fn disable_mfa(&self, user: &UserModel) -> Result<UserModel> {
+        let tx = self
+            .db
+            .begin()
+            .await
+            .context("failed to start MFA disable transaction")?;
         let mut model: UserActiveModel = user.clone().into();
         model.mfa_enabled = Set(false);
         model.mfa_secret = Set(None);
         model.updated_at = Set(Utc::now());
-        model
-            .update(&self.db)
+        let updated = model
+            .update(&tx)
             .await
-            .context("failed to disable MFA")
+            .context("failed to disable MFA")?;
+        tenant::audit_in_tx(
+            &tx,
+            &updated,
+            "auth.mfa_disable",
+            "/account/mfa",
+            json!({"target_user_id": user.id}),
+        )
+        .await
+        .context("failed to audit MFA disable")?;
+        tx.commit()
+            .await
+            .context("failed to commit MFA disable transaction")?;
+        Ok(updated)
     }
 
     pub fn verify_user_password(user: &UserModel, password: &str) -> bool {

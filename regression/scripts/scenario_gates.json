@@ -1,0 +1,118 @@
+{
+  "comment": "Scenario gates for G-22 (call-quality coverage) and G-20 (cluster session ownership). Each test name is `suite::module::test_fn` and is resolved against tests/<suite>.rs -> tests/<suite>/<module>.rs by scripts/run_scenario_gates.py.",
+  "test_binary": "e2e_core",
+  "scenarios": [
+    {
+      "id": "dtmf",
+      "description": "DTMF delivery via SIP INFO and RFC 2833 RTP telephone-event",
+      "tests": [
+        {
+          "name": "proxy_flow::test_dtmf_e2e::test_dtmf_sip_info_caller_to_callee",
+          "file": "tests/proxy_flow/test_dtmf_e2e.rs"
+        },
+        {
+          "name": "proxy_flow::test_dtmf_e2e::test_rtp_rfc2833_dtmf_telephone_event",
+          "file": "tests/proxy_flow/test_dtmf_e2e.rs"
+        },
+        {
+          "name": "proxy_e2e::test_sip_info_dtmf_e2e::test_sip_info_dtmf_bidirectional",
+          "file": "tests/proxy_e2e/test_sip_info_dtmf_e2e.rs"
+        }
+      ]
+    },
+    {
+      "id": "recording",
+      "description": "Call recording files, CDR generation and continuous RTP during hold",
+      "tests": [
+        {
+          "name": "proxy_flow::test_recording_e2e::test_recording_cdr_generated",
+          "file": "tests/proxy_flow/test_recording_e2e.rs"
+        },
+        {
+          "name": "proxy_flow::test_repro_recording::repro_audio_only_call_rtp_flows_both_ways_with_recording",
+          "file": "tests/proxy_flow/test_repro_recording.rs"
+        },
+        {
+          "name": "proxy_e2e::test_hold_recording_e2e::test_hold_keeps_both_parties_in_recording_and_rtp_continuous",
+          "file": "tests/proxy_e2e/test_hold_recording_e2e.rs"
+        }
+      ]
+    },
+    {
+      "id": "transfer",
+      "description": "REFER transfer rejection/recovery and IVR transfer handoff",
+      "tests": [
+        {
+          "name": "proxy_e2e::test_inbound_refer::test_inbound_refer_rejection_recovery_and_transferor_bye",
+          "file": "tests/proxy_e2e/test_inbound_refer.rs"
+        },
+        {
+          "name": "proxy_e2e::test_ivr_transfer_handoff_e2e::ivr_transfer_answered_by_target_keeps_caller_connected",
+          "file": "tests/proxy_e2e/test_ivr_transfer_handoff_e2e.rs"
+        }
+      ]
+    },
+    {
+      "id": "concurrent_rtp",
+      "description": "Bidirectional SRTP/RTP media integrity and WebRTC-to-RTP transcoding",
+      "tests": [
+        {
+          "name": "proxy_flow::test_webrtc_interop_e2e::test_webrtc_pcmu_to_rtp_pcmu_real_srtp_bidir_audio_impl",
+          "file": "tests/proxy_flow/test_webrtc_interop_e2e.rs"
+        },
+        {
+          "name": "proxy_e2e::test_media_e2e::test_p2p_g722_bidirectional_integrity",
+          "file": "tests/proxy_e2e/test_media_e2e.rs"
+        }
+      ]
+    },
+    {
+      "id": "codec_reinvite",
+      "description": "Mid-dialog re-INVITE codec change (PCMU -> PCMA)",
+      "tests": [
+        {
+          "name": "proxy_flow::test_reinvite_e2e::test_reinvite_codec_change_pcmu_to_pcma",
+          "file": "tests/proxy_flow/test_reinvite_e2e.rs"
+        }
+      ]
+    },
+    {
+      "id": "queue",
+      "description": "Call queue routing and custom hold audio loop",
+      "tests": [
+        {
+          "name": "queue_e2e::test_queue_routing::test_call_queue_routing_e2e",
+          "file": "tests/queue_e2e/test_queue_routing.rs"
+        },
+        {
+          "name": "queue_e2e::test_queue_hold_audio::test_queue_custom_hold_audio_reaches_caller_and_loops",
+          "file": "tests/queue_e2e/test_queue_hold_audio.rs"
+        }
+      ]
+    },
+    {
+      "id": "long_duration",
+      "description": "Long-call duration cap hangs up both legs at the configured limit",
+      "tests": [
+        {
+          "name": "proxy_e2e::test_trunk_max_call_duration::trunk_max_call_duration_hangs_up_both_legs_at_the_limit",
+          "file": "tests/proxy_e2e/test_trunk_max_call_duration.rs"
+        }
+      ]
+    },
+    {
+      "id": "cluster_session_registry",
+      "description": "Cross-node session registry ownership publication/cleanup and home-proxy routing",
+      "tests": [
+        {
+          "name": "proxy_e2e::test_cluster_session_registry::test_cluster_session_registry_publishes_and_clears_call_ownership",
+          "file": "tests/proxy_e2e/test_cluster_session_registry.rs"
+        },
+        {
+          "name": "proxy_e2e::test_cluster_home_proxy_e2e::test_cluster_home_proxy_request_shape_e2e",
+          "file": "tests/proxy_e2e/test_cluster_home_proxy_e2e.rs"
+        }
+      ]
+    }
+  ]
+}

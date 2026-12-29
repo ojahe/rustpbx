@@ -10,11 +10,19 @@ fn registry(
     state.app_state().map(|app| app.addon_registry.clone())
 }
 
-pub async fn load_tenants(state: &ConsoleState) -> Vec<Value> {
+/// Tenant options shown in the trunk forms. Non-platform callers only see
+/// their own tenant so tenant names/ids are not enumerated across tenants.
+pub async fn load_tenants(state: &ConsoleState, tenant_id: i64) -> Vec<Value> {
     let Some(reg) = registry(state) else {
         return vec![];
     };
-    reg.list_trunk_tenants(state.db()).await
+    let all = reg.list_trunk_tenants(state.db()).await;
+    if tenant_id == rustpbx_tenant::PLATFORM_TENANT_ID {
+        return all;
+    }
+    all.into_iter()
+        .filter(|value| value.get("id").and_then(Value::as_i64) == Some(tenant_id))
+        .collect()
 }
 
 pub async fn get_trunk_tenant_id(state: &ConsoleState, trunk_id: i64) -> Option<i64> {

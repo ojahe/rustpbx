@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Field-level encryption for persisted sensitive values (CDR columns, CDR
 //! JSON files, config secrets, static credentials).
 //!

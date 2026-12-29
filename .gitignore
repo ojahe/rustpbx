@@ -39,10 +39,16 @@ __pycache__/
 *.txt
 !regression/scripts/assertion_baseline.txt
 *.sql
+# SQL migrations are source-controlled schema, not throwaway scripts.
+!**/migrations/*.sql
 #
-# ignore commerce addon files
-# 
-config/
+# ignore commerce addon files (root-level runtime config only)
+#
+/config/*
+# The edge guard proxy ships a tracked default config; all other runtime
+# config files under /config/ stay ignored.
+# P6 refactor split config.rs into a tracked source directory.
+!src/config/
 *.bak
 *.jsonl
 *.dev
@@ -58,6 +64,7 @@ config/
 *.toml
 !Cargo.toml
 !crates/*/Cargo.toml
+!/config/edge.toml
 /archive/
 /storage/
 *.md
@@ -76,6 +83,16 @@ node_modules/
 tests/bench/
 !scripts/run_bench_report.sh
 !scripts/rolling_container_smoke.sh
+!scripts/siprec_sipp_mock.sh
+!scripts/run_redis_matrix.sh
+!scripts/run_postgres_integration.sh
+!scripts/run_vault_dev_integration.sh
+!scripts/run_interop_matrix.sh
+!scripts/run_perf_sipp.sh
+!scripts/dialog_takeover_drill.sh
+!scripts/backup_restore_drill.sh
+!scripts/tls_drill.sh
+!scripts/soak_sipp.sh
 todo_lists/
 recordings/
 records/
@@ -97,3 +114,14 @@ Weixin*.png
 
 # Rotated runtime logs
 *.log.*
+
+# --- Source-controlled project assets (override the broad patterns above) ---
+# Docs, root runtime/example configs and SIPp benchmark scenarios are part of
+# the project; runtime databases (*.sqlite3*) and binary captures (*.pcap)
+# remain ignored above.
+!*.md
+!/*.toml
+!tests/sipp-bench/*.xml
+# Runtime database backups (double extensions like *.sqlite3.bak.<ts>)
+*.sqlite3.*
+data/

@@ -30,11 +30,15 @@ pub struct DomainQuery {
     pub tz_offset_secs: i64,
     /// Optional direction filter (inbound / outbound / internal).
     pub direction: Option<String>,
+    /// Tenant that owns the rows visible to the caller. Every report query
+    /// filters by it; there is no cross-tenant rollup.
+    pub tenant_id: i64,
 }
 
 impl DomainQuery {
     fn window(&self) -> sea_orm::sea_query::Condition {
         let mut c = sea_orm::sea_query::Condition::all()
+            .add(CdrCol::TenantId.eq(self.tenant_id))
             .add(CdrCol::StartedAt.gte(self.from))
             .add(CdrCol::StartedAt.lt(self.to));
         if let Some(ref d) = self.direction {
@@ -247,67 +251,40 @@ pub async fn trunk_report<C>(conn: &C, q: &DomainQuery) -> anyhow::Result<Vec<Tr
 where
     C: ConnectionTrait,
 {
-    let use_daily = q.bucket == TimeBucket::Day;
-    let agg_rows: Vec<TrunkAggRow> = if use_daily {
-        // cdr_daily: day window + direction fold already applied at rollup time.
-        let query = crate::models::cdr_daily::Entity::find()
-            .select_only()
-            .column_as(crate::models::cdr_daily::Column::SipTrunkId, "trunk_ref")
-            .column_as(
-                sum_i64(conn, Expr::col(crate::models::cdr_daily::Column::TotalCalls)),
-                "total",
-            )
-            .column_as(
-                sum_i64(conn, Expr::col(crate::models::cdr_daily::Column::Answered)),
-                "answered",
-            )
-            .column_as(
-                sum_i64(
-                    conn,
-                    Expr::col(crate::models::cdr_daily::Column::TotalDurationSecs),
-                ),
-                "duration_sum",
-            )
-            .filter(crate::models::cdr_daily::Column::Day.gte(q.from.date_naive().and_hms_opt(0, 0, 0).unwrap().and_utc()))
-            .filter(crate::models::cdr_daily::Column::Day.lt(q.to))
-            .group_by(crate::models::cdr_daily::Column::SipTrunkId)
-            .into_model::<TrunkAggRow>();
-        query
-            .all(conn)
-            .await
-            .map_err(|e| anyhow::anyhow!("trunk daily: {e}"))?
-    } else {
-        let answered = CdrCol::Status.is_in(ANSWERED_STATUSES);
-        let trunk_dim: sea_orm::sea_query::SimpleExpr = Expr::case(
-            CdrCol::Direction.eq("outbound"),
-            Expr::col(CdrCol::OutboundSipTrunkId),
+    // Aggregated from the raw CDR rows with the tenant filter applied — the
+    // global `rustpbx_cdr_daily` rollup is not tenant-scoped and must not be
+    // used for tenant identities.
+    let answered = CdrCol::Status.is_in(ANSWERED_STATUSES);
+    let trunk_dim: sea_orm::sea_query::SimpleExpr = Expr::case(
+        CdrCol::Direction.eq("outbound"),
+        Expr::col(CdrCol::OutboundSipTrunkId),
+    )
+    .finally(Expr::col(CdrCol::SipTrunkId))
+    .into();
+    let agg_rows: Vec<TrunkAggRow> = CdrEntity::find()
+        .select_only()
+        .column_as(trunk_dim, "trunk_ref")
+        .column_as(CdrCol::Id.count(), "total")
+        .column_as(count_when(answered.clone()), "answered")
+        .column_as(
+            sum_i64(
+                conn,
+                Expr::case(answered, Expr::col(CdrCol::DurationSecs)).finally(0).into(),
+            ),
+            "duration_sum",
         )
-        .finally(Expr::col(CdrCol::SipTrunkId))
-        .into();
-        CdrEntity::find()
-            .select_only()
-            .column_as(trunk_dim, "trunk_ref")
-            .column_as(CdrCol::Id.count(), "total")
-            .column_as(count_when(answered.clone()), "answered")
-            .column_as(
-                sum_i64(
-                    conn,
-                    Expr::case(answered, Expr::col(CdrCol::DurationSecs)).finally(0).into(),
-                ),
-                "duration_sum",
-            )
-            .filter(q.window())
-            .filter(DomainQuery::primary_legs_only())
-            .group_by(Expr::cust("trunk_ref"))
-            .into_model::<TrunkAggRow>()
-            .all(conn)
-            .await
-            .map_err(|e| anyhow::anyhow!("trunk cdr: {e}"))?
-    };
+        .filter(q.window())
+        .filter(DomainQuery::primary_legs_only())
+        .group_by(Expr::cust("trunk_ref"))
+        .into_model::<TrunkAggRow>()
+        .all(conn)
+        .await
+        .map_err(|e| anyhow::anyhow!("trunk cdr: {e}"))?;
 
     // Dimension names (small table — fetch all).
     use crate::models::sip_trunk;
     let trunks: std::collections::HashMap<i64, sip_trunk::Model> = sip_trunk::Entity::find()
+        .filter(sip_trunk::Column::TenantId.eq(q.tenant_id))
         .all(conn)
         .await
         .unwrap_or_default()
@@ -398,6 +375,7 @@ where
 
     use crate::models::routing;
     let routes: std::collections::HashMap<i64, routing::Model> = routing::Entity::find()
+        .filter(routing::Column::TenantId.eq(q.tenant_id))
         .all(conn)
         .await
         .unwrap_or_default()
@@ -934,6 +912,7 @@ pub(crate) mod tests {
             bucket: TimeBucket::Day,
             tz_offset_secs: 0,
             direction: None,
+            tenant_id: 1,
         };
         let (summary, trend, boxes) = voicemail_report(db, &q).await.unwrap();
         assert!(summary.enabled);

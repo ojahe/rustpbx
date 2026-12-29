@@ -5,10 +5,11 @@ use crate::{
         ConsoleState,
         handlers::{bad_request, normalize_optional_string},
         middleware::AuthRequired,
+        tenant,
     },
     models::sip_trunk,
     proxy::{
-        data::load_routes_from_db,
+        data::load_routes_from_db_for_tenant,
         routing::{
             self, SourceTrunk, TrunkDirection, build_source_trunk,
             matcher::{RouteResourceLookup, RouteTrace, match_invite_with_trace},
@@ -33,7 +34,7 @@ use rsipstack::dialog::{
 use rsipstack::sip::{Header as SipHeader, Method, Scheme, Transport, Uri, Version};
 use rsipstack::transaction::key::TransactionRole;
 use rsipstack::transport::SipAddr;
-use sea_orm::EntityTrait;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use std::{
@@ -127,7 +128,10 @@ pub async fn page_diagnostics(
     headers: HeaderMap,
     AuthRequired(user): AuthRequired,
 ) -> Response {
-    let bootstrap = diagnostics_bootstrap(&state).await;
+    if let Err(resp) = state.require_permission(&user, "system", "read").await {
+        return resp;
+    }
+    let bootstrap = diagnostics_bootstrap(&state, tenant::user_tenant_id(&user)).await;
     let current_user = state.build_current_user_ctx(&user).await;
     state.render_with_headers(
         "console/diagnostics.html",
@@ -141,7 +145,7 @@ pub async fn page_diagnostics(
     )
 }
 
-async fn diagnostics_bootstrap(state: &Arc<ConsoleState>) -> JsonValue {
+async fn diagnostics_bootstrap(state: &Arc<ConsoleState>, tenant_id: i64) -> JsonValue {
     let mut last_audit: Option<String> = None;
     let mut trunks: Vec<JsonValue> = Vec::new();
     let mut trunk_options: Vec<JsonValue> = Vec::new();
@@ -149,8 +153,15 @@ async fn diagnostics_bootstrap(state: &Arc<ConsoleState>) -> JsonValue {
 
     if let Some(server) = state.sip_server() {
         let data_context = server.data_context.clone();
-        let config_trunks = data_context.trunks_snapshot();
+        // Runtime snapshots are process-global (all tenants); a non-platform
+        // tenant only sees the trunks it owns in the database.
+        let config_trunks = if tenant_id == rustpbx_tenant::PLATFORM_TENANT_ID {
+            data_context.trunks_snapshot()
+        } else {
+            HashMap::new()
+        };
         let db_trunks = sip_trunk::Entity::find()
+            .filter(sip_trunk::Column::TenantId.eq(tenant_id))
             .all(state.db())
             .await
             .unwrap_or_default();
@@ -358,6 +369,7 @@ fn diagnostics_connection_profile(state: &Arc<ConsoleState>) -> JsonValue {
                 crate::config::LocatorConfig::Memory => "memory".to_string(),
                 crate::config::LocatorConfig::Http { .. } => "http".to_string(),
                 crate::config::LocatorConfig::Database { .. } => "db".to_string(),
+                crate::config::LocatorConfig::Redis { .. } => "redis".to_string(),
             };
         };
 
@@ -823,9 +835,12 @@ fn recording_policy_from_metadata(value: &JsonValue) -> Option<RecordingPolicy> 
 
 pub async fn list_dialogs(
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
+    AuthRequired(user): AuthRequired,
     Query(params): Query<DialogListQuery>,
 ) -> impl IntoResponse {
+    if let Err(resp) = state.require_permission(&user, "system", "read").await {
+        return resp;
+    }
     let Some(server) = state.sip_server() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -877,9 +892,12 @@ pub async fn list_dialogs(
 
 async fn locator_lookup(
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
+    AuthRequired(user): AuthRequired,
     Json(payload): Json<LocatorPayload>,
 ) -> impl IntoResponse {
+    if let Err(resp) = state.require_permission(&user, "system", "read").await {
+        return resp;
+    }
     if payload
         .user
         .as_ref()
@@ -934,9 +952,12 @@ async fn locator_lookup(
 
 async fn locator_clear(
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
+    AuthRequired(user): AuthRequired,
     Json(payload): Json<LocatorPayload>,
 ) -> impl IntoResponse {
+    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+        return resp;
+    }
     let Some(server) = state.sip_server() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -974,9 +995,12 @@ async fn locator_clear(
 
 async fn test_trunk(
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
+    AuthRequired(user): AuthRequired,
     Json(payload): Json<TrunkTestPayload>,
 ) -> impl IntoResponse {
+    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+        return resp;
+    }
     let trunk_name = payload.trunk.trim();
     if trunk_name.is_empty() {
         return bad_request("trunk is required");
@@ -1066,9 +1090,12 @@ async fn test_trunk(
 
 async fn probe_trunk_options(
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
+    AuthRequired(user): AuthRequired,
     Json(payload): Json<OptionsProbePayload>,
 ) -> impl IntoResponse {
+    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+        return resp;
+    }
     let trunk_name = payload.trunk.trim();
     if trunk_name.is_empty() {
         return bad_request("trunk is required");
@@ -1230,9 +1257,12 @@ pub(crate) enum RouteEvalError {
 
 async fn route_evaluate(
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
+    AuthRequired(user): AuthRequired,
     Json(payload): Json<RouteEvaluationPayload>,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+        return resp;
+    }
     let Some(server) = state.sip_server() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1267,6 +1297,15 @@ async fn route_evaluate(
         .unwrap_or_else(|| "localhost".to_string());
 
     let data_context = server.data_context.clone();
+    let tenant_id = tenant::user_tenant_id(&user);
+    // Runtime snapshots are process-global; non-platform tenants evaluate
+    // against their own database rows only.
+    let dataset = match dataset {
+        EvaluationDataset::Runtime if tenant_id != rustpbx_tenant::PLATFORM_TENANT_ID => {
+            EvaluationDataset::Database
+        }
+        other => other,
+    };
 
     let (trunks_snapshot, routes_snapshot) = match dataset {
         EvaluationDataset::Runtime => {
@@ -1276,7 +1315,11 @@ async fn route_evaluate(
         }
         EvaluationDataset::Database => {
             let db = state.db();
-            let trunk_models = match sip_trunk::Entity::find().all(db).await {
+            let trunk_models = match sip_trunk::Entity::find()
+                .filter(sip_trunk::Column::TenantId.eq(tenant_id))
+                .all(db)
+                .await
+            {
                 Ok(models) => models,
                 Err(err) => {
                     return (
@@ -1321,8 +1364,9 @@ async fn route_evaluate(
                         None
                     }
                 });
-            let routes = match load_routes_from_db(
+            let routes = match load_routes_from_db_for_tenant(
                 db,
+                tenant_id,
                 &trunk_lookup,
                 ivr_dir.as_deref(),
                 config_store.as_ref(),

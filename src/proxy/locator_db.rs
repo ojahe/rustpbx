@@ -611,18 +611,18 @@ impl DbLocator {
     }
 }
 
-fn parse_transport_token(value: &str) -> Option<rsipstack::sip::transport::Transport> {
+pub(crate) fn parse_transport_token(value: &str) -> Option<rsipstack::sip::transport::Transport> {
     super::routing::resolve_transport_from_str(value.trim())
 }
 
-fn encode_sip_addr(addr: &SipAddr) -> String {
+pub(crate) fn encode_sip_addr(addr: &SipAddr) -> String {
     addr.to_string()
 }
 
 const HOME_PROXY_MARKER: &str = "|hp=";
 const REGISTERED_AOR_MARKER: &str = "|ra=";
 
-fn decode_sip_addr(value: &str) -> Option<SipAddr> {
+pub(crate) fn decode_sip_addr(value: &str) -> Option<SipAddr> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return None;

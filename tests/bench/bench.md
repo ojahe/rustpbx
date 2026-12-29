@@ -487,3 +487,15 @@ sysctl -w net.core.rmem_max=16777216
 ---
 
 *Part of the RustPBX project.*
+
+## RFC 7501/7502 性能基线与场景门禁
+
+- `scripts/perf_baseline.py` 读取每行一个 JSON 的呼叫样本（`{"start_ms","answered_ms","ended_ms"}`，
+  `answered_ms` 可为 `null` 表示未接通），按 nearest-rank 计算 CPS、接通率、建立时延
+  p50/p95/p99 与通话时长 p50/p95/p99，并与 `regression/scripts/perf_baseline.json` 中的阈值比较
+  (`min_cps`、`min_answer_rate`、`max_p*_setup_ms`、`max_p*_duration_secs`)。`--self-test`
+  已在 CI lint job 中运行；实测/压测数据可 `--input <jsonl> --json` 输出报告。
+- `scripts/run_scenario_gates.py` 校验 `regression/scripts/scenario_gates.json`（DTMF、录音、
+  转接、并发 RTP、re-INVITE 编解码、队列、长通话上限、集群会话归属），校验每个测试名
+  确实存在于对应测试文件并接入 `e2e_core`；`--run [--scenario <id>] [--binary <path>]`
+  可逐项执行门禁并输出 JSON 报告，`--self-test` 在 CI lint job 中运行。

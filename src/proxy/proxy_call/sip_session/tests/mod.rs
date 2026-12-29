@@ -1812,6 +1812,7 @@ async fn cleanup_keeps_session_live_for_watchdog_until_ended_hooks_finish() {
             started_at: chrono::Utc::now(),
             answered_at: None,
             status: ActiveProxyCallStatus::Talking,
+            tenant_id: None,
         },
         handle,
     );
@@ -4391,6 +4392,7 @@ async fn rwi_bridge_setup_results_reach_listener_before_call_ends() {
             started_at: chrono::Utc::now(),
             answered_at: Some(chrono::Utc::now()),
             status: ActiveProxyCallStatus::Talking,
+            tenant_id: None,
         },
         handle,
     );

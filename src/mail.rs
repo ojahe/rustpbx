@@ -362,6 +362,21 @@ pub fn transport_from_config(config: Option<&MailConfig>) -> Option<Arc<dyn Mail
     Some(Arc::new(SmtpTransport::new(config.clone())))
 }
 
+/// Build an SMTP transport for any enabled `[mail]` configuration with a
+/// usable sender identity. Unlike [`transport_from_config`] (fixed admin
+/// recipients such as ban alerts), callers supply per-message recipients
+/// (e.g. voicemail delivery to the extension's email), so an empty static
+/// `to` list must not disable the transport.
+pub fn delivery_transport_from_config(
+    config: Option<&MailConfig>,
+) -> Option<Arc<dyn MailTransport>> {
+    let config = config?;
+    if !config.enabled || config.host.trim().is_empty() || config.from.trim().is_empty() {
+        return None;
+    }
+    Some(Arc::new(SmtpTransport::new(config.clone())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,6 +400,30 @@ mod tests {
         config.to.push("ops@example.com".into());
         assert!(transport_from_config(Some(&config)).is_some());
         assert!(transport_from_config(None).is_none());
+    }
+
+    #[test]
+    fn delivery_transport_ignores_static_recipient_list_and_requires_sender() {
+        let mut config = MailConfig {
+            enabled: true,
+            host: "smtp.example.com".into(),
+            port: 25,
+            username: None,
+            password: None,
+            from: "pbx@example.com".into(),
+            to: Vec::new(),
+            timeout_secs: 10,
+        };
+        assert!(delivery_transport_from_config(Some(&config)).is_some());
+        config.enabled = false;
+        assert!(delivery_transport_from_config(Some(&config)).is_none());
+        config.enabled = true;
+        config.from = "  ".into();
+        assert!(delivery_transport_from_config(Some(&config)).is_none());
+        config.from = "pbx@example.com".into();
+        config.host.clear();
+        assert!(delivery_transport_from_config(Some(&config)).is_none());
+        assert!(delivery_transport_from_config(None).is_none());
     }
 
     #[test]

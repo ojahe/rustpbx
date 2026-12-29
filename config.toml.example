@@ -31,6 +31,26 @@ log_level = "info"
 database_url = "sqlite://rustpbx.sqlite3"
 # MySQL / PostgreSQL database example:
 # database_url = "postgres://user:pass@localhost/rustpbx"
+#
+# Production secret references (docs/production-secrets-and-rotation_zh.md):
+# secret-bearing fields accept `env:VAR_NAME` (read the process environment),
+# `file:/absolute/path` (read a secret file, e.g. mounted by a KMS/Vault
+# agent), `vault:<mount>/<path>#<field>` (HashiCorp Vault KV via VAULT_ADDR /
+# VAULT_TOKEN, or RUSTPBX_VAULT_ADDR / RUSTPBX_VAULT_TOKEN), or
+# `kms:<reference>` (generic HTTP decrypt adapter via RUSTPBX_KMS_ENDPOINT,
+# optional RUSTPBX_KMS_TOKEN; POST {"op":"decrypt","ref":"..."} ->
+# 200 {"value":"..."}); unmatched values stay literal (prefix with `literal:`
+# if a value really starts with one of these prefixes). Supported on: database_url,
+# console.session_secret, console.api_tokens[].token,
+# console.control_bootstrap_tokens[].token, console.oidc_providers[].client_secret,
+# ai.*_providers[].api_key (+ tts extra_params.api_key), ice_servers[].secrete
+# and .credential, realtime[].api_key, proxy.trunks.*.password,
+# rwi.tokens[].token, mail.password. A missing env var, unreadable/empty
+# secret file, or failing/unreachable vault/kms provider aborts config loading.
+# database_url = "env:RUSTPBX_DATABASE_URL"
+# database_url = "file:/run/secrets/rustpbx_database_url"
+# database_url = "vault:secret/rustpbx#database_url"
+# database_url = "kms:prod/rustpbx-database-url"
 
 # Database connection pool settings. The main pool is shared by the console,
 # call records, and enabled addons (including contact center and wholesale).
@@ -145,6 +165,15 @@ database_url = "sqlite://rustpbx.sqlite3"
 # lifetime = 3600 # seconds; clients must fetch fresh credentials before expiry
 # encoding = "hex" # "base64" (coturn, default) or "hex" (miuturn)
 
+# TURN over TLS on port 443 for restrictive networks (coturn deployment and
+# firewall guidance: docs/webrtc-coturn-deployment_zh.md). Add the turns URL
+# to the same entry as above, e.g.:
+# urls = [
+#   "turn:turn.example.com:3478",
+#   "turn:turn.example.com:3478?transport=tcp",
+#   "turns:turn.example.com:443?transport=tcp",
+# ]
+
 # Shared SIP and HTTP AMI cluster. The peers list is the full mesh
 # manifest: it must include THIS node's own entry (matched against the
 # local listener to resolve this node's cluster address, which arms the
@@ -154,6 +183,23 @@ database_url = "sqlite://rustpbx.sqlite3"
 #     { addr = "10.0.0.1", sip_port = 5060, ami_port = 8080 }, # this node
 #     { addr = "10.0.0.2", sip_port = 5060, ami_port = 8080 },
 # ]
+# Session registry backend: "db" (default), "memory", "redis"/"valkey"
+# (requires session_registry_redis_url below), or "noop"/"disabled".
+# session_registry_backend = "db"
+# session_registry_redis_url = "redis://127.0.0.1:6379/0"   # plain redis:// only; use a TLS proxy for rediss
+# session_registry_redis_prefix = "rustpbx:session:"
+# Dialog snapshots (cross-node failover stages A/B/C): each node
+# periodically publishes active-call snapshots into the same backend as the
+# session registry. 0 disables publishing; snapshots expire after ttl_secs
+# once a node stops refreshing them.
+# dialog_snapshot_interval_secs = 10
+# dialog_snapshot_ttl_secs = 90
+# Cross-node takeover watcher: peers take over calls owned by a crashed or
+# draining node (2-leg relayed-media calls only; others are finalized with a
+# node_lost CDR). timeout bounds one takeover attempt.
+# dialog_takeover_enabled = true
+# dialog_takeover_interval_secs = 10
+# dialog_takeover_timeout_secs = 30
 
 [console]
 #session_secret = "please_change_me_to_a_random_secret"
@@ -169,6 +215,15 @@ require_mfa = false
 secure_cookie = false
 # Static files HTTP path prefix (default: "/static")
 static_path = "/static"
+# Optional startup bootstrap: create this console super user when no account
+# with that username/email exists yet (existing accounts are never overwritten).
+# Runs after DB migrations on every start, so a parameterless start with this
+# `config.toml` initializes the database and the admin account. Password
+# accepts env:/file: secret references. Remove for production, or keep plain
+# text only in local/lab configs.
+# bootstrap_admin_username = "admin"
+# bootstrap_admin_password = "change-me"
+# bootstrap_admin_email = "admin@localhost"
 # Source-address ACL for the console. "bootstrap" limits which client
 # addresses may create the FIRST (superuser) account on the unauthenticated
 # /register page; when omitted only loopback (127.0.0.1 / ::1) may bootstrap.
@@ -182,6 +237,77 @@ static_path = "/static"
 # registration = ["10.0.0.0/8"]
 # Apply edits without a restart: POST /ami/v1/reload/console_acl
 # (a malformed config aborts the reload with 422 and keeps the current ACL).
+
+# Database-backed control-plane API tokens (production). Tokens are stored
+# as SHA-256 hashes in `control_api_token` on the same database as
+# `database_url`; bootstrap entries seed the first token(s) on startup and are
+# never overwritten, so revoking a token survives restarts. Replace every
+# placeholder below, restrict file permissions, and rotate via
+# `/api/control/tenants/{id}/tokens`. Scopes use `resource:action` names such
+# as tenant:read, token:write, audit:read, sipflow:read, extensions:write.
+# [[console.control_bootstrap_tokens]]
+# token = "replace-with-a-long-random-secret"
+# tenant_id = 1
+# tenant_name = "Platform" # optional; only used when creating the tenant row
+# name = "platform-admin"
+# scopes = ["tenant:read", "tenant:write", "token:read", "token:write", "audit:read"]
+# expires_at = 1798761600000 # optional Unix milliseconds, must be in the future
+
+# Server-side AI provider catalog. Provider endpoints and API keys live only
+# here; tenants select a named provider (or keep the server default) through
+# `GET/PUT /console/settings/ai`. API keys are never returned by any API and
+# are redacted from logs. Prompt TTS (`POST .../settings/ai/prompt-tts`) and
+# transcription (`POST .../settings/ai/transcribe`) call the selected
+# provider and fall back to the server default when the primary call fails.
+# [ai]
+# default_llm = "llm-cloud"
+# default_stt = "stt-cloud"
+# default_tts = "tts-azure"
+# allow_tenant_selection = true
+# Provider api_key values accept `env:VAR_NAME` / `file:/path` references
+# (`api_key = "env:OPENAI_API_KEY"`); never commit literal keys. Startup flags
+# placeholder or short values as warnings (app.config warnings log / --check-config).
+#
+# [[ai.llm_providers]]
+# name = "llm-cloud"
+# kind = "openai_compatible" # openai_compatible | anthropic | local_gpu
+# base_url = "https://api.openai.com/v1"
+# api_key = "sk-replace-me"
+# model = "gpt-4o-mini"
+# timeout_ms = 8000
+#
+# [[ai.llm_providers]]
+# name = "llm-local-gpu"
+# kind = "local_gpu"
+# base_url = "http://127.0.0.1:11434/v1"
+# model = "qwen2.5:7b"
+# timeout_ms = 12000
+#
+# [[ai.stt_providers]]
+# name = "stt-cloud"
+# kind = "openai_compatible" # openai_compatible | local_whisper
+# base_url = "https://api.openai.com/v1"
+# api_key = "sk-replace-me"
+# model = "whisper-1"
+# timeout_ms = 5000
+#
+# [[ai.stt_providers]]
+# name = "stt-local-gpu"
+# kind = "local_whisper"
+# base_url = "http://127.0.0.1:8080"
+# model = "whisper-large-v3"
+# timeout_ms = 5000
+#
+# [[ai.tts_providers]]
+# name = "tts-azure"
+# kind = "http" # JSON POST with param_name/text, voice and optional model
+# url = "https://example-tts.cognitiveservices.azure.com/tts"
+# api_key = "replace-me"
+# param_name = "text"
+# model = "tts-1"
+# voice = "zh-CN-XiaoxiaoNeural"
+# output_format = "wav"
+# timeout_ms = 4000
 
 [ami]
 # AMI access allow list. Supports exact IPs, CIDR ranges, and "*".
@@ -209,6 +335,42 @@ ws_handler= "/ws"
 ami_path = "/ami/v1"
 ice_servers_path = "/iceservers"
 media_proxy = "auto"
+
+# STIR/SHAKEN (RFC 8224/8225): sign outbound INVITEs with an ES256 PASSporT
+# `Identity` header and verify inbound `Identity` headers. The private key is
+# a PKCS#8 EC P-256 PEM file; verify_keys maps origid -> uncompressed P-256
+# point (base64), SPKI DER or PEM PUBLIC KEY ("*" = wildcard). Alternatively
+# configure trust_anchors + x5u_fetch to verify the PASSporT certificate chain
+# from the `x5u` (or `info`) URL against your STIR CA bundle; the leaf
+# certificate must be bound to origid via CN or a DNS/URI SAN.
+# [proxy.stir_shaken]
+# enabled = true
+# verify_inbound = true
+# private_key_path = "/etc/rustpbx/stir-signing-key.pem"
+# cert_url = "https://certs.example.com/stir.pem"
+# origid = "example-origin"
+# attestation = "B"                     # A / B / C
+# max_age_secs = 60
+# [proxy.stir_shaken.verify_keys]
+# "upstream-origin" = "base64-or-pem-public-key"
+# Trust anchors: PEM file, directory of PEM files, inline PEM, or file:<path>.
+# trust_anchors = "/etc/rustpbx/stir-trust-anchors.pem"
+# x5u_fetch = true
+# x5u_allow_hosts = ["certs.example.com"]
+# x5u_timeout_secs = 5
+# x5u_cache_ttl_secs = 300
+# x5u_max_bytes = 65536
+
+# SIPREC (RFC 7865 metadata / RFC 7866 multipart body): expose per-CDR
+# metadata export at GET /api/call-records/{id}/siprec-metadata and configure
+# the Session Recording Server URI. `timeout_secs` bounds the SIPREC INVITE
+# handshake towards the SRS (default 5). The SRS host may be a DNS name or an
+# IP literal over UDP (e.g. `sip:recorder@192.0.2.10:5060`).
+# [proxy.siprec]
+# enabled = true
+# recording_server = "sip:recorder@voice.example.com:5060"
+# metadata_export = true
+# timeout_secs = 5
 
 # Global session id (RFC 7989 correlation id shared by every leg of a call,
 # also the CDR `call_id`/`session_id` key).
@@ -329,6 +491,15 @@ acl_rules = [
     "deny all"
 ]
 acl_files = ["config/acl/*.toml"]
+
+# SIP registration (AOR) locator storage. Shared between cluster nodes when
+# backend is "database" or "redis"; memory is per node and lost on restart.
+# type: "memory" (default) | "database" | "http" | "redis"
+# [proxy.locator]
+# type = "redis"
+# url = "redis://127.0.0.1:6379/0"
+# prefix = "rustpbx:"      # key prefix for locator entries (default "rustpbx:")
+# ttl_secs = 3600          # optional floor (s) for the Redis key safety TTL
 
 # User-Agent based filtering (case-insensitive substring matching).
 # ua_black_list entries are always blocked; when ua_white_list is non-empty it
@@ -677,6 +848,20 @@ auto_start_at = "media" # default; use "answer" to wait for 200
 # [callrecord]
 # type = "local"
 # root = "./config/cdr"
+
+# ── Retention (unified per-data-type sweep) ──────────────────────────────────
+# Day limits are optional; omit or set 0 to keep that data type forever.
+# Per-tenant compliance policies (`rustpbx_compliance_policies`) take
+# precedence for CDR rows, and legal hold always overrides these limits
+# (held tenants' CDR rows and referenced local files are never swept).
+# Sweeps run on `sweep_interval_secs` (default 3600; 0 disables the worker).
+# [retention]
+# cdr_days = 365          # CDRs for tenants without a compliance policy row
+# recording_days = 90     # local audio/video recordings under [recording].path
+# transcript_days = 30    # *.transcript.json sidecar files
+# summary_days = 30       # *.summary.json sidecar files
+# voicemail_days = 180    # *voicemail* audio captures under [recording].path
+# sweep_interval_secs = 3600
 
 # ── SipFlow ───────────────────────────────────────────────────────────────────
 # [sipflow] enables SIP signalling capture for every call (MessageInspector).

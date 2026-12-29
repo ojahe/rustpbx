@@ -459,6 +459,29 @@ type = "http"
 url = "http://registry-service/lookup"
 ```
 
+### Redis / Valkey
+
+把注册绑定放到 Redis/Valkey，集群内所有节点共享同一份 AOR 注册表。
+每个身份（`username@realm`，本机 realm 归并为 `localhost`）对应一个哈希
+`{prefix}locator:aor:{identifier}`，每个绑定一个 JSON 字段。按身份的写入
+（注册、`expires=0` 注销、同 `instance_id` 目的地修复）在单个 Lua 脚本里原子执行；
+过期清扫、`.invalid` WebRTC 回退与跨 realm 身份扫描通过 `SCAN` + 管线化
+`HGETALL` 读取，删除时逐条按原值比较（compare-and-delete），不会误删并发刷新后的绑定。
+启动时若 Redis 不可达会直接失败（不会静默回退到 memory 导致多节点状态分裂）。
+
+```toml
+[proxy.locator]
+type = "redis"
+url = "redis://127.0.0.1:6379/0"   # redis://[[user]:password@]host:port[/db]（不支持 rediss://，请前置 TLS 代理）
+prefix = "rustpbx:"                 # 可选键前缀，自动规范为以 ':' 结尾
+ttl_secs = 3600                     # 可选的键级安全 TTL 下限（秒）
+```
+
+- 键级安全 TTL 由最晚绑定截止时间（`last_modified + expires + grace`）加 120 秒余量推导，
+  且不会短于 `ttl_secs`。
+- `unregister_with_address` 保留 5 秒重连宽限保护；无宽限变体与跨 realm 按用户清除均支持。
+- `lock_active_registrations*` 仅持节点本地事件锁（与内存后端一致），不提供分布式锁。
+
 ## Locator Webhook
 
 用户注册状态变化时触发通知。

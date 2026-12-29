@@ -80,7 +80,9 @@ mod tests {
             Ok(())
         }
         fn on_auth_attempt(&self, attempt: &AuthAttempt) {
-            self.attempts.lock().unwrap().push(attempt.clone());
+            if let Ok(mut attempts) = self.attempts.lock() {
+                attempts.push(attempt.clone());
+            }
         }
     }
 
@@ -105,7 +107,9 @@ mod tests {
             outcome: AuthAttemptOutcome::Success,
         });
 
-        let captured = observer.attempts.lock().unwrap();
+        let Ok(captured) = observer.attempts.lock() else {
+            panic!("attempts mutex poisoned");
+        };
         assert_eq!(captured.len(), 2);
         assert_eq!(captured[0].outcome, AuthAttemptOutcome::BadCredentials);
         assert_eq!(captured[0].source.as_deref(), Some("1.2.3.4:5060"));

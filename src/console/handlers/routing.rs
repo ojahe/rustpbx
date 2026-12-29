@@ -1,5 +1,6 @@
-use crate::console::config_helpers::{find_or_404, internal_error};
+use crate::console::config_helpers::internal_error;
 use crate::console::handlers::{bad_request, forms, sanitize_optional_string};
+use crate::console::tenant;
 use crate::console::{ConsoleState, ReloadTarget, middleware::AuthRequired};
 use crate::models::{
     routing::{
@@ -78,10 +79,15 @@ pub struct PatchRoutingStackRequest {
 async fn load_routing_stack_warnings(
     state: &ConsoleState,
     config: &crate::config::Config,
+    tenant_id: i64,
 ) -> Vec<crate::proxy::routing::stack::RoutingStackWarning> {
     let shortcode = check_voicemail_shortcode(config);
     let db = state.db();
-    let Ok(routes) = RoutingEntity::find().all(db).await else {
+    let Ok(routes) = RoutingEntity::find()
+        .filter(RoutingColumn::TenantId.eq(tenant_id))
+        .all(db)
+        .await
+    else {
         return Vec::new();
     };
     let pattern_routes: Vec<(i64, String, bool, Option<String>, Option<String>)> = routes
@@ -130,10 +136,18 @@ fn check_voicemail_shortcode(config: &crate::config::Config) -> String {
 
 pub async fn get_routing_stack(
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
+    AuthRequired(user): AuthRequired,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "routes", "read").await {
+        return resp;
+    }
     let config = state.config();
-    let warnings = load_routing_stack_warnings(state.as_ref(), config.as_ref()).await;
+    let warnings = load_routing_stack_warnings(
+        state.as_ref(),
+        config.as_ref(),
+        tenant::user_tenant_id(&user),
+    )
+    .await;
     let addon_contributions = state
         .app_state()
         .map(|app| app.addon_registry.routing_contributions(config.as_ref()))
@@ -148,10 +162,13 @@ pub async fn get_routing_stack(
 
 pub async fn patch_routing_stack(
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
+    AuthRequired(user): AuthRequired,
     AxumPath(id): AxumPath<String>,
     Json(body): Json<PatchRoutingStackRequest>,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "routes", "write").await {
+        return resp;
+    }
     let config = state.config();
     let addon_contributions = state
         .app_state()
@@ -200,7 +217,12 @@ pub async fn patch_routing_stack(
         server.reapply_routing_stack_inspectors(config.as_ref());
     }
 
-    let warnings = load_routing_stack_warnings(state.as_ref(), config.as_ref()).await;
+    let warnings = load_routing_stack_warnings(
+        state.as_ref(),
+        config.as_ref(),
+        tenant::user_tenant_id(&user),
+    )
+    .await;
     let addon_contributions = state
         .app_state()
         .map(|app| app.addon_registry.routing_contributions(config.as_ref()))
@@ -867,7 +889,11 @@ fn notes_value(notes: &[String]) -> Option<Value> {
     }
 }
 
-async fn generate_clone_name(db: &DatabaseConnection, original: &str) -> Result<String, DbErr> {
+async fn generate_clone_name(
+    db: &DatabaseConnection,
+    original: &str,
+    tenant_id: i64,
+) -> Result<String, DbErr> {
     let trimmed = original.trim();
     let base = if trimmed.is_empty() {
         "Route copy".to_string()
@@ -880,6 +906,7 @@ async fn generate_clone_name(db: &DatabaseConnection, original: &str) -> Result<
     loop {
         let existing = RoutingEntity::find()
             .filter(RoutingColumn::Name.eq(candidate.clone()))
+            .filter(RoutingColumn::TenantId.eq(tenant_id))
             .one(db)
             .await?;
         if existing.is_none() {
@@ -890,8 +917,12 @@ async fn generate_clone_name(db: &DatabaseConnection, original: &str) -> Result<
     }
 }
 
-async fn load_trunks(db: &DatabaseConnection) -> Result<Vec<SipTrunkModel>, DbErr> {
+async fn load_trunks(
+    db: &DatabaseConnection,
+    tenant_id: i64,
+) -> Result<Vec<SipTrunkModel>, DbErr> {
     SipTrunkEntity::find()
+        .filter(SipTrunkColumn::TenantId.eq(tenant_id))
         .order_by_asc(SipTrunkColumn::Name)
         .all(db)
         .await
@@ -968,6 +999,7 @@ fn build_route_console_payload(
     };
     json!({
         "id": model.id,
+        "tenant_id": model.tenant_id,
         "name": doc.name,
         "description": doc.description.clone().unwrap_or_default(),
         "owner": doc.owner.clone().unwrap_or_default(),
@@ -1149,8 +1181,12 @@ pub async fn page_routing(
     headers: HeaderMap,
     AuthRequired(user): AuthRequired,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "routes", "read").await {
+        return resp;
+    }
     let db = state.db();
-    let trunk_options = match load_trunks(db).await {
+    let tenant_id = tenant::user_tenant_id(&user);
+    let trunk_options = match load_trunks(db, tenant_id).await {
         Ok(trunks) => Value::Array(build_trunk_options(&trunks)),
         Err(err) => {
             warn!("failed to load trunks for routing filters: {}", err);
@@ -1207,11 +1243,16 @@ pub async fn page_routing(
 
 pub(crate) async fn query_routing(
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
+    AuthRequired(user): AuthRequired,
     Json(payload): Json<forms::ListQuery<QueryRoutingFilters>>,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "routes", "read").await {
+        return resp;
+    }
     let db = state.db();
+    let tenant_id = tenant::user_tenant_id(&user);
     let mut selector = RoutingEntity::find()
+        .filter(RoutingColumn::TenantId.eq(tenant_id))
         .order_by_desc(RoutingColumn::Priority)
         .order_by_asc(RoutingColumn::Name);
 
@@ -1262,7 +1303,7 @@ pub(crate) async fn query_routing(
         }
     }
 
-    let trunks = match load_trunks(db).await {
+    let trunks = match load_trunks(db, tenant_id).await {
         Ok(trunks) => trunks,
         Err(err) => {
             warn!("failed to load trunks for routing query: {}", err);
@@ -1379,8 +1420,12 @@ pub async fn page_routing_create(
     headers: HeaderMap,
     AuthRequired(user): AuthRequired,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "routes", "write").await {
+        return resp;
+    }
     let db = state.db();
-    let trunks = match load_trunks(db).await {
+    let tenant_id = tenant::user_tenant_id(&user);
+    let trunks = match load_trunks(db, tenant_id).await {
         Ok(list) => list,
         Err(err) => {
             warn!("failed to load trunks for route create page: {}", err);
@@ -1415,10 +1460,26 @@ pub async fn page_routing_edit(
     headers: HeaderMap,
     AuthRequired(user): AuthRequired,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "routes", "write").await {
+        return resp;
+    }
     let db = state.db();
-    let model = crate::console::config_helpers::find_or_404!(RoutingEntity, id, db, "Route");
+    let tenant_id = tenant::user_tenant_id(&user);
+    let model = match RoutingEntity::find()
+        .filter(RoutingColumn::Id.eq(id))
+        .filter(RoutingColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(model)) => model,
+        Ok(None) => return tenant::tenant_not_found("Route"),
+        Err(err) => {
+            warn!(%err, id, "failed to load route for edit");
+            return internal_error(format!("Failed to load route: {}", err));
+        }
+    };
 
-    let trunks = match load_trunks(db).await {
+    let trunks = match load_trunks(db, tenant_id).await {
         Ok(list) => list,
         Err(err) => {
             warn!("failed to load trunks for route edit page: {}", err);
@@ -1458,12 +1519,28 @@ pub async fn page_routing_edit(
 pub async fn route_detail_data(
     AxumPath(id): AxumPath<i64>,
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
+    AuthRequired(user): AuthRequired,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "routes", "read").await {
+        return resp;
+    }
     let db = state.db();
-    let model = crate::console::config_helpers::find_or_404!(RoutingEntity, id, db, "Route");
+    let tenant_id = tenant::user_tenant_id(&user);
+    let model = match RoutingEntity::find()
+        .filter(RoutingColumn::Id.eq(id))
+        .filter(RoutingColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(model)) => model,
+        Ok(None) => return tenant::tenant_not_found("Route"),
+        Err(err) => {
+            warn!(%err, id, "failed to load route detail");
+            return internal_error(format!("Failed to load route: {}", err));
+        }
+    };
 
-    let trunks = match load_trunks(db).await {
+    let trunks = match load_trunks(db, tenant_id).await {
         Ok(list) => list,
         Err(err) => {
             warn!("failed to load trunks for route detail {}: {}", id, err);
@@ -1484,6 +1561,7 @@ pub async fn route_detail_data(
 
     Json(json!({
         "route": doc,
+        "tenant_id": model.tenant_id,
         "trunk_options": build_trunk_options(&trunks),
         "forwarding_catalog": catalog,
         "selection_algorithms": selection_algorithms(),
@@ -1503,15 +1581,31 @@ pub async fn route_detail_data(
 pub async fn clone_routing(
     AxumPath(id): AxumPath<i64>,
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
+    AuthRequired(user): AuthRequired,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "routes", "write").await {
+        return resp;
+    }
     let db = state.db();
-    let model = crate::console::config_helpers::find_or_404!(RoutingEntity, id, db, "Route");
+    let tenant_id = tenant::user_tenant_id(&user);
+    let model = match RoutingEntity::find()
+        .filter(RoutingColumn::Id.eq(id))
+        .filter(RoutingColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(model)) => model,
+        Ok(None) => return tenant::tenant_not_found("Route"),
+        Err(err) => {
+            warn!(%err, id, "failed to load route for clone");
+            return internal_error(format!("Failed to load route: {}", err));
+        }
+    };
 
     let mut doc = RouteDocument::from_model(&model);
     doc.id = None;
 
-    let name = match generate_clone_name(db, &doc.name).await {
+    let name = match generate_clone_name(db, &doc.name, tenant_id).await {
         Ok(name) => name,
         Err(err) => {
             warn!("failed to generate clone name for route {}: {}", id, err);
@@ -1529,7 +1623,7 @@ pub async fn clone_routing(
         return bad_request(err.message().to_string());
     }
 
-    let trunks = match load_trunks(db).await {
+    let trunks = match load_trunks(db, tenant_id).await {
         Ok(list) => list,
         Err(err) => {
             warn!("failed to load trunks for route clone {}: {}", id, err);
@@ -1568,6 +1662,7 @@ pub async fn clone_routing(
 
     let now = Utc::now();
     let mut active = RoutingActiveModel {
+        tenant_id: Set(tenant_id),
         created_at: Set(now),
         ..Default::default()
     };
@@ -1586,6 +1681,20 @@ pub async fn clone_routing(
         }
     };
 
+    if let Err(err) = tenant::audit_in_tx(
+        &tx,
+        &user,
+        "POST /routing/{id}/clone",
+        &format!("/routing/{}", new_model.id),
+        json!({"id": new_model.id, "name": new_model.name, "cloned_from": id}),
+    )
+    .await
+    {
+        warn!("failed to audit route clone from {}: {}", id, err);
+        let _ = tx.rollback().await;
+        return internal_error(format!("Failed to record audit entry: {}", err));
+    }
+
     if let Err(err) = tx.commit().await {
         warn!("failed to commit cloned routing rule from {}: {}", id, err);
         return (
@@ -1595,16 +1704,35 @@ pub async fn clone_routing(
             .into_response();
     }
 
-    Json(json!({"status": "ok", "id": new_model.id, "name": new_model.name})).into_response()
+    tenant::mark_audited(
+        Json(json!({"status": "ok", "id": new_model.id, "name": new_model.name}))
+            .into_response(),
+    )
 }
 
 pub async fn toggle_routing(
     AxumPath(id): AxumPath<i64>,
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
+    AuthRequired(user): AuthRequired,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "routes", "write").await {
+        return resp;
+    }
     let db = state.db();
-    let model = crate::console::config_helpers::find_or_404!(RoutingEntity, id, db, "Route");
+    let tenant_id = tenant::user_tenant_id(&user);
+    let model = match RoutingEntity::find()
+        .filter(RoutingColumn::Id.eq(id))
+        .filter(RoutingColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(model)) => model,
+        Ok(None) => return tenant::tenant_not_found("Route"),
+        Err(err) => {
+            warn!(%err, id, "failed to load route for toggle");
+            return internal_error(format!("Failed to toggle routing rule: {}", err));
+        }
+    };
 
     let mut doc = RouteDocument::from_model(&model);
     doc.disabled = !doc.disabled;
@@ -1621,29 +1749,53 @@ pub async fn toggle_routing(
         Some(metadata)
     });
 
-    match active.update(db).await {
-        Ok(updated) => {
-            let disabled = !updated.is_active;
-            // Pause/resume must go through the same reload flow as
-            // create/update/delete so the UI prompts for a routes reload.
-            state.mark_pending_reload(ReloadTarget::Routes);
-            Json(json!({
-                "status": "ok",
-                "id": id,
-                "disabled": disabled,
-                "is_active": updated.is_active,
-            }))
-            .into_response()
-        }
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
+        Err(err) => return internal_error(err.to_string()),
+    };
+    let updated = match active.update(&txn).await {
+        Ok(updated) => updated,
         Err(err) => {
             warn!("failed to toggle routing rule {}: {}", id, err);
-            (
+            let _ = txn.rollback().await;
+            return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"message": format!("Failed to toggle routing rule: {}", err)})),
             )
-                .into_response()
+                .into_response();
         }
+    };
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        "POST /routing/{id}/toggle",
+        &format!("/routing/{}", id),
+        json!({"id": id, "is_active": updated.is_active}),
+    )
+    .await
+    {
+        warn!("failed to audit routing toggle {}: {}", id, err);
+        let _ = txn.rollback().await;
+        return internal_error(format!("Failed to record audit entry: {}", err));
     }
+    if let Err(err) = txn.commit().await {
+        warn!("failed to commit routing toggle {}: {}", id, err);
+        return internal_error(format!("Failed to toggle routing rule: {}", err));
+    }
+
+    let disabled = !updated.is_active;
+    // Pause/resume must go through the same reload flow as
+    // create/update/delete so the UI prompts for a routes reload.
+    state.mark_pending_reload(ReloadTarget::Routes);
+    tenant::mark_audited(
+        Json(json!({
+            "status": "ok",
+            "id": id,
+            "disabled": disabled,
+            "is_active": updated.is_active,
+        }))
+        .into_response(),
+    )
 }
 
 pub(crate) async fn create_routing(
@@ -1655,6 +1807,7 @@ pub(crate) async fn create_routing(
         return resp;
     }
     let db = state.db();
+    let tenant_id = tenant::user_tenant_id(&user);
     doc.id = None;
     doc.ensure_consistency();
 
@@ -1662,7 +1815,7 @@ pub(crate) async fn create_routing(
         return bad_request(err.message().to_string());
     }
 
-    let trunks = match load_trunks(db).await {
+    let trunks = match load_trunks(db, tenant_id).await {
         Ok(list) => list,
         Err(err) => {
             warn!("failed to load trunks for route create: {}", err);
@@ -1699,6 +1852,7 @@ pub(crate) async fn create_routing(
 
     match RoutingEntity::find()
         .filter(RoutingColumn::Name.eq(doc.name.clone()))
+        .filter(RoutingColumn::TenantId.eq(tenant_id))
         .one(&tx)
         .await
     {
@@ -1720,6 +1874,7 @@ pub(crate) async fn create_routing(
 
     let now = Utc::now();
     let mut active = RoutingActiveModel {
+        tenant_id: Set(tenant_id),
         created_at: Set(now),
         ..Default::default()
     };
@@ -1738,6 +1893,20 @@ pub(crate) async fn create_routing(
         }
     };
 
+    if let Err(err) = tenant::audit_in_tx(
+        &tx,
+        &user,
+        "POST /routing",
+        &format!("/routing/{}", model.id),
+        json!({"id": model.id, "name": model.name}),
+    )
+    .await
+    {
+        warn!("failed to audit routing rule create {}: {}", doc.name, err);
+        let _ = tx.rollback().await;
+        return internal_error(format!("Failed to record audit entry: {}", err));
+    }
+
     if let Err(err) = tx.commit().await {
         warn!("failed to commit routing rule create {}: {}", doc.name, err);
         return (
@@ -1748,7 +1917,7 @@ pub(crate) async fn create_routing(
     }
 
     state.mark_pending_reload(ReloadTarget::Routes);
-    Json(json!({"status": "ok", "id": model.id})).into_response()
+    tenant::mark_audited(Json(json!({"status": "ok", "id": model.id})).into_response())
 }
 
 pub(crate) async fn update_routing(
@@ -1761,10 +1930,23 @@ pub(crate) async fn update_routing(
         return resp;
     }
     let db = state.db();
+    let tenant_id = tenant::user_tenant_id(&user);
 
-    let model = find_or_404!(RoutingEntity, id, db, "Route");
+    let model = match RoutingEntity::find()
+        .filter(RoutingColumn::Id.eq(id))
+        .filter(RoutingColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(model)) => model,
+        Ok(None) => return tenant::tenant_not_found("Route"),
+        Err(err) => {
+            warn!(%err, id, "failed to load route for update");
+            return internal_error(format!("Failed to update routing rule: {}", err));
+        }
+    };
 
-    let trunks = match load_trunks(db).await {
+    let trunks = match load_trunks(db, tenant_id).await {
         Ok(list) => list,
         Err(err) => {
             warn!("failed to load trunks for route update: {}", err);
@@ -1804,6 +1986,7 @@ pub(crate) async fn update_routing(
 
     match RoutingEntity::find()
         .filter(RoutingColumn::Name.eq(doc.name.clone()))
+        .filter(RoutingColumn::TenantId.eq(tenant_id))
         .one(&tx)
         .await
     {
@@ -1836,6 +2019,20 @@ pub(crate) async fn update_routing(
         return internal_error(format!("Failed to update routing rule: {}", err));
     }
 
+    if let Err(err) = tenant::audit_in_tx(
+        &tx,
+        &user,
+        "PATCH /routing/{id}",
+        &format!("/routing/{}", id),
+        json!({"id": id, "name": doc.name}),
+    )
+    .await
+    {
+        warn!("failed to audit routing rule update {}: {}", id, err);
+        let _ = tx.rollback().await;
+        return internal_error(format!("Failed to record audit entry: {}", err));
+    }
+
     if let Err(err) = tx.commit().await {
         warn!("failed to commit routing rule update {}: {}", id, err);
         return internal_error(format!("Failed to update routing rule: {}", err));
@@ -1843,7 +2040,7 @@ pub(crate) async fn update_routing(
 
     // Issue #175: mark routes as pending reload.
     state.mark_pending_reload(ReloadTarget::Routes);
-    Json(json!({"status": "ok", "id": id})).into_response()
+    tenant::mark_audited(Json(json!({"status": "ok", "id": id})).into_response())
 }
 
 pub async fn delete_routing(
@@ -1855,24 +2052,50 @@ pub async fn delete_routing(
         return resp;
     }
     let db = state.db();
-    match RoutingEntity::delete_by_id(id).exec(db).await {
-        Ok(result) => {
-            if result.rows_affected == 0 {
-                (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({"message": "Route not found"})),
-                )
-                    .into_response()
-            } else {
-                state.mark_pending_reload(ReloadTarget::Routes);
-                Json(json!({"status": "ok", "rows_affected": result.rows_affected})).into_response()
-            }
-        }
+    let tenant_id = tenant::user_tenant_id(&user);
+    let tx = match db.begin().await {
+        Ok(tx) => tx,
+        Err(err) => return internal_error(format!("Failed to delete routing rule: {}", err)),
+    };
+    let result = match RoutingEntity::delete_many()
+        .filter(RoutingColumn::Id.eq(id))
+        .filter(RoutingColumn::TenantId.eq(tenant_id))
+        .exec(&tx)
+        .await
+    {
+        Ok(result) => result,
         Err(err) => {
             warn!("failed to delete routing rule {}: {}", id, err);
-            internal_error(format!("Failed to delete routing rule: {}", err))
+            let _ = tx.rollback().await;
+            return internal_error(format!("Failed to delete routing rule: {}", err));
         }
+    };
+    if result.rows_affected == 0 {
+        let _ = tx.rollback().await;
+        return tenant::tenant_not_found("Route");
     }
+    if let Err(err) = tenant::audit_in_tx(
+        &tx,
+        &user,
+        "DELETE /routing/{id}",
+        &format!("/routing/{}", id),
+        json!({"id": id}),
+    )
+    .await
+    {
+        warn!("failed to audit routing rule delete {}: {}", id, err);
+        let _ = tx.rollback().await;
+        return internal_error(format!("Failed to record audit entry: {}", err));
+    }
+    if let Err(err) = tx.commit().await {
+        warn!("failed to commit routing rule delete {}: {}", id, err);
+        return internal_error(format!("Failed to delete routing rule: {}", err));
+    }
+
+    state.mark_pending_reload(ReloadTarget::Routes);
+    tenant::mark_audited(
+        Json(json!({"status": "ok", "rows_affected": result.rows_affected})).into_response(),
+    )
 }
 
 #[cfg(test)]

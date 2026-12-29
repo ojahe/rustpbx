@@ -1,6 +1,12 @@
 use crate::console::ConsoleState;
 use crate::console::middleware::AuthRequired;
-use axum::{Json, extract::State, http::HeaderMap, response::Response};
+use crate::console::tenant::user_tenant_id;
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -10,6 +16,18 @@ pub async fn metrics_page(
     headers: HeaderMap,
     AuthRequired(user): AuthRequired,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "system", "read").await {
+        return resp;
+    }
+    // Runtime counters (dialog/transaction/voicemail totals) are process-wide
+    // and not tenant-tagged; exposing them to a tenant would leak other
+    // tenants' aggregate load.
+    if user_tenant_id(&user) != rustpbx_tenant::PLATFORM_TENANT_ID {
+        return crate::console::config_helpers::json_error(
+            StatusCode::FORBIDDEN,
+            "Metrics are only available to the platform tenant",
+        );
+    }
     let runtime_metrics = collect_runtime_metrics(&state).await;
 
     // Get Prometheus metrics endpoint configuration
@@ -63,9 +81,18 @@ fn get_prometheus_config(state: &ConsoleState) -> PrometheusConfig {
 /// API endpoint to get runtime metrics as JSON.
 pub async fn metrics_data(
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
-) -> Json<RuntimeMetrics> {
-    Json(collect_runtime_metrics(&state).await)
+    AuthRequired(user): AuthRequired,
+) -> Response {
+    if let Err(resp) = state.require_permission(&user, "system", "read").await {
+        return resp;
+    }
+    if user_tenant_id(&user) != rustpbx_tenant::PLATFORM_TENANT_ID {
+        return crate::console::config_helpers::json_error(
+            StatusCode::FORBIDDEN,
+            "Metrics are only available to the platform tenant",
+        );
+    }
+    Json(collect_runtime_metrics(&state).await).into_response()
 }
 
 /// Runtime metrics collected from various sources.

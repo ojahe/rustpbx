@@ -1,0 +1,82 @@
+# RustPBX 本机默认配置
+#
+# 直接运行（无需任何参数）即可启动：
+#   D:\rustpbx\target\release\rustpbx.exe
+# 启动时会自动加载本文件（查找顺序：当前目录 → 可执行文件所在目录及其上级目录），
+# 自动创建/迁移 SQLite 数据库，并在控制台管理员不存在时创建下面的 bootstrap 管理员账号。
+#
+# 启动后：
+#   控制台   http://127.0.0.1:18080/console/login   账号 admin / admin123456
+#   软电话   SIP 服务器 127.0.0.1:15060（UDP），测试分机 bob / 123456、alice / 123456
+#   网页电话 http://127.0.0.1:18080/static/phone.html   Server ws://127.0.0.1:18080/ws
+#
+# 说明：
+# - bootstrap 管理员只在账号不存在时创建；在控制台修改密码后不会被覆盖。
+#   需要强制重置密码时执行：
+#   rustpbx.exe --conf config.toml --super-username admin --super-password 新密码
+# - 全部配置项及说明见 config.toml.example、docs/configuration_zh.md。
+# - 对外使用前务必：修改管理员密码、删除或改掉 bob/alice 测试分机、开启 TLS/SRTP。
+
+http_addr = "0.0.0.0:18080"
+database_url = "sqlite://rustpbx.sqlite3"
+log_level = "info"
+# log_file = "./rustpbx.log"
+
+# 用手机/局域网其它设备测试时，取消注释并改成运行本机的局域网 IP：
+# external_ip = "192.168.1.100"
+# sip_external_ip = "192.168.1.100"
+
+# 收窄 RTP 端口范围，方便防火墙放行
+rtp_start_port = 20000
+rtp_end_port = 20100
+webrtc_port_start = 20101
+webrtc_port_end = 20200
+
+[console]
+base_path = "/console"
+api_prefix = "/api"
+allow_registration = false
+require_mfa = false
+secure_cookie = false
+static_path = "/static"
+# 首次启动自动创建的控制台管理员（仅当账号不存在时创建）。
+# 生产环境请删掉明文密码，改用 env:变量名 或 file:文件路径 引用。
+bootstrap_admin_username = "admin"
+bootstrap_admin_password = "admin123456"
+# bootstrap_admin_email = "admin@localhost"
+
+[ami]
+allows = ["127.0.0.1", "::1"]
+
+[proxy]
+modules = ["acl", "auth", "presence", "registrar", "call"]
+addr = "0.0.0.0"
+udp_port = 15060
+registrar_expires = 60
+ws_handler = "/ws"
+ami_path = "/ami/v1"
+ice_servers_path = "/iceservers"
+media_proxy = "auto"
+
+# 测试分机（memory 后端，写死在配置里）
+[[proxy.user_backends]]
+type = "memory"
+users = [
+    { username = "bob", password = "123456" },
+    { username = "alice", password = "123456" },
+]
+
+# 控制台 Extensions 页面新建的分机存在数据库里，由下面这个后端读取
+[[proxy.user_backends]]
+type = "extension"
+
+[recording]
+enabled = true
+auto_start = true
+auto_start_at = "media"
+type = "local"
+
+[sipflow]
+type = "local"
+root = "./config/sipflow"
+subdirs = "daily"

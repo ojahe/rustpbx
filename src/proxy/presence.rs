@@ -568,6 +568,12 @@ impl PresenceManager {
         map.get(identity).cloned().unwrap_or_default()
     }
 
+    /// Whether the identity's presence is `dnd` (Do Not Disturb). Call
+    /// routing uses this gate to skip ringing the user's devices.
+    pub fn is_dnd(&self, identity: &str) -> bool {
+        self.get_state(identity).status == PresenceStatus::Dnd
+    }
+
     pub(crate) fn publication_lock(&self, identity: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.publication_locks
             .write()
@@ -3300,5 +3306,23 @@ mod tests {
         assert!(body.contains("<rpid:busy/>"));
         assert!(!body.contains("rpid:away"));
         assert!(!body.contains("rpid:on-the-phone"));
+    }
+
+    #[tokio::test]
+    async fn is_dnd_reflects_published_dnd_status() {
+        let manager = PresenceManager::new(None);
+        assert!(!manager.is_dnd("1001"));
+        manager
+            .update_state(
+                "1001",
+                PresenceState {
+                    status: PresenceStatus::Dnd,
+                    ..Default::default()
+                },
+                &EventSource::Local,
+            )
+            .await;
+        assert!(manager.is_dnd("1001"));
+        assert!(!manager.is_dnd("1002"));
     }
 }

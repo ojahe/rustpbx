@@ -1961,6 +1961,291 @@ async fn build_dialplan_sends_offline_callee_to_voicemail_unless_opted_out() {
 }
 
 #[tokio::test]
+async fn build_dialplan_routes_dnd_callee_to_voicemail_or_busy_here() {
+    use crate::proxy::cluster_event::EventSource;
+    use crate::proxy::presence::{PresenceState, PresenceStatus};
+
+    for (voicemail_disabled, expect_voicemail) in [(false, true), (true, false)] {
+        let (server, config) = create_test_server().await;
+        server
+            .user_backend
+            .create_user(SipUser {
+                id: 99,
+                username: "dnd-user".to_string(),
+                enabled: true,
+                realm: Some("rustpbx.com".to_string()),
+                voicemail_disabled,
+                ..Default::default()
+            })
+            .await
+            .expect("create callee");
+        server
+            .presence_manager
+            .update_state(
+                "dnd-user",
+                PresenceState {
+                    status: PresenceStatus::Dnd,
+                    ..Default::default()
+                },
+                &EventSource::Local,
+            )
+            .await;
+        let module = CallModule::new(config, server);
+        let mut request = crate::proxy::tests::common::create_test_request(
+            rsipstack::sip::Method::Invite,
+            "bp",
+            None,
+            "rustpbx.com",
+            None,
+        );
+        let callee_uri = rsipstack::sip::Uri::try_from("sip:dnd-user@rustpbx.com").unwrap();
+        request.uri = callee_uri.clone();
+        replace_to_header(&mut request, callee_uri);
+        let (mut tx, _endpoint) =
+            crate::proxy::tests::common::create_transaction(request).await;
+        let caller = SipUser {
+            username: "bp".to_string(),
+            realm: Some("rustpbx.com".to_string()),
+            ..Default::default()
+        };
+
+        let result = module
+            .build_dialplan(&mut tx, TransactionCookie::default(), &caller)
+            .await;
+        if expect_voicemail {
+            let plan = result.expect("dnd callee with voicemail enabled should reach voicemail");
+            let DialplanFlow::Application { app_name, app_params, .. } = plan.flow else {
+                panic!("dnd callee must go straight to the voicemail app");
+            };
+            assert_eq!(app_name, "voicemail");
+            assert_eq!(
+                app_params,
+                Some(serde_json::json!({ "extension": "dnd-user" }))
+            );
+        } else {
+            let err = result.expect_err("dnd callee without voicemail must be rejected");
+            assert_eq!(err.status, Some(rsipstack::sip::StatusCode::BusyHere));
+            assert_eq!(
+                err.extensions
+                    .as_ref()
+                    .and_then(|exts| exts.get("error_code"))
+                    .map(String::as_str),
+                Some(crate::proxy::error_catalog::CALLEE_DND.code)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn default_resolve_maps_dnd_feature_codes_to_feature_code_app() {
+    for (code, action) in [("*76", "dnd_on"), ("*77", "dnd_off")] {
+        let (server, config) = create_test_server().await;
+        let module = CallModule::new(config, server);
+        let mut request = crate::proxy::tests::common::create_test_request(
+            rsipstack::sip::Method::Invite,
+            "bp",
+            None,
+            "rustpbx.com",
+            None,
+        );
+        let callee_uri =
+            rsipstack::sip::Uri::try_from(format!("sip:{code}@rustpbx.com")).unwrap();
+        request.uri = callee_uri.clone();
+        replace_to_header(&mut request, callee_uri);
+        let caller = SipUser {
+            username: "bp".to_string(),
+            realm: Some("rustpbx.com".to_string()),
+            ..Default::default()
+        };
+        let plan = module
+            .default_resolve(
+                &request,
+                Box::new(NotHandledRouteInvite),
+                &caller,
+                &TransactionCookie::default(),
+            )
+            .await
+            .expect("feature code should resolve");
+        let DialplanFlow::Application { app_name, app_params, .. } = plan.flow else {
+            panic!("feature code must route to an application");
+        };
+        assert_eq!(app_name, "feature_code");
+        assert_eq!(
+            app_params,
+            Some(serde_json::json!({ "action": action, "extension": "bp" }))
+        );
+    }
+}
+
+#[tokio::test]
+async fn default_resolve_maps_park_and_pickup_feature_codes_with_slots() {
+    for (code, action, slot) in [
+        ("*801", "park", 1),
+        ("*809", "park", 9),
+        ("*811", "pickup", 1),
+        ("*819", "pickup", 9),
+    ] {
+        let (server, config) = create_test_server().await;
+        let module = CallModule::new(config, server);
+        let mut request = crate::proxy::tests::common::create_test_request(
+            rsipstack::sip::Method::Invite,
+            "bp",
+            None,
+            "rustpbx.com",
+            None,
+        );
+        let callee_uri =
+            rsipstack::sip::Uri::try_from(format!("sip:{code}@rustpbx.com")).unwrap();
+        request.uri = callee_uri.clone();
+        replace_to_header(&mut request, callee_uri);
+        let caller = SipUser {
+            username: "bp".to_string(),
+            realm: Some("rustpbx.com".to_string()),
+            ..Default::default()
+        };
+        let plan = module
+            .default_resolve(
+                &request,
+                Box::new(NotHandledRouteInvite),
+                &caller,
+                &TransactionCookie::default(),
+            )
+            .await
+            .expect("park/pickup feature code should resolve");
+        let DialplanFlow::Application { app_name, app_params, .. } = plan.flow else {
+            panic!("feature code must route to an application");
+        };
+        assert_eq!(app_name, "feature_code");
+        assert_eq!(
+            app_params,
+            Some(serde_json::json!({
+                "action": action,
+                "extension": "bp",
+                "slot": slot,
+            }))
+        );
+    }
+
+    // Invalid park/pickup codes (missing/out-of-range slot) must not match the
+    // feature-code path and stay on the regular dialplan route.
+    for code in ["*800", "*810", "*81", "*8012"] {
+        let (server, config) = create_test_server().await;
+        let module = CallModule::new(config, server);
+        let mut request = crate::proxy::tests::common::create_test_request(
+            rsipstack::sip::Method::Invite,
+            "bp",
+            None,
+            "rustpbx.com",
+            None,
+        );
+        let callee_uri =
+            rsipstack::sip::Uri::try_from(format!("sip:{code}@rustpbx.com")).unwrap();
+        request.uri = callee_uri.clone();
+        replace_to_header(&mut request, callee_uri);
+        let caller = SipUser {
+            username: "bp".to_string(),
+            realm: Some("rustpbx.com".to_string()),
+            ..Default::default()
+        };
+        let result = module
+            .default_resolve(
+                &request,
+                Box::new(NotHandledRouteInvite),
+                &caller,
+                &TransactionCookie::default(),
+            )
+            .await;
+        assert!(
+            result
+                .as_ref()
+                .map(|plan| match &plan.flow {
+                    DialplanFlow::Application { app_name, .. } => {
+                        app_name.as_str() != "feature_code"
+                    }
+                    _ => true,
+                })
+                .unwrap_or(true),
+            "code {code} must not route to the feature_code app: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn default_resolve_rings_ring_group_members_in_parallel_and_skips_dnd() {
+    use crate::proxy::cluster_event::EventSource;
+    use crate::proxy::presence::{PresenceState, PresenceStatus};
+
+    let (server, config) = create_test_server_with_config(ProxyConfig {
+        ring_groups: std::collections::HashMap::from([(
+            "600".to_string(),
+            vec!["2001".to_string(), "2002".to_string(), "2003".to_string()],
+        )]),
+        ..Default::default()
+    })
+    .await;
+    for member in ["2001", "2002", "2003"] {
+        server
+            .locator
+            .register(
+                member,
+                Some("rustpbx.com"),
+                Location {
+                    aor: format!("sip:{member}@127.0.0.1:5071").parse().unwrap(),
+                    expires: 3600,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    server
+        .presence_manager
+        .update_state(
+            "2003",
+            PresenceState {
+                status: PresenceStatus::Dnd,
+                ..Default::default()
+            },
+            &EventSource::Local,
+        )
+        .await;
+    let module = CallModule::new(config, server);
+    let mut request = crate::proxy::tests::common::create_test_request(
+        rsipstack::sip::Method::Invite,
+        "bp",
+        None,
+        "rustpbx.com",
+        None,
+    );
+    let callee_uri = rsipstack::sip::Uri::try_from("sip:600@rustpbx.com").unwrap();
+    request.uri = callee_uri.clone();
+    replace_to_header(&mut request, callee_uri);
+    let caller = SipUser {
+        username: "bp".to_string(),
+        realm: Some("rustpbx.com".to_string()),
+        ..Default::default()
+    };
+    let plan = module
+        .default_resolve(
+            &request,
+            Box::new(NotHandledRouteInvite),
+            &caller,
+            &TransactionCookie::default(),
+        )
+        .await
+        .expect("ring group should resolve");
+    let DialplanFlow::Targets(DialStrategy::Parallel(targets)) = plan.flow else {
+        panic!("ring group must ring members in parallel");
+    };
+    let mut users: Vec<String> = targets
+        .iter()
+        .map(|target| target.aor.user().unwrap_or_default().to_string())
+        .collect();
+    users.sort();
+    assert_eq!(users, vec!["2001".to_string(), "2002".to_string()]);
+}
+
+#[tokio::test]
 async fn default_resolve_always_forwarding_uri_bypasses_offline_locator() {
     let (server, config) = create_test_server().await;
     server
@@ -2670,6 +2955,7 @@ async fn live_local_root_id_blocks_adoption() {
             started_at: chrono::Utc::now(),
             answered_at: None,
             status: ActiveProxyCallStatus::Ringing,
+            tenant_id: None,
         },
         handle,
     );
@@ -2847,6 +3133,7 @@ async fn multi_hop_trunk_reentry_adopts_live_root_by_default() {
             started_at: now,
             answered_at: Some(now),
             status: ActiveProxyCallStatus::Talking,
+            tenant_id: None,
         },
         handle,
     );

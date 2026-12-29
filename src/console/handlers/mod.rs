@@ -5,18 +5,25 @@ use serde_json::json;
 use std::sync::Arc;
 
 pub mod addons;
+pub mod ai;
+pub mod branding;
 pub mod call_control;
 pub mod call_record;
+pub mod compliance;
+pub mod copilot;
 pub mod dashboard;
 pub mod diagnostics;
 pub mod error_codes;
 pub mod extension;
+pub mod federation;
 pub mod forms;
 pub mod licenses;
 pub mod locales;
+pub mod mcp;
 pub mod mfa;
 pub mod metrics;
 pub mod notifications;
+pub mod passkey;
 pub mod presence;
 pub mod reports;
 pub mod routing;
@@ -59,6 +66,12 @@ pub fn router(state: Arc<ConsoleState>) -> Router {
     // Page routes (nested under base_path)
     let mut page_routes = Router::new()
         .merge(user::urls())
+        .merge(federation::urls())
+        .merge(passkey::urls())
+        .merge(compliance::urls())
+        .merge(branding::urls())
+        .merge(ai::urls())
+        .merge(copilot::urls())
         .merge(extension::urls())
         .merge(sip_trunk::urls())
         .merge(setting::urls())
@@ -107,6 +120,12 @@ pub fn router(state: Arc<ConsoleState>) -> Router {
         .layer(axum::middleware::from_fn(
             crate::console::middleware::csrf_guard,
         ))
+        // Tenant audit for console page mutations that were not audited in
+        // the same transaction as their business write (including failures).
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::console::tenant::console_audit_middleware,
+        ))
         .with_state(state)
 }
 
@@ -131,6 +150,10 @@ pub mod test_helpers {
     use std::sync::Arc;
 
     pub async fn setup_state() -> Arc<ConsoleState> {
+        setup_state_with_config(ConsoleConfig::default()).await
+    }
+
+    pub async fn setup_state_with_config(config: ConsoleConfig) -> Arc<ConsoleState> {
         // One pooled connection for an in-memory database: a multi-connection
         // pool under a saturated test runner can stall the acquire past the
         // 30s timeout (production-shaped `ConnectionAcquire(Timeout)` flake),
@@ -141,40 +164,37 @@ pub mod test_helpers {
             .await
             .expect("connect sqlite memory");
         Migrator::up(&db, None).await.expect("run migrations");
-        ConsoleState::initialize(db, ConsoleConfig::default(), None)
+        ConsoleState::initialize(db, config, None)
             .await
             .expect("initialize console state")
     }
 
     pub fn superuser() -> crate::models::user::Model {
-        let now = chrono::Utc::now();
-        crate::models::user::Model {
-            id: 1,
-            email: "admin@rustpbx.com".into(),
-            username: "admin".into(),
-            password_hash: "hashed".into(),
-            reset_token: None,
-            reset_token_expires: None,
-            last_login_at: None,
-            last_login_ip: None,
-            created_at: now,
-            updated_at: now,
-            is_active: true,
-            is_staff: true,
-            is_superuser: true,
-            mfa_enabled: false,
-            mfa_secret: None,
-            session_epoch: 0,
-            auth_source: "local".into(),
-        }
+        let mut user = user_in_tenant(1, 1, true);
+        user.username = "admin".into();
+        user.email = "admin@rustpbx.com".into();
+        user
     }
 
     pub fn unprivileged_user() -> crate::models::user::Model {
+        let mut user = user_in_tenant(2, 1, false);
+        user.username = "user".into();
+        user.email = "user@rustpbx.com".into();
+        user
+    }
+
+    /// Test principal belonging to `tenant_id`.
+    pub fn user_in_tenant(
+        id: i64,
+        tenant_id: i64,
+        is_superuser: bool,
+    ) -> crate::models::user::Model {
         let now = chrono::Utc::now();
         crate::models::user::Model {
-            id: 2,
-            email: "user@rustpbx.com".into(),
-            username: "user".into(),
+            id,
+            tenant_id,
+            email: format!("user{}@rustpbx.com", id),
+            username: format!("user{}", id),
             password_hash: "hashed".into(),
             reset_token: None,
             reset_token_expires: None,
@@ -183,8 +203,8 @@ pub mod test_helpers {
             created_at: now,
             updated_at: now,
             is_active: true,
-            is_staff: false,
-            is_superuser: false,
+            is_staff: is_superuser,
+            is_superuser,
             mfa_enabled: false,
             mfa_secret: None,
             session_epoch: 0,

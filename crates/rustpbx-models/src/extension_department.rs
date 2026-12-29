@@ -1,6 +1,6 @@
 use sea_orm::entity::prelude::*;
 use sea_orm_migration::prelude::*;
-use sea_orm_migration::schema::timestamp_with_time_zone as timestamp;
+use sea_orm_migration::schema::{big_integer, timestamp_with_time_zone as timestamp};
 use sea_orm_migration::sea_query::{
     ColumnDef, ForeignKeyAction as MigrationForeignKeyAction, Index,
 };
@@ -13,6 +13,8 @@ pub struct Model {
     pub extension_id: i64,
     #[sea_orm(primary_key, auto_increment = false)]
     pub department_id: i64,
+    /// Owning tenant (`1` = platform).
+    pub tenant_id: i64,
     pub created_at: DateTimeUtc,
 }
 
@@ -67,6 +69,7 @@ impl MigrationTrait for Migration {
                             .big_integer()
                             .not_null(),
                     )
+                    .col(big_integer(Column::TenantId).not_null().default(1))
                     .col(timestamp(Column::CreatedAt).default(Expr::current_timestamp()))
                     .primary_key(
                         Index::create()

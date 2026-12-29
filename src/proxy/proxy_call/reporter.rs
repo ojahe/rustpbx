@@ -252,6 +252,9 @@ impl CallReporter {
                 "outbound_trunk_name".to_string(),
                 serde_json::Value::String(ctx.name.clone()),
             );
+            if let Some(tenant_id) = ctx.tenant_id {
+                metadata_map.insert("tenant_id".to_string(), serde_json::json!(tenant_id));
+            }
             if let Some(dest) = &ctx.dest {
                 metadata_map.insert(
                     "outbound_trunk_dest".to_string(),

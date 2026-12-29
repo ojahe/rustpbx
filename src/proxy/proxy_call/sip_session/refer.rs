@@ -1311,6 +1311,9 @@ impl SipSession {
 
         let dialog_layer = server.dialog_layer.clone();
         let registry = server.active_call_registry.clone();
+        let original_tenant_id = registry
+            .get(original_session_id)
+            .and_then(|entry| entry.tenant_id);
         let original_session_id = original_session_id.to_string();
         let target_for_log = target_uri.to_string();
 
@@ -1328,6 +1331,7 @@ impl SipSession {
             started_at: chrono::Utc::now(),
             answered_at: None,
             status: ActiveProxyCallStatus::Ringing,
+            tenant_id: original_tenant_id,
         };
         registry.upsert(entry, new_handle.clone());
 

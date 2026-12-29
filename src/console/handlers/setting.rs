@@ -6,17 +6,18 @@ use crate::config::{
 #[cfg(feature = "commerce")]
 use crate::console::ReloadTarget;
 use crate::console::config_helpers::{
-    ensure_table_mut, find_or_404, get_config_path, json_error, load_document,
+    ensure_table_mut, get_config_path, json_error, load_document,
     parse_config_from_str, persist_document,
 };
 use crate::console::handlers::forms;
+use crate::console::tenant;
 use crate::console::{ConsoleState, middleware::AuthRequired};
 use crate::models::department::{
     ActiveModel as DepartmentActiveModel, Column as DepartmentColumn, Entity as DepartmentEntity,
 };
 use crate::models::rbac::{
-    ActiveModel as RoleActiveModel, Column as RoleColumn, Entity as RoleEntity, role_permission,
-    user_role,
+    self as rbac, ActiveModel as RoleActiveModel, Column as RoleColumn, Entity as RoleEntity,
+    role_permission, user_role,
 };
 use crate::models::user::{
     ActiveModel as UserActiveModel, Column as UserColumn, Entity as UserEntity, Model as UserModel,
@@ -36,7 +37,7 @@ use futures::stream;
 use sea_orm::sea_query::Condition;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder,
+    QueryOrder, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
@@ -113,6 +114,32 @@ struct RolePayload {
     pub description: Option<String>,
     #[serde(default)]
     pub permissions: Vec<PermissionEntry>,
+    #[serde(default)]
+    pub permission_groups: Vec<String>,
+}
+
+fn resolve_role_permissions(payload: &RolePayload) -> Result<Vec<PermissionEntry>, String> {
+    let mut seen = HashSet::new();
+    let mut resolved = Vec::new();
+    for entry in &payload.permissions {
+        let resource = entry.resource.trim();
+        let action = entry.action.trim();
+        if resource.is_empty() || action.is_empty() {
+            return Err("permission resource and action are required".to_string());
+        }
+        if seen.insert((resource.to_string(), action.to_string())) {
+            resolved.push(PermissionEntry {
+                resource: resource.to_string(),
+                action: action.to_string(),
+            });
+        }
+    }
+    for (resource, action) in rbac::expand_permission_groups(&payload.permission_groups)? {
+        if seen.insert((resource.clone(), action.clone())) {
+            resolved.push(PermissionEntry { resource, action });
+        }
+    }
+    Ok(resolved)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -191,6 +218,7 @@ pub(crate) struct TestUserBackendPayload {
 #[derive(Debug, Clone, Serialize)]
 struct UserView {
     pub id: i64,
+    pub tenant_id: i64,
     pub email: String,
     pub username: String,
     pub last_login_at: Option<DateTime<Utc>>,
@@ -207,6 +235,7 @@ impl From<UserModel> for UserView {
     fn from(model: UserModel) -> Self {
         Self {
             id: model.id,
+            tenant_id: model.tenant_id,
             email: model.email,
             username: model.username,
             last_login_at: model.last_login_at,
@@ -304,6 +333,7 @@ pub fn urls() -> Router<Arc<ConsoleState>> {
             "/settings/roles/{id}",
             get(get_role).patch(update_role).delete(delete_role_handler),
         )
+        .route("/settings/permission-groups", get(list_permission_groups))
 }
 
 pub fn api_urls() -> Router<Arc<ConsoleState>> {
@@ -388,6 +418,7 @@ pub fn api_urls() -> Router<Arc<ConsoleState>> {
             "/settings/roles/{id}",
             get(get_role).patch(update_role).delete(delete_role_handler),
         )
+        .route("/settings/permission-groups", get(list_permission_groups))
 }
 
 pub async fn page_settings(
@@ -994,7 +1025,10 @@ async fn query_departments(
         return resp;
     }
     let db = state.db();
-    let mut selector = DepartmentEntity::find().order_by_asc(DepartmentColumn::Name);
+    let tenant_id = tenant::user_tenant_id(&user);
+    let mut selector = DepartmentEntity::find()
+        .filter(DepartmentColumn::TenantId.eq(tenant_id))
+        .order_by_asc(DepartmentColumn::Name);
     if let Some(filters) = payload.filters.as_ref()
         && let Some(keyword) = filters
             .q
@@ -1054,7 +1088,13 @@ async fn get_department(
     if let Err(resp) = state.require_permission(&user, "departments", "read").await {
         return resp;
     }
-    match DepartmentEntity::find_by_id(id).one(state.db()).await {
+    let tenant_id = tenant::user_tenant_id(&user);
+    match DepartmentEntity::find()
+        .filter(DepartmentColumn::Id.eq(id))
+        .filter(DepartmentColumn::TenantId.eq(tenant_id))
+        .one(state.db())
+        .await
+    {
         Ok(Some(model)) => Json(model).into_response(),
         Ok(None) => (
             StatusCode::NOT_FOUND,
@@ -1093,7 +1133,9 @@ async fn create_department(
     }
 
     let now = Utc::now();
+    let tenant_id = tenant::user_tenant_id(&user);
     let mut active = DepartmentActiveModel {
+        tenant_id: Set(tenant_id),
         name: Set(name.to_string()),
         created_at: Set(now),
         updated_at: Set(now),
@@ -1106,21 +1148,60 @@ async fn create_department(
     active.manager_contact = Set(normalize_opt_string(payload.manager_contact));
     active.metadata = Set(payload.metadata);
 
-    match active.insert(state.db()).await {
-        Ok(model) => (
-            StatusCode::CREATED,
-            Json(json!({"status": "ok", "id": model.id})),
-        )
-            .into_response(),
+    let db = state.db();
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
         Err(err) => {
-            warn!("failed to create department: {}", err);
-            (
+            return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"message": err.to_string()})),
             )
-                .into_response()
+                .into_response();
         }
+    };
+    let model = match active.insert(&txn).await {
+        Ok(model) => model,
+        Err(err) => {
+            warn!("failed to create department: {}", err);
+            let _ = txn.rollback().await;
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"message": err.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        "POST /departments",
+        &format!("/departments/{}", model.id),
+        json!({"id": model.id, "name": model.name}),
+    )
+    .await
+    {
+        warn!("failed to audit department create: {}", err);
+        let _ = txn.rollback().await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
     }
+    if let Err(err) = txn.commit().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
+    }
+    tenant::mark_audited(
+        (
+            StatusCode::CREATED,
+            Json(json!({"status": "ok", "id": model.id, "tenant_id": model.tenant_id})),
+        )
+            .into_response(),
+    )
 }
 
 async fn update_department(
@@ -1135,7 +1216,31 @@ async fn update_department(
     {
         return resp;
     }
-    let model = find_or_404!(DepartmentEntity, id, state.db(), "Department");
+    let db = state.db();
+    let tenant_id = tenant::user_tenant_id(&user);
+    let model = match DepartmentEntity::find()
+        .filter(DepartmentColumn::Id.eq(id))
+        .filter(DepartmentColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(model)) => model,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"message": "Department not found"})),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            warn!("failed to load department {}: {}", id, err);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"message": err.to_string()})),
+            )
+                .into_response();
+        }
+    };
 
     let mut active: DepartmentActiveModel = model.into();
     let name = payload.name.trim();
@@ -1153,19 +1258,53 @@ async fn update_department(
     active.color = Set(normalize_opt_string(payload.color));
     active.manager_contact = Set(normalize_opt_string(payload.manager_contact));
     active.metadata = Set(payload.metadata);
+    active.tenant_id = Set(tenant_id);
     active.updated_at = Set(Utc::now());
 
-    match active.update(state.db()).await {
-        Ok(_) => Json(json!({"status": "ok"})).into_response(),
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
         Err(err) => {
-            warn!("failed to update department {}: {}", id, err);
-            (
+            return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"message": err.to_string()})),
             )
-                .into_response()
+                .into_response();
         }
+    };
+    if let Err(err) = active.update(&txn).await {
+        warn!("failed to update department {}: {}", id, err);
+        let _ = txn.rollback().await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
     }
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        "PATCH /departments/{id}",
+        &format!("/departments/{}", id),
+        json!({"id": id, "name": name}),
+    )
+    .await
+    {
+        warn!("failed to audit department update {}: {}", id, err);
+        let _ = txn.rollback().await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
+    }
+    if let Err(err) = txn.commit().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
+    }
+    tenant::mark_audited(Json(json!({"status": "ok"})).into_response())
 }
 
 async fn delete_department(
@@ -1179,20 +1318,93 @@ async fn delete_department(
     {
         return resp;
     }
-    let model = find_or_404!(DepartmentEntity, id, state.db(), "Department");
-
-    let active: DepartmentActiveModel = model.into();
-    match active.delete(state.db()).await {
-        Ok(_) => Json(json!({"status": "ok"})).into_response(),
+    let db = state.db();
+    let tenant_id = tenant::user_tenant_id(&user);
+    let model = match DepartmentEntity::find()
+        .filter(DepartmentColumn::Id.eq(id))
+        .filter(DepartmentColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(model)) => model,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"message": "Department not found"})),
+            )
+                .into_response();
+        }
         Err(err) => {
-            warn!("failed to delete department {}: {}", id, err);
-            (
+            warn!("failed to load department {}: {}", id, err);
+            return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"message": err.to_string()})),
             )
-                .into_response()
+                .into_response();
         }
+    };
+
+    let name = model.name.clone();
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"message": err.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    let deleted = match DepartmentEntity::delete_many()
+        .filter(DepartmentColumn::Id.eq(id))
+        .filter(DepartmentColumn::TenantId.eq(tenant_id))
+        .exec(&txn)
+        .await
+    {
+        Ok(res) => res.rows_affected,
+        Err(err) => {
+            warn!("failed to delete department {}: {}", id, err);
+            let _ = txn.rollback().await;
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"message": err.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    if deleted == 0 {
+        let _ = txn.rollback().await;
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"message": "Department not found"})),
+        )
+            .into_response();
     }
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        "DELETE /departments/{id}",
+        &format!("/departments/{}", id),
+        json!({"id": id, "name": name}),
+    )
+    .await
+    {
+        warn!("failed to audit department delete {}: {}", id, err);
+        let _ = txn.rollback().await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
+    }
+    if let Err(err) = txn.commit().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
+    }
+    tenant::mark_audited(Json(json!({"status": "ok"})).into_response())
 }
 
 async fn query_users(
@@ -1204,7 +1416,10 @@ async fn query_users(
         return resp;
     }
     let db = state.db();
-    let mut selector = UserEntity::find().order_by_asc(UserColumn::Username);
+    let tenant_id = tenant::user_tenant_id(&user);
+    let mut selector = UserEntity::find()
+        .filter(UserColumn::TenantId.eq(tenant_id))
+        .order_by_asc(UserColumn::Username);
     if let Some(filters) = query.filters.as_ref() {
         if let Some(keyword) = filters
             .q
@@ -1271,7 +1486,13 @@ async fn get_user(
     if let Err(resp) = state.require_permission(&user, "users", "manage").await {
         return resp;
     }
-    match UserEntity::find_by_id(id).one(state.db()).await {
+    let tenant_id = tenant::user_tenant_id(&user);
+    match UserEntity::find()
+        .filter(UserColumn::Id.eq(id))
+        .filter(UserColumn::TenantId.eq(tenant_id))
+        .one(state.db())
+        .await
+    {
         Ok(Some(model)) => Json(UserView::from(model)).into_response(),
         Ok(None) => (
             StatusCode::NOT_FOUND,
@@ -1322,22 +1543,22 @@ async fn create_user(
         }
     };
 
-    if email_exists(state.db(), email, None).await {
+    let now = Utc::now();
+    let tenant_id = tenant::user_tenant_id(&user);
+    if email_exists(state.db(), tenant_id, email, None).await {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"message": "Email already in use"})),
         )
             .into_response();
     }
-    if username_exists(state.db(), username, None).await {
+    if username_exists(state.db(), tenant_id, username, None).await {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"message": "Username already in use"})),
         )
             .into_response();
     }
-
-    let now = Utc::now();
     let hashed = match hash_password(&password) {
         Ok(hash) => hash,
         Err(err) => {
@@ -1351,6 +1572,7 @@ async fn create_user(
     };
 
     let active = UserActiveModel {
+        tenant_id: Set(tenant_id),
         email: Set(email.to_lowercase()),
         username: Set(username.to_string()),
         password_hash: Set(hashed),
@@ -1362,21 +1584,60 @@ async fn create_user(
         ..Default::default()
     };
 
-    match active.insert(state.db()).await {
-        Ok(model) => (
-            StatusCode::CREATED,
-            Json(json!({"status": "ok", "id": model.id})),
-        )
-            .into_response(),
+    let db = state.db();
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
         Err(err) => {
-            warn!("failed to create user: {}", err);
-            (
+            return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"message": err.to_string()})),
             )
-                .into_response()
+                .into_response();
         }
+    };
+    let model = match active.insert(&txn).await {
+        Ok(model) => model,
+        Err(err) => {
+            warn!("failed to create user: {}", err);
+            let _ = txn.rollback().await;
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"message": err.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        "POST /users",
+        &format!("/users/{}", model.id),
+        json!({"id": model.id, "username": model.username}),
+    )
+    .await
+    {
+        warn!("failed to audit user create: {}", err);
+        let _ = txn.rollback().await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
     }
+    if let Err(err) = txn.commit().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
+    }
+    tenant::mark_audited(
+        (
+            StatusCode::CREATED,
+            Json(json!({"status": "ok", "id": model.id, "tenant_id": model.tenant_id})),
+        )
+            .into_response(),
+    )
 }
 
 async fn update_user(
@@ -1388,7 +1649,31 @@ async fn update_user(
     if let Err(resp) = state.require_permission(&user, "users", "manage").await {
         return resp;
     }
-    let model = crate::console::config_helpers::find_or_404!(UserEntity, id, state.db(), "User");
+    let db = state.db();
+    let tenant_id = tenant::user_tenant_id(&user);
+    let model = match UserEntity::find()
+        .filter(UserColumn::Id.eq(id))
+        .filter(UserColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(model)) => model,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"message": "User not found"})),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            warn!("failed to load user {}: {}", id, err);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"message": err.to_string()})),
+            )
+                .into_response();
+        }
+    };
 
     let email = payload.email.trim();
     let username = payload.username.trim();
@@ -1400,14 +1685,14 @@ async fn update_user(
             .into_response();
     }
 
-    if email_exists(state.db(), email, Some(id)).await {
+    if email_exists(db, tenant_id, email, Some(id)).await {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"message": "Email already in use"})),
         )
             .into_response();
     }
-    if username_exists(state.db(), username, Some(id)).await {
+    if username_exists(db, tenant_id, username, Some(id)).await {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"message": "Username already in use"})),
@@ -1416,6 +1701,7 @@ async fn update_user(
     }
 
     let mut active: UserActiveModel = model.into();
+    active.tenant_id = Set(tenant_id);
     active.email = Set(email.to_lowercase());
     active.username = Set(username.to_string());
     active.is_active = Set(payload.is_active.unwrap_or(true));
@@ -1442,17 +1728,50 @@ async fn update_user(
         }
     }
 
-    match active.update(state.db()).await {
-        Ok(_) => Json(json!({"status": "ok"})).into_response(),
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
         Err(err) => {
-            warn!("failed to update user {}: {}", id, err);
-            (
+            return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"message": err.to_string()})),
             )
-                .into_response()
+                .into_response();
         }
+    };
+    if let Err(err) = active.update(&txn).await {
+        warn!("failed to update user {}: {}", id, err);
+        let _ = txn.rollback().await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
     }
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        "PATCH /users/{id}",
+        &format!("/users/{}", id),
+        json!({"id": id, "username": username}),
+    )
+    .await
+    {
+        warn!("failed to audit user update {}: {}", id, err);
+        let _ = txn.rollback().await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
+    }
+    if let Err(err) = txn.commit().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
+    }
+    tenant::mark_audited(Json(json!({"status": "ok"})).into_response())
 }
 
 async fn delete_user(
@@ -1463,20 +1782,106 @@ async fn delete_user(
     if let Err(resp) = state.require_permission(&user, "users", "manage").await {
         return resp;
     }
-    let model = crate::console::config_helpers::find_or_404!(UserEntity, id, state.db(), "User");
-
-    let active: UserActiveModel = model.into();
-    match active.delete(state.db()).await {
-        Ok(_) => Json(json!({"status": "ok"})).into_response(),
+    let db = state.db();
+    let tenant_id = tenant::user_tenant_id(&user);
+    let model = match UserEntity::find()
+        .filter(UserColumn::Id.eq(id))
+        .filter(UserColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(model)) => model,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"message": "User not found"})),
+            )
+                .into_response();
+        }
         Err(err) => {
-            warn!("failed to delete user {}: {}", id, err);
-            (
+            warn!("failed to load user {}: {}", id, err);
+            return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"message": err.to_string()})),
             )
-                .into_response()
+                .into_response();
         }
+    };
+
+    let username = model.username.clone();
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"message": err.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    if let Err(err) = user_role::Entity::delete_many()
+        .filter(user_role::Column::UserId.eq(id))
+        .exec(&txn)
+        .await
+    {
+        warn!("failed to clear roles for user {}: {}", id, err);
+        let _ = txn.rollback().await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
     }
+    let deleted = match UserEntity::delete_many()
+        .filter(UserColumn::Id.eq(id))
+        .filter(UserColumn::TenantId.eq(tenant_id))
+        .exec(&txn)
+        .await
+    {
+        Ok(res) => res.rows_affected,
+        Err(err) => {
+            warn!("failed to delete user {}: {}", id, err);
+            let _ = txn.rollback().await;
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"message": err.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    if deleted == 0 {
+        let _ = txn.rollback().await;
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"message": "User not found"})),
+        )
+            .into_response();
+    }
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        "DELETE /users/{id}",
+        &format!("/users/{}", id),
+        json!({"id": id, "username": username}),
+    )
+    .await
+    {
+        warn!("failed to audit user delete {}: {}", id, err);
+        let _ = txn.rollback().await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
+    }
+    if let Err(err) = txn.commit().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
+    }
+    tenant::mark_audited(Json(json!({"status": "ok"})).into_response())
 }
 
 async fn reset_user_mfa(
@@ -1487,36 +1892,90 @@ async fn reset_user_mfa(
     if let Err(resp) = state.require_permission(&user, "users", "manage").await {
         return resp;
     }
-    match UserEntity::find_by_id(id).one(state.db()).await {
-        Ok(Some(target)) => match state.disable_mfa(&target).await {
-            Ok(_) => Json(json!({"status": "ok"})).into_response(),
-            Err(err) => {
-                warn!("failed to reset MFA for user {}: {}", id, err);
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"message": err.to_string()})),
-                )
-                    .into_response()
-            }
-        },
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({"message": "User not found"})),
-        )
-            .into_response(),
+    let tenant_id = tenant::user_tenant_id(&user);
+    let db = state.db();
+    let target = match UserEntity::find()
+        .filter(UserColumn::Id.eq(id))
+        .filter(UserColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(target)) => target,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"message": "User not found"})),
+            )
+                .into_response();
+        }
         Err(err) => {
             warn!("failed to load user {}: {}", id, err);
-            (
+            return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"message": err.to_string()})),
             )
-                .into_response()
+                .into_response();
         }
+    };
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"message": err.to_string()})),
+            )
+                .into_response();
+        }
+    };
+    let mut active: UserActiveModel = target.into();
+    active.mfa_enabled = Set(false);
+    active.mfa_secret = Set(None);
+    active.updated_at = Set(Utc::now());
+    if let Err(err) = active.update(&txn).await {
+        let _ = txn.rollback().await;
+        warn!("failed to reset MFA for user {}: {}", id, err);
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
     }
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        &format!("POST /users/{id}/reset-mfa"),
+        &format!("/users/{id}/reset-mfa"),
+        json!({"id": id}),
+    )
+    .await
+    {
+        let _ = txn.rollback().await;
+        warn!("failed to audit MFA reset for user {}: {}", id, err);
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
+    }
+    if let Err(err) = txn.commit().await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"message": err.to_string()})),
+        )
+            .into_response();
+    }
+    tenant::mark_audited(Json(json!({"status": "ok"})).into_response())
 }
 
-async fn email_exists(db: &sea_orm::DatabaseConnection, email: &str, exclude: Option<i64>) -> bool {
-    let mut selector = UserEntity::find().filter(UserColumn::Email.eq(email));
+async fn email_exists(
+    db: &sea_orm::DatabaseConnection,
+    tenant_id: i64,
+    email: &str,
+    exclude: Option<i64>,
+) -> bool {
+    let mut selector = UserEntity::find()
+        .filter(UserColumn::Email.eq(email))
+        .filter(UserColumn::TenantId.eq(tenant_id));
     if let Some(id) = exclude {
         selector = selector.filter(UserColumn::Id.ne(id));
     }
@@ -1525,10 +1984,13 @@ async fn email_exists(db: &sea_orm::DatabaseConnection, email: &str, exclude: Op
 
 async fn username_exists(
     db: &sea_orm::DatabaseConnection,
+    tenant_id: i64,
     username: &str,
     exclude: Option<i64>,
 ) -> bool {
-    let mut selector = UserEntity::find().filter(UserColumn::Username.eq(username));
+    let mut selector = UserEntity::find()
+        .filter(UserColumn::Username.eq(username))
+        .filter(UserColumn::TenantId.eq(tenant_id));
     if let Some(id) = exclude {
         selector = selector.filter(UserColumn::Id.ne(id));
     }
@@ -4068,6 +4530,30 @@ async fn get_role(
     Json(json!({ "role": role, "permissions": perms })).into_response()
 }
 
+async fn list_permission_groups(
+    State(state): State<Arc<ConsoleState>>,
+    AuthRequired(user): AuthRequired,
+) -> Response {
+    if let Err(resp) = state.require_permission(&user, "users", "manage").await {
+        return resp;
+    }
+    let items: Vec<JsonValue> = rbac::PERMISSION_GROUPS
+        .iter()
+        .map(|(name, description, permissions)| {
+            let permissions: Vec<JsonValue> = permissions
+                .iter()
+                .map(|(resource, action)| json!({"resource": resource, "action": action}))
+                .collect();
+            json!({
+                "name": name,
+                "description": description,
+                "permissions": permissions,
+            })
+        })
+        .collect();
+    Json(json!({ "items": items })).into_response()
+}
+
 async fn create_role(
     State(state): State<Arc<ConsoleState>>,
     AuthRequired(user): AuthRequired,
@@ -4080,41 +4566,72 @@ async fn create_role(
     if name.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "Role name is required");
     }
+    let permissions = match resolve_role_permissions(&payload) {
+        Ok(perms) => perms,
+        Err(msg) => return json_error(StatusCode::BAD_REQUEST, msg),
+    };
+    let db = state.db();
     let now = Utc::now();
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
     let active = RoleActiveModel {
         name: Set(name.to_string()),
-        description: Set(Some(payload.description.unwrap_or_default())),
+        description: Set(Some(payload.description.clone().unwrap_or_default())),
         is_system: Set(false),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()
     };
-    let inserted = match RoleEntity::insert(active)
-        .exec_with_returning(state.db())
-        .await
-    {
+    let inserted = match RoleEntity::insert(active).exec_with_returning(&txn).await {
         Ok(r) => r,
         Err(err) => {
+            let _ = txn.rollback().await;
             warn!("failed to create role: {}", err);
             return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
         }
     };
-    for entry in &payload.permissions {
+    for entry in &permissions {
         let perm = role_permission::ActiveModel {
             role_id: Set(inserted.id),
             resource: Set(entry.resource.clone()),
             action: Set(entry.action.clone()),
             ..Default::default()
         };
-        if let Err(err) = role_permission::Entity::insert(perm).exec(state.db()).await {
+        if let Err(err) = role_permission::Entity::insert(perm).exec(&txn).await {
+            let _ = txn.rollback().await;
             warn!("failed to insert permission: {}", err);
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
         }
     }
-    (
-        StatusCode::CREATED,
-        Json(json!({ "status": "ok", "id": inserted.id })),
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        "POST /settings/roles",
+        &format!("/settings/roles/{}", inserted.id),
+        json!({
+            "id": inserted.id,
+            "name": name,
+            "permissions": permissions.len(),
+            "permission_groups": payload.permission_groups,
+        }),
     )
-        .into_response()
+    .await
+    {
+        let _ = txn.rollback().await;
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+    }
+    if let Err(err) = txn.commit().await {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+    }
+    tenant::mark_audited(
+        (
+            StatusCode::CREATED,
+            Json(json!({ "status": "ok", "id": inserted.id })),
+        )
+            .into_response(),
+    )
 }
 
 async fn update_role(
@@ -4126,11 +4643,19 @@ async fn update_role(
     if let Err(resp) = state.require_permission(&user, "users", "manage").await {
         return resp;
     }
+    let permissions = match resolve_role_permissions(&payload) {
+        Ok(perms) => perms,
+        Err(msg) => return json_error(StatusCode::BAD_REQUEST, msg),
+    };
     let db = state.db();
     let model = crate::console::config_helpers::find_or_404!(RoleEntity, id, db, "Role");
     if model.is_system {
         return json_error(StatusCode::FORBIDDEN, "Cannot modify system roles");
     }
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
     let mut active: RoleActiveModel = model.into();
     let name = payload.name.trim();
     if !name.is_empty() {
@@ -4140,28 +4665,53 @@ async fn update_role(
         active.description = Set(Some(desc));
     }
     active.updated_at = Set(Utc::now());
-    if let Err(err) = active.update(db).await {
+    if let Err(err) = active.update(&txn).await {
+        let _ = txn.rollback().await;
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
     }
     if let Err(err) = role_permission::Entity::delete_many()
         .filter(role_permission::Column::RoleId.eq(id))
-        .exec(db)
+        .exec(&txn)
         .await
     {
+        let _ = txn.rollback().await;
         warn!("failed to clear permissions for role {}: {}", id, err);
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
     }
-    for entry in &payload.permissions {
+    for entry in &permissions {
         let perm = role_permission::ActiveModel {
             role_id: Set(id),
             resource: Set(entry.resource.clone()),
             action: Set(entry.action.clone()),
             ..Default::default()
         };
-        if let Err(err) = role_permission::Entity::insert(perm).exec(db).await {
+        if let Err(err) = role_permission::Entity::insert(perm).exec(&txn).await {
+            let _ = txn.rollback().await;
             warn!("failed to insert permission: {}", err);
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
         }
     }
-    Json(json!({ "status": "ok" })).into_response()
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        &format!("PATCH /settings/roles/{id}"),
+        &format!("/settings/roles/{id}"),
+        json!({
+            "id": id,
+            "name": name,
+            "permissions": permissions.len(),
+            "permission_groups": payload.permission_groups,
+        }),
+    )
+    .await
+    {
+        let _ = txn.rollback().await;
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+    }
+    if let Err(err) = txn.commit().await {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+    }
+    tenant::mark_audited(Json(json!({ "status": "ok" })).into_response())
 }
 
 async fn delete_role_handler(
@@ -4177,10 +4727,48 @@ async fn delete_role_handler(
     if model.is_system {
         return json_error(StatusCode::FORBIDDEN, "Cannot delete system roles");
     }
-    match RoleEntity::delete_by_id(id).exec(db).await {
-        Ok(_) => Json(json!({ "status": "ok" })).into_response(),
-        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    for step in [
+        role_permission::Entity::delete_many()
+            .filter(role_permission::Column::RoleId.eq(id))
+            .exec(&txn)
+            .await
+            .map(|_| ()),
+        user_role::Entity::delete_many()
+            .filter(user_role::Column::RoleId.eq(id))
+            .exec(&txn)
+            .await
+            .map(|_| ()),
+        RoleEntity::delete_many()
+            .filter(RoleColumn::Id.eq(id))
+            .exec(&txn)
+            .await
+            .map(|_| ()),
+    ] {
+        if let Err(err) = step {
+            let _ = txn.rollback().await;
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+        }
     }
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        &format!("DELETE /settings/roles/{id}"),
+        &format!("/settings/roles/{id}"),
+        json!({"id": id, "name": model.name}),
+    )
+    .await
+    {
+        let _ = txn.rollback().await;
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+    }
+    if let Err(err) = txn.commit().await {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+    }
+    tenant::mark_audited(Json(json!({ "status": "ok" })).into_response())
 }
 
 async fn get_user_roles(
@@ -4192,6 +4780,18 @@ async fn get_user_roles(
         return resp;
     }
     let db = state.db();
+    let tenant_id = tenant::user_tenant_id(&user);
+    let target = match UserEntity::find()
+        .filter(UserColumn::Id.eq(user_id))
+        .filter(UserColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(target)) => target,
+        Ok(None) => return json_error(StatusCode::NOT_FOUND, "User not found"),
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    let _ = target.id;
     let assignments = match user_role::Entity::find()
         .filter(user_role::Column::UserId.eq(user_id))
         .all(db)
@@ -4222,11 +4822,28 @@ async fn assign_user_roles(
         return resp;
     }
     let db = state.db();
-    if let Err(err) = user_role::Entity::delete_many()
-        .filter(user_role::Column::UserId.eq(user_id))
-        .exec(db)
+    let tenant_id = tenant::user_tenant_id(&user);
+    let target = match UserEntity::find()
+        .filter(UserColumn::Id.eq(user_id))
+        .filter(UserColumn::TenantId.eq(tenant_id))
+        .one(db)
         .await
     {
+        Ok(Some(target)) => target,
+        Ok(None) => return json_error(StatusCode::NOT_FOUND, "User not found"),
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    let _ = &target;
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    if let Err(err) = user_role::Entity::delete_many()
+        .filter(user_role::Column::UserId.eq(user_id))
+        .exec(&txn)
+        .await
+    {
+        let _ = txn.rollback().await;
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
     }
     let now = Utc::now();
@@ -4237,14 +4854,31 @@ async fn assign_user_roles(
             created_at: Set(now),
             ..Default::default()
         };
-        if let Err(err) = user_role::Entity::insert(assignment).exec(db).await {
+        if let Err(err) = user_role::Entity::insert(assignment).exec(&txn).await {
+            let _ = txn.rollback().await;
             warn!(
                 "failed to assign role {} to user {}: {}",
-                role_id, user_id, err
+                role_id, target.id, err
             );
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
         }
     }
-    Json(json!({ "status": "ok" })).into_response()
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        &format!("POST /users/{user_id}/roles"),
+        &format!("/users/{user_id}/roles"),
+        json!({"user_id": user_id, "role_ids": payload.role_ids}),
+    )
+    .await
+    {
+        let _ = txn.rollback().await;
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+    }
+    if let Err(err) = txn.commit().await {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+    }
+    tenant::mark_audited(Json(json!({ "status": "ok" })).into_response())
 }
 
 #[cfg(test)]
@@ -4979,6 +5613,7 @@ mod tests {
                 resource: "extensions".into(),
                 action: "read".into(),
             }],
+            permission_groups: vec![],
         };
         let create_resp = create_role(
             State(state.clone()),
@@ -4996,6 +5631,178 @@ mod tests {
         let del_resp =
             delete_role_handler(AxumPath(role_id), State(state.clone()), AuthRequired(user)).await;
         assert_eq!(del_resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn permission_groups_expand_into_role_permissions_and_reject_unknown() {
+        let state = setup_state().await;
+        let user = superuser();
+        let create_resp = create_role(
+            State(state.clone()),
+            AuthRequired(user.clone()),
+            Json(RolePayload {
+                name: "grouped_custom".into(),
+                description: Some("Grouped role".into()),
+                permissions: vec![PermissionEntry {
+                    resource: "cdr".into(),
+                    action: "read".into(),
+                }],
+                permission_groups: vec!["extensions".into(), "call_control".into()],
+            }),
+        )
+        .await;
+        assert_eq!(create_resp.status(), StatusCode::CREATED);
+        let body = axum::body::to_bytes(create_resp.into_body(), usize::MAX)
+            .await
+            .expect("read body");
+        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("parse json");
+        let role_id = parsed["id"].as_i64().expect("role id");
+
+        let perms = role_permission::Entity::find()
+            .filter(role_permission::Column::RoleId.eq(role_id))
+            .all(state.db())
+            .await
+            .expect("query role perms");
+        let keys: std::collections::HashSet<(String, String)> = perms
+            .iter()
+            .map(|p| (p.resource.clone(), p.action.clone()))
+            .collect();
+        assert_eq!(keys.len(), perms.len(), "expanded permissions must be deduplicated");
+        for expected in [
+            ("extensions", "read"),
+            ("extensions", "write"),
+            ("extensions", "delete"),
+            ("callcontrol", "read"),
+            ("callcontrol", "command"),
+            ("cdr", "read"),
+        ] {
+            assert!(
+                keys.contains(&(expected.0.to_string(), expected.1.to_string())),
+                "missing expanded permission {expected:?}"
+            );
+        }
+
+        // Unknown group names are a 400 and leave the role unreachable.
+        let bad_create = create_role(
+            State(state.clone()),
+            AuthRequired(user.clone()),
+            Json(RolePayload {
+                name: "bad_grouped".into(),
+                description: None,
+                permissions: vec![],
+                permission_groups: vec!["no_such_group".into()],
+            }),
+        )
+        .await;
+        assert_eq!(bad_create.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            rbac::Entity::find()
+                .filter(rbac::Column::Name.eq("bad_grouped"))
+                .one(state.db())
+                .await
+                .expect("query bad role")
+                .is_none()
+        );
+
+        let bad_update = update_role(
+            AxumPath(role_id),
+            State(state.clone()),
+            AuthRequired(user),
+            Json(RolePayload {
+                name: "grouped_custom".into(),
+                description: None,
+                permissions: vec![],
+                permission_groups: vec!["unknown".into()],
+            }),
+        )
+        .await;
+        assert_eq!(bad_update.status(), StatusCode::BAD_REQUEST);
+        let remaining = role_permission::Entity::find()
+            .filter(role_permission::Column::RoleId.eq(role_id))
+            .all(state.db())
+            .await
+            .expect("query role perms after failed update");
+        assert_eq!(remaining.len(), perms.len());
+    }
+
+    #[tokio::test]
+    async fn permission_groups_catalog_and_role_model_roles_are_seeded() {
+        let state = setup_state().await;
+        let user = superuser();
+
+        let groups_resp = list_permission_groups(State(state.clone()), AuthRequired(user.clone())).await;
+        assert_eq!(groups_resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(groups_resp.into_body(), usize::MAX)
+            .await
+            .expect("read groups");
+        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("parse groups");
+        let items = parsed["items"].as_array().expect("group items");
+        let extensions = items
+            .iter()
+            .find(|item| item["name"] == "extensions")
+            .expect("extensions group");
+        assert!(
+            extensions["permissions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["resource"] == "extensions" && p["action"] == "delete")
+        );
+
+        let roles_resp = list_roles(State(state.clone()), AuthRequired(user)).await;
+        assert_eq!(roles_resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(roles_resp.into_body(), usize::MAX)
+            .await
+            .expect("read roles");
+        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("parse roles");
+        let names: std::collections::HashSet<String> = parsed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["name"].as_str().map(str::to_string))
+            .collect();
+        assert!(names.contains("platform_operator"));
+        assert!(names.contains("organisation_admin"));
+
+        let org_admin = rbac::Entity::find()
+            .filter(rbac::Column::Name.eq("organisation_admin"))
+            .one(state.db())
+            .await
+            .unwrap()
+            .unwrap();
+        let org_perms: std::collections::HashSet<(String, String)> =
+            role_permission::Entity::find()
+                .filter(role_permission::Column::RoleId.eq(org_admin.id))
+                .all(state.db())
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.resource, p.action))
+                .collect();
+        assert!(org_perms.contains(&("extensions".to_string(), "write".to_string())));
+        assert!(org_perms.contains(&("callcontrol".to_string(), "command".to_string())));
+        assert!(
+            !org_perms.contains(&("system".to_string(), "write".to_string())),
+            "organisation_admin must not edit platform config"
+        );
+
+        let operator = rbac::Entity::find()
+            .filter(rbac::Column::Name.eq("operator"))
+            .one(state.db())
+            .await
+            .unwrap()
+            .unwrap();
+        let operator_perms: std::collections::HashSet<(String, String)> =
+            role_permission::Entity::find()
+                .filter(role_permission::Column::RoleId.eq(operator.id))
+                .all(state.db())
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|p| (p.resource, p.action))
+                .collect();
+        assert!(operator_perms.contains(&("callcontrol".to_string(), "command".to_string())));
+        assert!(operator_perms.contains(&("dashboard".to_string(), "read".to_string())));
     }
 
     #[tokio::test]
@@ -5021,9 +5828,14 @@ mod tests {
             .await
             .expect("query roles");
         let viewer = roles.iter().find(|r| r.name == "viewer").expect("viewer");
+        let target = state
+            .create_user("role-target@rustpbx.com", "roletarget", "password123")
+            .await
+            .expect("seed role target");
+        let target_id = target.id;
 
         let assign_resp = assign_user_roles(
-            AxumPath(42i64),
+            AxumPath(target_id),
             State(state.clone()),
             AuthRequired(user.clone()),
             Json(AssignRolesPayload {
@@ -5033,7 +5845,21 @@ mod tests {
         .await;
         assert_eq!(assign_resp.status(), StatusCode::OK);
 
-        let fetch_resp = get_user_roles(AxumPath(42i64), State(state), AuthRequired(user)).await;
+        // Unknown users are rejected as not found instead of silently
+        // assigning roles to a non-existent id.
+        let missing_resp = assign_user_roles(
+            AxumPath(999_999i64),
+            State(state.clone()),
+            AuthRequired(user.clone()),
+            Json(AssignRolesPayload {
+                role_ids: vec![viewer.id],
+            }),
+        )
+        .await;
+        assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+
+        let fetch_resp =
+            get_user_roles(AxumPath(target_id), State(state), AuthRequired(user)).await;
         assert_eq!(fetch_resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(fetch_resp.into_body(), usize::MAX)
             .await

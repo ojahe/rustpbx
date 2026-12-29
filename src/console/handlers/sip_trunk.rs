@@ -1,8 +1,9 @@
 use super::bad_request;
 use crate::{
-    console::config_helpers::{find_or_404, internal_error},
+    console::config_helpers::internal_error,
     console::handlers::forms::{self, ListQuery, SipTrunkForm},
     console::handlers::sip_trunk_tenants,
+    console::tenant,
     console::{ConsoleState, ReloadTarget, middleware::AuthRequired},
     models::routing::{Entity as RoutingEntity, Model as RoutingModel},
     models::sip_trunk::{
@@ -22,7 +23,7 @@ use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Order;
 use sea_orm::{
     ActiveModelTrait, ActiveValue, ActiveValue::Set, ColumnTrait, Condition, EntityTrait, Iterable,
-    PaginatorTrait, QueryFilter, QueryOrder,
+    PaginatorTrait, QueryFilter, QueryOrder, TransactionTrait,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -73,6 +74,22 @@ pub fn api_urls() -> Router<Arc<ConsoleState>> {
             get(reveal_sip_trunk_auth_password),
         )
         .route("/sip-trunk/{id}/dependencies", get(trunk_dependencies))
+        .route("/sip-trunk/health", get(sip_trunk_health))
+}
+
+/// Live trunk health snapshot populated by the OPTIONS probe loop.
+async fn sip_trunk_health(
+    State(state): State<Arc<ConsoleState>>,
+    AuthRequired(user): AuthRequired,
+) -> Response {
+    if let Err(resp) = state.require_permission(&user, "trunks", "read").await {
+        return resp;
+    }
+    let snapshot = match state.sip_server().and_then(|server| server.trunk_health.clone()) {
+        Some(states) => crate::proxy::trunk_health::snapshot(&states).await,
+        None => Vec::new(),
+    };
+    Json(json!({ "trunks": snapshot })).into_response()
 }
 
 /// Reveal the stored auth password for one trunk (`trunks:read` required).
@@ -85,9 +102,16 @@ async fn reveal_sip_trunk_auth_password(
     if let Err(resp) = state.require_permission(&user, "trunks", "read").await {
         return resp;
     }
-    match SipTrunkEntity::find_by_id(id).one(state.db()).await {
+    let tenant_id = tenant::user_tenant_id(&user);
+    match SipTrunkEntity::find()
+        .filter(SipTrunkColumn::Id.eq(id))
+        .filter(SipTrunkColumn::TenantId.eq(tenant_id))
+        .one(state.db())
+        .await
+    {
         Ok(Some(model)) => Json(json!({
             "id": model.id,
+            "tenant_id": model.tenant_id,
             "auth_password": model.auth_password,
         }))
         .into_response(),
@@ -115,7 +139,7 @@ async fn page_sip_trunks(
     if let Err(resp) = state.require_permission(&user, "trunks", "read").await {
         return resp;
     }
-    let (filters, _) = build_filters_payload(&state).await;
+    let (filters, _) = build_filters_payload(&state, tenant::user_tenant_id(&user)).await;
     let current_user = state.build_current_user_ctx(&user).await;
     let has_file_trunks = state
         .app_state()
@@ -161,7 +185,8 @@ async fn page_sip_trunk_create(
     if let Err(resp) = state.require_permission(&user, "trunks", "write").await {
         return resp;
     }
-    let (filters, tenants) = build_filters_payload(&state).await;
+    let (filters, tenants) =
+        build_filters_payload(&state, tenant::user_tenant_id(&user)).await;
     let current_user = state.build_current_user_ctx(&user).await;
     let ami_endpoint = state
         .config()
@@ -196,9 +221,14 @@ async fn page_sip_trunk_detail(
         return resp;
     }
     let db = state.db();
-    let (filters, tenants) = build_filters_payload(&state).await;
+    let tenant_id = tenant::user_tenant_id(&user);
+    let (filters, tenants) = build_filters_payload(&state, tenant_id).await;
 
-    let result = SipTrunkEntity::find_by_id(id).one(db).await;
+    let result = SipTrunkEntity::find()
+        .filter(SipTrunkColumn::Id.eq(id))
+        .filter(SipTrunkColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await;
 
     let tenant_id = sip_trunk_tenants::get_trunk_tenant_id(&state, id).await;
     if let Some(tid) = tenant_id {
@@ -268,8 +298,10 @@ async fn create_sip_trunk(
         return resp;
     }
     let db = state.db();
+    let tenant_id = tenant::user_tenant_id(&user);
     let now = Utc::now();
     let mut active = SipTrunkActiveModel {
+        tenant_id: Set(tenant_id),
         ..Default::default()
     };
 
@@ -277,34 +309,62 @@ async fn create_sip_trunk(
     if let Err(response) = encipher_trunk_form_credentials(&state, &mut form).await {
         return response;
     }
+    if let Some(link_tenant) = form.tenant_id
+        && tenant_id != rustpbx_tenant::PLATFORM_TENANT_ID
+        && link_tenant != tenant_id
+    {
+        return bad_request("tenant_id must match your tenant");
+    }
     if let Err(response) = apply_form_to_active_model(&mut active, &form, now, false) {
         return response;
     }
 
-    match active.insert(db).await {
-        Ok(model) => {
-            if let Err(err) = sip_trunk_tenants::handle_tenant_update(
-                &state,
-                model.id,
-                form.tenant_id,
-                form.clear_tenant.unwrap_or(false),
-            )
-            .await
-            {
-                warn!(
-                    "failed to update tenant link for trunk {}: {}",
-                    model.id, err
-                );
-            }
-
-            state.mark_pending_reload(ReloadTarget::Trunks);
-            Json(json!({"status": "ok", "id": model.id})).into_response()
-        }
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
+        Err(err) => return internal_error(err.to_string()),
+    };
+    let model = match active.insert(&txn).await {
+        Ok(model) => model,
         Err(err) => {
             warn!("failed to create sip trunk: {}", err);
-            internal_error(format!("Failed to create SIP trunk: {}", err))
+            let _ = txn.rollback().await;
+            return internal_error(format!("Failed to create SIP trunk: {}", err));
         }
+    };
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        "POST /sip-trunk",
+        &format!("/sip-trunk/{}", model.id),
+        json!({"id": model.id, "name": model.name}),
+    )
+    .await
+    {
+        warn!("failed to audit sip trunk create: {}", err);
+        let _ = txn.rollback().await;
+        return internal_error(format!("Failed to record audit entry: {}", err));
     }
+    if let Err(err) = txn.commit().await {
+        warn!("failed to commit sip trunk create: {}", err);
+        return internal_error(format!("Failed to create SIP trunk: {}", err));
+    }
+
+    if let Err(err) = sip_trunk_tenants::handle_tenant_update(
+        &state,
+        model.id,
+        form.tenant_id,
+        form.clear_tenant.unwrap_or(false),
+    )
+    .await
+    {
+        warn!(
+            "failed to update tenant link for trunk {}: {}",
+            model.id, err
+        );
+    }
+
+    state.mark_pending_reload(ReloadTarget::Trunks);
+    tenant::mark_audited(Json(json!({"status": "ok", "id": model.id})).into_response())
 }
 
 async fn update_sip_trunk(
@@ -317,7 +377,20 @@ async fn update_sip_trunk(
         return resp;
     }
     let db = state.db();
-    let model = find_or_404!(SipTrunkEntity, id, db, "SIP trunk");
+    let tenant_id = tenant::user_tenant_id(&user);
+    let model = match SipTrunkEntity::find()
+        .filter(SipTrunkColumn::Id.eq(id))
+        .filter(SipTrunkColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(model)) => model,
+        Ok(None) => return tenant::tenant_not_found("SIP trunk"),
+        Err(err) => {
+            warn!(%err, id, "failed to load sip trunk for update");
+            return internal_error(format!("Failed to load SIP trunk: {}", err));
+        }
+    };
 
     let mut active: SipTrunkActiveModel = model.into();
     let now = Utc::now();
@@ -325,34 +398,63 @@ async fn update_sip_trunk(
     if let Err(response) = encipher_trunk_form_credentials(&state, &mut form).await {
         return response;
     }
+    if let Some(link_tenant) = form.tenant_id
+        && tenant_id != rustpbx_tenant::PLATFORM_TENANT_ID
+        && link_tenant != tenant_id
+    {
+        return bad_request("tenant_id must match your tenant");
+    }
     if let Err(response) = apply_form_to_active_model(&mut active, &form, now, true) {
         return response;
     }
+    active.tenant_id = Set(tenant_id);
 
-    match active.update(db).await {
-        Ok(model) => {
-            if let Err(err) = sip_trunk_tenants::handle_tenant_update(
-                &state,
-                model.id,
-                form.tenant_id,
-                form.clear_tenant.unwrap_or(false),
-            )
-            .await
-            {
-                warn!(
-                    "failed to update tenant link for trunk {}: {}",
-                    model.id, err
-                );
-            }
-
-            state.mark_pending_reload(ReloadTarget::Trunks);
-            Json(json!({"status": "ok"})).into_response()
-        }
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
+        Err(err) => return internal_error(err.to_string()),
+    };
+    let model = match active.update(&txn).await {
+        Ok(model) => model,
         Err(err) => {
             warn!("failed to update sip trunk {}: {}", id, err);
-            internal_error(format!("Failed to update SIP trunk: {}", err))
+            let _ = txn.rollback().await;
+            return internal_error(format!("Failed to update SIP trunk: {}", err));
         }
+    };
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        "PATCH /sip-trunk/{id}",
+        &format!("/sip-trunk/{}", id),
+        json!({"id": id, "name": model.name}),
+    )
+    .await
+    {
+        warn!("failed to audit sip trunk update: {}", err);
+        let _ = txn.rollback().await;
+        return internal_error(format!("Failed to record audit entry: {}", err));
     }
+    if let Err(err) = txn.commit().await {
+        warn!("failed to commit sip trunk update {}: {}", id, err);
+        return internal_error(format!("Failed to update SIP trunk: {}", err));
+    }
+
+    if let Err(err) = sip_trunk_tenants::handle_tenant_update(
+        &state,
+        model.id,
+        form.tenant_id,
+        form.clear_tenant.unwrap_or(false),
+    )
+    .await
+    {
+        warn!(
+            "failed to update tenant link for trunk {}: {}",
+            model.id, err
+        );
+    }
+
+    state.mark_pending_reload(ReloadTarget::Trunks);
+    tenant::mark_audited(Json(json!({"status": "ok"})).into_response())
 }
 
 #[derive(serde::Serialize)]
@@ -366,15 +468,32 @@ struct TrunkRouteRef {
 async fn trunk_dependencies(
     AxumPath(id): AxumPath<i64>,
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
+    AuthRequired(user): AuthRequired,
 ) -> Response {
     let db = state.db();
+    let tenant_id = tenant::user_tenant_id(&user);
 
-    let trunk = find_or_404!(SipTrunkEntity, id, db, "SIP trunk");
+    let trunk = match SipTrunkEntity::find()
+        .filter(SipTrunkColumn::Id.eq(id))
+        .filter(SipTrunkColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(trunk)) => trunk,
+        Ok(None) => return tenant::tenant_not_found("SIP trunk"),
+        Err(err) => {
+            warn!(%err, id, "failed to load sip trunk dependencies");
+            return internal_error(format!("Failed to check dependencies: {}", err));
+        }
+    };
 
     let trunk_name = trunk.name.clone();
 
-    let all_routes: Vec<RoutingModel> = match RoutingEntity::find().all(db).await {
+    let all_routes: Vec<RoutingModel> = match RoutingEntity::find()
+        .filter(crate::models::routing::Column::TenantId.eq(tenant_id))
+        .all(db)
+        .await
+    {
         Ok(routes) => routes,
         Err(err) => {
             warn!("failed to load routes for trunk dependency check: {}", err);
@@ -436,19 +555,63 @@ async fn delete_sip_trunk(
         return resp;
     }
     let db = state.db();
-    let model = find_or_404!(SipTrunkEntity, id, db, "SIP trunk");
-
-    let active: SipTrunkActiveModel = model.into();
-    match active.delete(db).await {
-        Ok(_) => {
-            state.mark_pending_reload(ReloadTarget::Trunks);
-            Json(json!({"status": "ok"})).into_response()
+    let tenant_id = tenant::user_tenant_id(&user);
+    let model = match SipTrunkEntity::find()
+        .filter(SipTrunkColumn::Id.eq(id))
+        .filter(SipTrunkColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(model)) => model,
+        Ok(None) => return tenant::tenant_not_found("SIP trunk"),
+        Err(err) => {
+            warn!(%err, id, "failed to load sip trunk for delete");
+            return internal_error(format!("Failed to load SIP trunk: {}", err));
         }
+    };
+
+    let trunk_name = model.name.clone();
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
+        Err(err) => return internal_error(err.to_string()),
+    };
+    let deleted = match SipTrunkEntity::delete_many()
+        .filter(SipTrunkColumn::Id.eq(id))
+        .filter(SipTrunkColumn::TenantId.eq(tenant_id))
+        .exec(&txn)
+        .await
+    {
+        Ok(res) => res.rows_affected,
         Err(err) => {
             warn!("failed to delete sip trunk {}: {}", id, err);
-            internal_error(format!("Failed to delete SIP trunk: {}", err))
+            let _ = txn.rollback().await;
+            return internal_error(format!("Failed to delete SIP trunk: {}", err));
         }
+    };
+    if deleted == 0 {
+        let _ = txn.rollback().await;
+        return tenant::tenant_not_found("SIP trunk");
     }
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        "DELETE /sip-trunk/{id}",
+        &format!("/sip-trunk/{}", id),
+        json!({"id": id, "name": trunk_name}),
+    )
+    .await
+    {
+        warn!("failed to audit sip trunk delete: {}", err);
+        let _ = txn.rollback().await;
+        return internal_error(format!("Failed to record audit entry: {}", err));
+    }
+    if let Err(err) = txn.commit().await {
+        warn!("failed to commit sip trunk delete {}: {}", id, err);
+        return internal_error(format!("Failed to delete SIP trunk: {}", err));
+    }
+
+    state.mark_pending_reload(ReloadTarget::Trunks);
+    tenant::mark_audited(Json(json!({"status": "ok"})).into_response())
 }
 
 async fn query_sip_trunks(
@@ -462,14 +625,16 @@ async fn query_sip_trunks(
     let db = state.db();
     let filters_payload;
     {
-        let (payload, _) = build_filters_payload(&state).await;
+        let (payload, _) =
+            build_filters_payload(&state, tenant::user_tenant_id(&user)).await;
         filters_payload = payload;
     }
 
     let filters = payload.filters.clone().unwrap_or_default();
     let (_, per_page) = payload.normalize();
+    let tenant_id = tenant::user_tenant_id(&user);
 
-    let mut selector = SipTrunkEntity::find();
+    let mut selector = SipTrunkEntity::find().filter(SipTrunkColumn::TenantId.eq(tenant_id));
 
     if let Some(ref q_raw) = filters.q {
         let trimmed = q_raw.trim();
@@ -615,8 +780,11 @@ async fn query_sip_trunks(
     .into_response()
 }
 
-async fn build_filters_payload(state: &ConsoleState) -> (Value, Vec<Value>) {
-    let tenants = sip_trunk_tenants::load_tenants(state).await;
+async fn build_filters_payload(
+    state: &ConsoleState,
+    tenant_id: i64,
+) -> (Value, Vec<Value>) {
+    let tenants = sip_trunk_tenants::load_tenants(state, tenant_id).await;
 
     (
         json!({

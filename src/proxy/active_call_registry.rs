@@ -30,6 +30,10 @@ pub struct ActiveProxyCallEntry {
     pub started_at: DateTime<Utc>,
     pub answered_at: Option<DateTime<Utc>>,
     pub status: ActiveProxyCallStatus,
+    /// Owning tenant of the call (from the matched route rule / outbound trunk
+    /// context). `None` = platform/shared call (config-only route or no tenant
+    /// attribution); console call control keeps those platform-tenant only.
+    pub tenant_id: Option<i64>,
 }
 
 /// CC / desk call context stored alongside the active session so
@@ -432,6 +436,17 @@ impl ActiveProxyCallRegistry {
     /// Register a unified session handle
     /// This is used by SipSession to register itself
     pub fn register_handle(&self, session_id: String, handle: SipSessionHandle) {
+        self.register_handle_with_tenant(session_id, handle, None);
+    }
+
+    /// Register a unified session handle with its owning tenant label
+    /// (`tenant_id: None` = platform/shared call).
+    pub fn register_handle_with_tenant(
+        &self,
+        session_id: String,
+        handle: SipSessionHandle,
+        tenant_id: Option<i64>,
+    ) {
         let entry = ActiveProxyCallEntry {
             session_id: session_id.clone(),
             caller: None,
@@ -440,6 +455,7 @@ impl ActiveProxyCallRegistry {
             started_at: Utc::now(),
             answered_at: None,
             status: ActiveProxyCallStatus::Ringing,
+            tenant_id,
         };
         tracing::debug!(
             registered_as = %session_id,
@@ -534,7 +550,22 @@ mod tests {
             started_at: chrono::Utc::now(),
             answered_at: None,
             status: ActiveProxyCallStatus::Ringing,
+            tenant_id: None,
         }
+    }
+
+    #[test]
+    fn register_handle_with_tenant_tags_entry() {
+        let registry = ActiveProxyCallRegistry::new();
+        let handle = make_handle("tenant-tagged");
+        registry.register_handle_with_tenant("tenant-tagged".into(), handle, Some(6));
+        assert_eq!(
+            registry.get("tenant-tagged").and_then(|e| e.tenant_id),
+            Some(6)
+        );
+        let plain = make_handle("platform-shared");
+        registry.register_handle("platform-shared".into(), plain);
+        assert_eq!(registry.get("platform-shared").map(|e| e.tenant_id), Some(None));
     }
 
     /// Heartbeat lifecycle: touch refresh, age, backdate/clear, remove cleanup.
@@ -572,6 +603,7 @@ mod tests {
                 started_at: chrono::Utc::now(),
                 answered_at: None,
                 status: ActiveProxyCallStatus::Ringing,
+                tenant_id: None,
             },
             handle,
         );

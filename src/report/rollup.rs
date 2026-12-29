@@ -312,6 +312,7 @@ mod tests {
     fn cdr_row(call_id: &str, direction: &str, status: &str, duration: i32, started: DateTime<Utc>) -> call_record::ActiveModel {
         call_record::ActiveModel {
             id: sea_orm::NotSet,
+            tenant_id: Set(1),
             call_id: Set(call_id.to_string()),
             session_id: Set(Some(call_id.to_string())), // primary/root leg
             display_id: Set(None),

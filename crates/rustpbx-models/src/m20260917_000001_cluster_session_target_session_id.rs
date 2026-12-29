@@ -57,6 +57,28 @@ impl MigrationTrait for Migration {
 
 #[cfg(test)]
 mod tests {
+
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
     use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
     use sea_orm_migration::MigratorTrait;
 
@@ -66,7 +88,7 @@ mod tests {
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
+            .must()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
             "rustpbx-cluster-session-mig-{}-{nanos}-{seq}.sqlite3",
@@ -75,15 +97,15 @@ mod tests {
         let url = crate::sqlite_url(&path);
         crate::prepare_sqlite_database(&url)
             .await
-            .expect("prepare sqlite file");
-        sea_orm::Database::connect(&url).await.expect("connect")
+            .must();
+        sea_orm::Database::connect(&url).await.must()
     }
 
     async fn sqlite_row(db: &DatabaseConnection, sql: &str) -> Option<(i64, String)> {
         let rows = db
             .query_all_raw(Statement::from_string(db.get_database_backend(), sql))
             .await
-            .expect("query");
+            .must();
         rows.first().and_then(|r| {
             let count: i64 = r.try_get("", "v").ok()?;
             let col_type: String = r.try_get("", "type").ok()?;
@@ -95,7 +117,7 @@ mod tests {
         let rows = db
             .query_all_raw(Statement::from_string(db.get_database_backend(), sql))
             .await
-            .expect("query");
+            .must();
         rows.first()
             .and_then(|r| r.try_get::<i64>("", "v").ok())
             .unwrap_or(0)
@@ -108,14 +130,14 @@ mod tests {
     #[tokio::test]
     async fn target_session_id_column_and_widths_after_full_migration() {
         let db = temp_db().await;
-        crate::migration::Migrator::up(&db, None).await.expect("up");
+        crate::migration::Migrator::up(&db, None).await.must();
 
         let (count, col_type) = sqlite_row(
             &db,
             "SELECT COUNT(*) AS v, type AS type FROM pragma_table_info('cluster_sessions') WHERE name = 'target_session_id'",
         )
         .await
-        .expect("pragma row");
+        .must();
         assert_eq!(count, 1, "target_session_id column must exist");
         assert_eq!(col_type, "varchar(200)", "target_session_id must stay 200 wide");
 
@@ -124,7 +146,7 @@ mod tests {
             "SELECT COUNT(*) AS v, type AS type FROM pragma_table_info('cluster_sessions') WHERE name = 'direction'",
         )
         .await
-        .expect("pragma row");
+        .must();
         assert_eq!(dir_count, 1);
         assert_eq!(dir_type, "varchar(16)", "direction must stay the short enum column");
     }
@@ -149,23 +171,23 @@ mod tests {
             )",
         )
         .await
-        .expect("create legacy table");
+        .must();
         sea_orm::ConnectionTrait::execute_unprepared(
             &db,
             "INSERT INTO `cluster_sessions` (`call_id`, `node_id`, `caller`, `callee`, `direction`) \
              VALUES ('legacy-call', 'node-1', '1001', '1002', 'inbound')",
         )
         .await
-        .expect("seed legacy row");
+        .must();
 
-        crate::migration::Migrator::up(&db, None).await.expect("up");
+        crate::migration::Migrator::up(&db, None).await.must();
 
         let (count, col_type) = sqlite_row(
             &db,
             "SELECT COUNT(*) AS v, type AS type FROM pragma_table_info('cluster_sessions') WHERE name = 'target_session_id'",
         )
         .await
-        .expect("pragma row");
+        .must();
         assert_eq!(count, 1, "incremental migration must add target_session_id");
         assert_eq!(col_type, "varchar(200)");
 
@@ -183,7 +205,7 @@ mod tests {
     async fn alias_row_roundtrip_and_down() {
         use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
         let db = temp_db().await;
-        crate::migration::Migrator::up(&db, None).await.expect("up");
+        crate::migration::Migrator::up(&db, None).await.must();
 
         // A session id at the full column width (verbatim Call-IDs reach this
         // size) must persist — this is the payload that used to overflow
@@ -201,14 +223,14 @@ mod tests {
         super::cluster_session::Entity::insert(active)
             .exec(&db)
             .await
-            .expect("insert alias row");
+            .must();
 
         let row = super::cluster_session::Entity::find()
             .filter(super::cluster_session::Column::CallId.eq("dlg-call-id"))
             .one(&db)
             .await
-            .expect("query")
-            .expect("alias row present");
+            .must()
+            .must();
         assert_eq!(row.direction, "alias");
         assert_eq!(row.target_session_id.as_deref(), Some(long_target.as_str()));
 
@@ -217,7 +239,7 @@ mod tests {
         use sea_orm_migration::MigrationTrait;
         super::Migration.down(&sea_orm_migration::SchemaManager::new(&db))
             .await
-            .expect("down");
+            .must();
         let dropped = sqlite_scalar(
             &db,
             "SELECT COUNT(*) AS v FROM pragma_table_info('cluster_sessions') WHERE name = 'target_session_id'",

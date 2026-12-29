@@ -2,7 +2,7 @@ use sea_orm::{DbBackend, Set};
 use sea_orm::entity::prelude::*;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::schema::{
-    boolean, integer, integer_null, json_null, string_len, string_len_null, text_null,
+    big_integer, boolean, integer, integer_null, json_null, string_len, string_len_null, text_null,
     timestamp_with_time_zone as timestamp, timestamp_with_time_zone_null as timestamp_null,
 };
 use sea_orm_migration::sea_query::{ColumnDef, ForeignKeyAction as MigrationForeignKeyAction};
@@ -121,8 +121,9 @@ pub async fn append_call_trace_batch(
         return Ok(());
     }
     if grouped.len() == 1 {
-        let (call_id, events) = grouped.into_iter().next().unwrap();
-        return append_call_trace(db, &call_id, events).await;
+        if let Some((call_id, events)) = grouped.pop_first() {
+            return append_call_trace(db, &call_id, events).await;
+        }
     }
 
     let backend = db.get_database_backend();
@@ -464,6 +465,9 @@ pub fn normalize_endpoint_uri(value: &str) -> Option<String> {
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = true)]
     pub id: i64,
+    /// Owning tenant (`1` = platform). Resolved from the call's
+    /// `metadata.tenant_id` when the runtime reports one.
+    pub tenant_id: i64,
     #[sea_orm(unique)]
     pub call_id: String,
     /// Root session id of the whole logical call. Equals `call_id` for the
@@ -572,6 +576,7 @@ impl MigrationTrait for Migration {
                             .primary_key()
                             .auto_increment(),
                     )
+                    .col(big_integer(Column::TenantId).not_null().default(1))
                     .col(string_len(Column::CallId, 120))
                     .col(string_len_null(Column::DisplayId, 120))
                     .col(string_len(Column::Direction, 16))

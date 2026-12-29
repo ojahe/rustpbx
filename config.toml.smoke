@@ -1,0 +1,1006 @@
+# A example config file
+# mv config.toml.example config.toml
+# cargo run . --bin rustpbx --conf config.toml
+
+http_addr = "0.0.0.0:18081"
+# Explicit node identity override. When unset the identity falls back to the
+# cluster peer self-match, then the system hostname. (Replaces the former
+# RUSTPBX_INSTANCE_ID environment variable.)
+# instance_id = "pbx-node-1"
+# Trust X-Forwarded-For / X-Real-IP / X-Forwarded-Proto headers when deriving
+# the client IP and request scheme. Only enable when RustPBX sits behind a
+# reverse proxy that overwrites these headers — otherwise any caller can spoof
+# its source IP (e.g. to pass the AMI allowlist). Default: false.
+# trust_forward_headers = true
+# http_gzip = true
+# Plain level ("info"/"debug") or an EnvFilter directive with per-target
+# overrides, e.g. "info,rsipstack=debug". Third-party chatter (hyper_util,
+# rustls, sqlx, rsipstack, reqwest) is pinned to warn unless named here.
+log_level = "info"
+#log_file = "/tmp/rustpbx.log"
+# Local stats log (one JSON line per stats_interval seconds, system+PBX summary
+# for loss/load diagnostics without Prometheus). Empty/unset disables.
+#stats_log = "/var/log/rustpbx.stats.log"
+#stats_interval = 5
+# Seconds between rustpbx_cdr_daily rollups (feeds the console's daily trunk
+# report). 0 disables it.
+#cdr_rollup_interval = 300
+# Paths can include a trailing * to skip whole subtrees
+# http_access_skip_paths = ["/health", "/metrics*"]
+# SQLite database (default)
+database_url = "postgres://postgres:123456@127.0.0.1:5433/rustpbx_test"
+# MySQL / PostgreSQL database example:
+# database_url = "postgres://user:pass@localhost/rustpbx"
+
+# Database connection pool settings. The main pool is shared by the console,
+# call records, and enabled addons (including contact center and wholesale).
+# Separate custom call-record and database-user connections use the same limits.
+# When not configured, max_connections defaults to 16. Increase it only after
+# observing pool wait time under the expected production load.
+# [database_pool]
+# max_connections = 16
+# min_connections = 0
+# acquire_timeout_secs = 30
+# idle_timeout_secs = 600
+# max_lifetime_secs = 1800
+
+# ── Network & NAT ─────────────────────────────────────────────────────────────
+# RustPBX separates RTP/SDP (media) from SIP Contact (signaling). Set both when
+# behind NAT. Console: Settings → Platform (global) / Network profiles (multi-path).
+
+# RTP / SDP — public IP advertised in SDP c=/o= and ICE candidates
+# external_ip = "203.0.113.10"
+# Auto-detect RTP external IP (mutually exclusive with external_ip)
+# auto_external_ip = "http://ifconfig.me"
+
+# RTP port range. Defaults: 12000–42000 (~30k ports; plan ~2 ports per call).
+# rtp_start_port = 12000
+# rtp_end_port = 42000
+# webrtc_port_start = 30000
+# webrtc_port_end = 40000
+
+# ── Media server settings ────────────────────────────────────────────────────
+# [media]
+# Emit comfort noise instead of digital silence when a leg's egress has no
+# source (default true).
+# comfort_noise = true
+# comfort_noise_level_db = -35.0
+# Answer/offer SDP on plain-RTP legs advertises `a=ice-lite` (RFC 8445 §2.4).
+# rustpbx then runs as a Controlled ICE-lite agent: it starts no connectivity
+# checks and answers the remote full-ICE peer's checks. Required by strict
+# full-ICE endpoints that never fall back to plain RTP (e.g. Microsoft Teams
+# Direct Routing). Harmless for SIP endpoints without ICE support — they
+# ignore the ICE attributes and keep using symmetric RTP. WebRTC legs always
+# run full ICE regardless of this flag. Defaults to false.
+# Per-trunk override: [proxy.trunks.<name>] ice_lite = true|false
+# (Console: Trunk → Media Options → ICE-Lite). Per-extension: endpoints that
+# registered with `;+sip.ice` are answered as ICE-lite automatically.
+# ice_lite = false
+
+# Optional per-bridge sliding diagnostics, separate from the 5s global stats log.
+# Rates use actual elapsed counter deltas; fresh RTCP reports describe remote reception.
+# Missing samples stay unavailable. Coalesced report counts disclose sampling limits.
+# [media.quality_stats]
+# enabled = false
+# sample_interval_ms = 500  # Valid: 250..10000; absent defaults to 5000.
+# window_ms = 2000          # Valid: sample interval..60000; absent defaults to 10000.
+# log_interval_ms = 2000    # Valid: 2000..60000; absent defaults to 10000.
+# Optional egress PCM energy before encoding; no extra decode on RTP direct forwarding.
+# RMS and peak use raw signed 16-bit PCM units. Attenuation is dBov: 0 loudest, 127 silence.
+# Window average uses sample-weighted energy, not an average of decibel values.
+# [media.volume_stats]
+# enabled = false
+
+# SIP Contact — host in Contact for dialogs (BYE, re-INVITE). Unset → follow external_ip.
+# sip_external_ip = "203.0.113.10"
+# auto_sip_external_ip = "http://ifconfig.me"
+# sip_contact_always_bind = false       # true → Contact always uses [proxy].addr
+# local_networks = ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"]
+# contact_lan_use_bind = true           # LAN destinations get bind address in Contact
+
+# Multi-path egress (optional). When [[network_profile]] is empty, a synthetic
+# "default" profile is derived from the top-level fields above.
+# default_network_profile = "wan"
+#
+# [[network_profile]]
+# id = "wan"
+# label = "Public WAN"
+# external_ip = "203.0.113.10"
+# sip_external_ip = "203.0.113.10"
+# local_networks = ["192.168.0.0/16"]
+# rtp_start_port = 12000
+# rtp_end_port = 42000
+#
+# [[network_profile]]
+# id = "overlay"
+# label = "Tailscale / WireGuard"
+# external_ip = "100.64.0.5"
+# bind_ip = "100.64.0.5"                # omit → falls back to global RTP bind ([proxy].addr)
+# contact_lan_use_bind = true
+
+# Max size in bytes for audio files downloaded over HTTP from the console
+# (queue prompts, voicemail prompts, ...). Default: 20971520 (20 MB)
+# max_audio_download_bytes = 20971520
+
+# setup your STUN/TURN servers here, for webrtc web clients
+# [[ice_servers]]
+# urls = ["stun:stun.l.google.com:19302"]
+
+# [[ice_servers]]
+# urls = ["turn:restsend.com:3478"]
+# username = "user"
+# credential = "pass"
+
+# For temporary TURN credentials, use secrete instead of credential.
+# Credentials use Base64(HMAC-SHA1(secrete, "<expiry>:<username>")).
+# Use the same secret as miuturn's [auth].secret, with use_auth_secret = true.
+# Each entry may have its own secret/lifetime/encoding.
+# encoding = "hex" switches the password to hex(HMAC-SHA1(...)), the format
+# miuturn verifies (default "base64" matches coturn's TURN REST API).
+# Shared-secret entries are browser-only; static entries also apply to PBX RTP.
+# [[ice_servers]]
+# urls = ["turn:turn.example.com:3478", "turn:turn.example.com:3478?transport=tcp"]
+# secrete = "replace-with-the-same-private-secret-as-miuturn"
+# username = "rustpbx" # user-id suffix, must not contain ':'; default: rustpbx
+# lifetime = 3600 # seconds; clients must fetch fresh credentials before expiry
+# encoding = "hex" # "base64" (coturn, default) or "hex" (miuturn)
+
+# Shared SIP and HTTP AMI cluster. The peers list is the full mesh
+# manifest: it must include THIS node's own entry (matched against the
+# local listener to resolve this node's cluster address, which arms the
+# home-hop fork guard and stamps registration home_proxy) AND each peer.
+# [cluster]
+# peers = [
+#     { addr = "10.0.0.1", sip_port = 5060, ami_port = 8080 }, # this node
+#     { addr = "10.0.0.2", sip_port = 5060, ami_port = 8080 },
+# ]
+
+[console]
+#session_secret = "please_change_me_to_a_random_secret"
+base_path = "/console"
+# API prefix for REST endpoints (default: "/api")
+# All REST API endpoints will be prefixed with this path
+api_prefix = "/api"
+# allow self-service administrator signup after the first account
+allow_registration = false
+# require TOTP multi-factor enrollment before admins can log in
+require_mfa = false
+# set to true to force Secure cookie attribute, otherwise it is auto-detected based on request
+secure_cookie = false
+# Static files HTTP path prefix (default: "/static")
+static_path = "/static"
+# Source-address ACL for the console. "bootstrap" limits which client
+# addresses may create the FIRST (superuser) account on the unauthenticated
+# /register page; when omitted only loopback (127.0.0.1 / ::1) may bootstrap.
+# "registration" optionally restricts the whole /register endpoint (bootstrap
+# and self-registration alike). Entries support exact IPs, CIDR ranges, and
+# "*"; an explicit list replaces the loopback default. Behind a trusted
+# reverse proxy (trust_forward_headers = true) the forwarded client address
+# is evaluated.
+# [console.acl]
+# bootstrap = ["127.0.0.1", "::1", "192.168.1.0/24"]
+# registration = ["10.0.0.0/8"]
+# Apply edits without a restart: POST /ami/v1/reload/console_acl
+# (a malformed config aborts the reload with 422 and keeps the current ACL).
+
+[ami]
+# AMI access allow list. Supports exact IPs, CIDR ranges, and "*".
+# Defaults to localhost only when omitted.
+allows = ["127.0.0.1", "::1", "10.0.0.0/8"]
+
+[graceful_shutdown]
+# Drain-then-exit shared by SIGTERM/SIGINT (docker stop / systemctl
+# stop) and AMI POST /ami/v1/shutdown: out-of-dialog requests get 503,
+# OPTIONS/health report 500 (the front LB stops routing here), active
+# calls finish, then the process exits.
+# Fallback wait for active calls before force exit (0 = wait forever).
+drain_timeout_secs = 300
+# Boot straight into the draining hold (maintenance; off by default).
+# enabled_at_startup = false
+
+[proxy]
+# Optional network conference service (use your PBX address).
+# conference_factory_uri = "sip:conference@pbx.example.com:5060"
+modules = ["acl", "auth", "presence", "registrar", "call"]
+addr = "0.0.0.0"
+udp_port = 15061
+registrar_expires = 60
+ws_handler= "/ws"
+ami_path = "/ami/v1"
+ice_servers_path = "/iceservers"
+media_proxy = "auto"
+
+# Global session id (RFC 7989 correlation id shared by every leg of a call,
+# also the CDR `call_id`/`session_id` key).
+# Length in hex chars of freshly generated ids. Range 8..=32; the default 32
+# mirrors the legacy UUID v4 simple form. Set 16 for short ids (64-bit random).
+# session_id_length = 32
+# Wire format of the outgoing SIP `Session-ID` header:
+#   "native"  = stamp the internal id verbatim (ids shorter than 32 hex are
+#               not strictly RFC 7989 shaped — strict peers discard the header
+#               and fall back to Call-ID correlation; same-version peers and
+#               cluster nodes inherit it normally)
+#   "rfc7989" = zero-pad the id to 32 hex chars so the header always satisfies
+#               the RFC's UUID shape
+# session_id_header_mode = "native"
+# Reuse id-shaped incoming SIP Call-IDs (32 hex or the configured length) as
+# the session id. false = only `Session-ID` headers inherit; every originate
+# gets a fresh id (removes forked-INVITE / spoofed-Call-ID collision risk at
+# the cost of correlation with legacy upstreams).
+# session_id_inherit_callid = true
+# Default custom correlation header for the global session id — TRUNK-sourced
+# INVITEs only (registered clients / anonymous peers cannot merge calls by
+# planting it). The trunk-level `session_id_header` (per-trunk config) wins
+# over this default. Value: any safe string (non-empty, ≤120 chars,
+# A-Za-z0-9._@-), adopted verbatim — no hex/UUID shape requirement. Inbound:
+# the header's value BECOMES the session id (outranks the standard
+# `Session-ID` header and Call-ID reuse). Outbound: INVITEs routed to a
+# trunk with this config stamp the header with the current session id, so
+# the original value round-trips. Non-hex values correlate through events /
+# CDR; they are not stamped on the RFC `Session-ID` header.
+# Example (both sides, with a per-trunk override below):
+# session_id_default_header = "X-Correlation-Id"
+
+# Opt in to CUSTOM (non-hex) session-id ROOT linkage from LAN devices on
+# CC UUI (purpose=call-center + known leg= + normalize_custom-shaped data
+# part). Default false: custom business ids are guessable — a planted root
+# would merge another call's events / CDR / trunk correlation onto the
+# caller. Enable only for first-party device fleets forwarding business
+# correlation ids.
+#session_id_device_custom_root = false
+# Adopt a trunk correlation header value that is already LIVE on this node
+# as the SAME logical call re-entering (the G<->R multi-hop transfer chain
+# re-dials before releasing its bridge, so the overlap is structural). true
+# (default) rides the registry's latest-wins upsert + instance-guarded
+# teardown; false restores the unique-id back-off on live occupancy.
+#session_id_live_reentry_adopt = true
+# Direct extension-to-extension (P2P) calls: when a callee has multiple
+# registered devices, ring ALL of them in parallel (first to answer wins).
+# Set to false to ring only the most recently registered device instead.
+# Default: true
+# parallel_fork = true
+
+# Global default max ring/setup time (seconds) before a no-answer call is
+# rejected with 408. 0 or unset disables the ring timeout (the call rings
+# until answered or the caller cancels). Per-trunk / per-route max_ring_time
+# overrides this. Hot-reloadable (new calls only).
+# max_ring_time = 60
+
+# Worker thread isolation: SIP signalling and RTP media run on separate tokio
+# runtimes, preventing heavy media-plane load from starving SIP timer tasks.
+# Defaults: sip_worker_threads = min(4, num_cpus), media_worker_threads = rest.
+# sip_worker_threads = 4
+# media_worker_threads = 28
+
+# RFC 4028 session timer: ON by default (Supported mode) so a silently
+# disconnected peer (e.g. WebRTC over WS closed without BYE) is detected via
+# the refresh/expiry cycle instead of leaking the session forever. Set
+# session_timer = false to disable, or session_timer_always = true to keep
+# refreshing even if the peer does not negotiate the session timer.
+# session_timer = true
+# session_timer_always = false
+# Default refresh/expiry interval in seconds when the peer sends no
+# Session-Expires of its own (default 600).
+# session_expires = 600
+
+# Default hold music played to the held party when an agent puts a call on
+# hold. Resolution order: explicit hold command -> per-call X-Hold-Music SIP
+# header -> skill-group metadata.hold_music (CC addon) -> this setting ->
+# built-in default (sounds/phone-calling.wav). Accepts a file path under
+# config/sounds (e.g. "sounds/phone-calling.wav") or an http(s) URL.
+# Hot-reloadable. Note: queue wait music while callers wait in a dialplan
+# queue is configured separately per queue ([queue.hold] in config/queue/*.toml).
+# hold_music = "sounds/phone-calling.wav"
+
+# Blind transfer signalling mode. false (default) = B2BUA: the PBX dials the
+# transfer target as a new B leg and stays in the media path. true = send a
+# SIP REFER to the transferee (true blind transfer, media released to the
+# endpoints). If the peer rejects the REFER with 405/420/501 (not supported),
+# the PBX automatically falls back to the B2BUA path. Transfers issued with
+# wait_for_result=true always use B2BUA. Hot-reloadable.
+# blind_transfer_use_refer = false
+# Base directory for generated routing/trunk/ACL files
+generated_dir = "./config"
+routes_files = ["config/routes/*.toml"]
+trunks_files = ["config/trunks/*.toml"]
+addons = ["acme", "wholesale"]
+
+# Step IVR session recovery when the external provider cannot continue.
+# Match rules use the same from/to/header.* semantics as dialplan routes.
+# First matching rule (priority desc) wins; otherwise `default` is used.
+# [proxy.ivr_fallback]
+# default = "default"
+# [[proxy.ivr_fallback.rules]]
+# name = "vip"
+# priority = 100
+# match = { "from.user" = "^9" }
+# target = "builtin_vip_step"
+# Don't responed the request when user not existed (slience for spam scanner)
+ensure_user = true
+
+# ACL rules — first match wins. NOTE: the defaults below allow everything.
+# Before going to production, replace them with an explicit allow-list, e.g.:
+#     acl_rules = ["allow 10.0.0.0/8", "deny all"]
+# (a warning is logged at startup while `allow all` is in effect)
+acl_rules = [
+    # "allow 10.0.0.0/8",
+    # "deny 0.123.4.0/16",
+    "allow all",
+    "deny all"
+]
+acl_files = ["config/acl/*.toml"]
+
+# User-Agent based filtering (case-insensitive substring matching).
+# ua_black_list entries are always blocked; when ua_white_list is non-empty it
+# acts as an allow-list and takes precedence over the blacklists.
+# ua_block_scanners (default: true) blocks well-known scanner/hacking tool
+# User-Agents such as sipvicious / friendly-scanner / sipcli / sipsak.
+# ua_white_list = ["grandstream", "yealink"]
+# ua_black_list = []
+# ua_block_scanners = true
+
+[[proxy.user_backends]]
+type = "memory"
+users = [
+    { username = "bob", password = "123456" },
+    { username = "alice", password = "123456" },
+]
+
+[[proxy.user_backends]]
+type = "extension"
+
+# JWT Fast Registration — skip 401/407 Digest challenge for JWT-authenticated clients.
+# Required for CC Agent-ID (cc-phone JWT) login mode. See docs/cc_agent_login_modes.md.
+# See docs/config/03-auth-users.md for full documentation.
+# [proxy.jwt_auth]
+# enabled = true
+# secret = "your-shared-hs256-secret"
+# user_id_claim = "userId"
+# check_local_user = false
+# Enable dev-console JWT/PhoneAuth token mint endpoints (POST /api/cc/dev/*).
+# Defaults to false — production should keep this off.
+# dev_mint_enabled = true
+
+# HTTP Token Auth Backend — one-shot token auth via external HTTP service.
+# Add token_header to any HTTP user backend to enable one-shot registration.
+# See docs/config/03-auth-users.md for full documentation.
+# [[proxy.user_backends]]
+# type = "http"
+# url = "https://auth-service.example.com/sip-auth"
+# method = "POST"
+# sip_headers = ["X-Auth-Token"]     # Forward token to external service
+# token_header = "X-Auth-Token"      # Enable one-shot token auth (skip 407)
+# http_timeout_ms = 5000             # Default: 5000
+# http_retry_count = 1              # Default: 1 (retries on network error + 5xx)
+# http_retry_delay_ms = 500         # Default: 500
+# token_cache_ttl_secs = 60         # Default: 0 (disabled). Recommended: 30-300
+# token_cache_size = 10000          # Default: 10000 (LRU eviction)
+
+# SSO login broker (commerce builds only) — brokers an enterprise SSO login
+# into a native-app deep link via the OAuth2 authorization-code + PKCE flow.
+# Endpoints mount ONLY when enabled = true: {base_path}/authorize|callback|token.
+# Stateless envelopes: cluster-ready with NO shared storage — every node just
+# needs identical secrets.
+# Contracts: docs/sso_upstream_integration.md / docs/sso_client_integration.md
+# End-to-end example: docs/config/sso_walkthrough.md (中文) / sso_walkthrough_en.md
+# [sso]
+# enabled = true
+# base_path = "/sso"                 # Customizable URL prefix
+# provider = "jwt"                   # Phase 1: third-party HS256 JWT handoff
+# redirect_url = "myapp://auth/sso"  # Full deep-link URL handed to the app;
+#                                    # code & state appended as query params
+# auto_provision = false             # JIT-create role-less console user on first login
+# code_ttl_secs = 60                 # Authorization-code envelope lifetime
+# flow_ttl_secs = 600                # authorize → callback window
+#
+# [sso.jwt]
+# secret = "shared-secret-with-the-upstream-idp"
+# issuer = ""                        # Optional iss enforcement
+# audience = ""                      # Optional aud enforcement
+# user_id_claim = "userId"           # Enterprise identity claim (userId/mis_id/sub...)
+# upstream_login_url = "https://sso.example.com/login?client=rustpbx"
+#                                    # PBX appends &state=<sealed>; upstream must
+#                                    # 302 back to {base_path}/callback?token=<jwt>&state=<echo>
+# token_mode = "passthrough"         # "passthrough": client receives the enterprise JWT verbatim.
+#                                    # "minted": rustpbx signs its own JWT instead (prefers
+#                                    # [proxy.jwt_auth].secret; enables refresh_token grant).
+#
+# Tip: enable [proxy.jwt_auth] above with the SAME secret so the SIP/WS
+# chain accepts SSO tokens without extra plumbing:
+#   X-Auth-Token on REGISTER, ?token= on the WebSocket URL.
+
+# Audio codec allowlist (e.g. PCMU, PCMA, G722, OPUS, G729).
+#
+# Honored on EVERY leg — including WebRTC/WSS agent legs — and its ORDER is the
+# offer preference order (the first entry both peers support wins). Listing
+# `g729` here advertises G729 to WebRTC clients too; clients that cannot decode
+# it (browsers) simply do not select it, so it is safe for mixed fleets. When
+# unset, per-transport defaults apply (the WebRTC default excludes G729).
+# audio_codecs = ["g729","pcma","pcmu","g722","opus"]
+
+# Video codec allowlist for pass-through relay. Only codecs present in the
+# peer's SDP are retained; this setting does not create a video section.
+# H264 and VP8 are enabled by default and are the only supported values.
+# video_codecs = ["H264", "VP8"]
+
+# Media-plane video relay policy for proxied calls:
+#   - "pass_through" (default when unset): relay video between legs when both
+#     sides negotiate a common configured codec. No transcoding.
+#   - "strip": drop video from the media path entirely (audio-only).
+#   - "transcode": same as pass_through for now (video transcoding not yet
+#     implemented); reserved for future H264↔VP8 conversion.
+# Set per-trunk via trunk.video_policy, or globally here.
+# video_policy = "pass_through"
+
+# ── Recording ─────────────────────────────────────────────────────────────────
+# [recording].enabled is the master switch for whether media is recorded.
+# `type` selects WHERE media is captured:
+#   "local" | "http" | "s3"  → WAV file recorder + [recording] upload
+#   "sipflow"                → SipflowRecorder into the [sipflow] backend
+#                              (upload via [sipflow.upload].media)
+#
+# SIP signalling is captured whenever [sipflow] is configured (independent of
+# type). Without [sipflow], there is no SIP ladder / signalling upload.
+#
+# auto_start installs the selected recorder automatically. auto_start_at
+# controls whether that happens at the first completed caller-media setup
+# ("media", default) or only after caller media is ready for the final answer.
+#
+# Recommended patterns:
+#   • WAV + sipflow signalling:
+#       [recording] enabled=true type="local" (or http/s3)
+#       [sipflow] + [sipflow.upload] signaling=true media=false
+#   • Full sipflow (RTP + SIP):
+#       [recording] enabled=true type="sipflow"
+#       [sipflow] + [sipflow.upload] media=true signaling=true
+#
+[recording]
+enabled = true
+auto_start = true
+auto_start_at = "media" # default; use "answer" to wait for 200
+# Delete the WAV recording of a call that was never answered (early media
+# only) instead of keeping and uploading it.
+# discard_unanswered = false
+# Stereo channel assignment for two-party stereo recordings:
+#   caller_left   (default) caller → left, callee → right
+#   callee_left             callee → left, caller → right
+#   external_left           external party → left, internal → right; when the
+#                           sides cannot be distinguished (internal-to-internal
+#                           or both external) the caller stays on the left.
+#   external_right          external party → right, internal → left; the mirror
+#                           of external_left, falling back to caller-right when
+#                           the sides cannot be distinguished.
+# Applies to file recordings (local/http/s3) and to sipflow RTP capture
+# (capture-time leg swap, so exports inherit it).
+# stereo_mode = "external_left"
+# Deprecated direct swap; true ≡ callee_left. Honoured only when no layer
+# configures stereo_mode.
+# stereo_swap = false
+# Routed applications exempt from auto recording (only meaningful with
+# auto_start = true). With ["ivr"], IVR-routed calls install no auto recorder;
+# the IVR flow records only via its smart-node `record start`, so the IVR
+# stage and the agent stage land in separate files with separate
+# recording_metadata_available notifications (source=ivr / source=agent).
+# Empty/omitted = auto-record everything (historical behaviour).
+# # auto_start_except = ["ivr"]
+# Media destination: "local" (default), "http", "s3", or "sipflow".
+# type = "local"
+# path = "./config/recorders"  # default when omitted or blank (file types only)
+#
+# Mid-call / IVR segmented recording: set auto_start = false so the call does
+# not record by default; IVR `record_start`/`record_stop` (or RWI
+# record.start/stop) open slices named
+# {root_session_id}_{seq}_{label}.wav — the label resolves from the call
+# context (agent id once an agent answers, ivr name during IVR, else the
+# segment type), and seq is the per-call recording counter. Every media leg
+# carries a capture tap, so on-demand recording works even with
+# enabled = false. CDR metadata.recording_segments lists every slice, and a
+# `recording_metadata_available` event is emitted per segment on upload
+# (one notification per recording artifact — segmented files each notify;
+# there is no call-level aggregate event).
+# The event payload stays lean: CDR-only keys (trace, recording_segments,
+# media_quality, self_ip, session_id) remain in the CDR metadata for the
+# console and are not repeated into the event.
+# An app-scoped IVR segment is closed automatically when the session hands
+# off (transfer / queue / IVR jump) — the agent stage records as its own
+# segment. Explicit record_stop before transfer/REFER remains supported.
+#
+# Contact-center agent segments: in cc.toml, `[recording]
+# record_on_agent_connect = true` starts a segment automatically when an
+# agent answers (segment_type "agent"), and closes it when the agent leaves.
+#
+# On upload failure a sibling
+# .upload_failed.{filename} JSON marker is written (time/address/duration_ms/error);
+# local files are deleted only after a successful remote upload.
+# A background retry worker rescans markers (HTTP/S3) until success or
+# retry_max_attempts. Latency vs upload_sla_secs is exported as Prometheus
+# metrics (rustpbx_recording_upload_*).
+# retry_interval_secs = 60   # 0 disables the worker
+# retry_max_attempts = 30
+# upload_sla_secs = 600      # 10-minute completion SLA
+#
+# Keep the local WAV for N days after a successful upload before cleanup
+# (acceptance §3.2.5 归档: 上传后本地保留 10 天). 0 = delete immediately on
+# upload success (historical behaviour). The retention sweep runs on the
+# retry worker cycle and never touches files still pending retry (failure
+# marker present). Applies to http/s3 uploads only — local/sipflow
+# deployments manage disk retention themselves.
+# keep_local_days = 10
+#
+# type = "local" archival layout under path:
+# subdir = "daily"   # default — {path}/YYYYMMDD/{file}
+# # subdir = "hourly"  # {path}/YYYYMMDD/HH/{file}
+#
+# Outbound ringback stage (system-managed): when true, every originate call
+# records its pre-answer slice (segment_type "ringing") without needing the
+# per-request `record` option, and the slice is KEPT when the call is
+# answered (own CDR segment + recording_metadata_available event). Unset or
+# false keeps the historical behavior: ringback is captured only with a
+# `record` option and deleted on answer.
+# # record_ringing = true
+#
+# S3 mode: recording URLs stored in call records point to the object, and the
+# console generates a presigned download URL on demand (works with private
+# buckets). signed_url_expiry_secs controls how long each presigned URL stays
+# valid; default 86400 (24h), capped at 7 days (604800) by the S3 SigV4 spec.
+# # signed_url_expiry_secs = 86400
+#
+# Per-source S3 buckets (only with type = "s3"): route recordings from
+# different sources to different S3-compatible buckets. Keys are canonical
+# source tags (full / ivr / agent / consult / ringing / external); each entry
+# is a fully independent target (own vendor/endpoint/credentials — nothing is
+# inherited from the main section). Unmapped sources upload to the main
+# bucket fields above; console downloads presign each bucket individually.
+# [recording.sources.agent]
+# bucket = "isc_sr"
+# endpoint = "https://v2-isc.example.com"
+# access_key = "..."
+# secret_key = "..."
+# root = "agent"                 # optional object-key prefix
+# [recording.sources.ivr]
+# bucket = "test1"
+# [recording.sources.ringing]
+# bucket = "test2"
+#
+# Video call recording ([recording.video], P2P per-leg MP4):
+# When enabled, a call whose negotiated SDP carries an H264 video m-line
+# additionally records each leg's video as `{base}_caller.mp4` /
+# `{base}_callee.mp4` next to the WAV artifact. The MP4 files ride the same
+# lifecycle as the audio WAV: CDR segments (media_kind = "video"),
+# console playback/download (per-leg players on the call-record detail
+# page), and upload hooks (S3/OSS/HTTP — content-type video/mp4 is set
+# per extension). Requires `video_policy = "pass_through"` and H264 video
+# negotiation; VP8-only calls record audio only.
+# Companion artifacts share the audio segment's upload target
+# ([recording.sources.*] keyed by segment type applies unchanged).
+# Note: recording starts at the first keyframe, so a mid-call start waits
+# for the next IDR (typically well under one GOP, ~1-2s).
+# [recording.video]
+# enabled = true
+# codec = "h264"                # only h264 today (VP8 → audio-only fallback)
+#
+# HTTP mode: a generic, configurable multipart uploader. Defaults preserve the
+# historical wire format (POST, multipart field "recording", file name = local
+# file name, audio/wav, plus call_id/track_id form fields). Any upload API can
+# be described declaratively:
+# # url = "https://archive.example.com/recording"   # may contain {key}
+# # headers = { Authorization = "Bearer token" }
+# # method = "POST"
+# # file_field = "filecontent"      # binary part name (default "recording")
+# # body_field = "..."             # or send payload as a text part
+# # file_name = "{key}"            # multipart file name template
+# # content_type = "application/octet-stream"
+# # fields = { call_id = "{call_id}", track_id = "{track_id}" }
+# # response_url_path = "data.url" # JSON dot-path for the stored URL
+# # response_success = { path = "code", equals = 0 }
+# # connect_timeout_ms = 3000
+# # request_timeout_ms = 10000
+
+# ── Realtime quality inspection ────────────────────────────────────────────
+# External service receives PCM and returns text, calltrace or hangup actions.
+# Audio must pass through RustPBX: use [proxy] media_proxy = "all" for global
+# inspection. Wholesale enables proxied media on selected inspection routes.
+# ASR credentials/models/languages belong in that service, not in RustPBX.
+# [proxy.quality]
+# url = "ws://127.0.0.1:8095/v1/quality"
+# headers = [["Authorization", "Bearer your-token"]]
+# enabled = false # true starts inspection automatically after answer
+# sides = "both" # caller | callee | both; choose callee for outbound beep inspection
+# [proxy.quality.parameters]
+# frequencies_hz = [1309, 660]
+# max_gap_ms = 40
+# hangup_on_beep = true # service decision; returned hangup actions are executed
+#
+# CC retains GET /cc/calls/{call_id}/transcript (SSE). Manual control uses
+# start_quality_check / stop_quality_check for explicit administration.
+# CC subtitle subscriptions never start or stop inspection.
+# [rwi_webhook]
+# url = "https://your-service.example.com/hook"
+# events = ["transcript_final"]
+
+# ── CDR (Call Detail Records) ─────────────────────────────────────────────────
+# Call records are persisted to the `rustpbx_call_records` table in the primary
+# database by default, even without any [callrecord] section.
+#
+# [callrecord] is OPTIONAL — it overrides the default storage, lets you route
+# CDRs to an external database or file sink, and can disable the built-in table.
+#
+# Storage types:
+#   type = "database" — write full CDR schema to a configurable database/table
+#                       (DEFAULT when no [callrecord] section is present)
+#   type = "local"    — write CDR JSON files to a local directory
+#   type = "s3"       — upload CDR JSON to S3-compatible object storage
+#   type = "http"     — POST CDR JSON to an HTTP webhook endpoint
+#
+# For any S3 storage (here, [recording], [sipflow.upload], voicemail):
+# `access_key` and `secret_key` are OPTIONAL. Omit both (or leave them blank)
+# for anonymous/public access to object stores that don't require credentials;
+# requests are then sent unsigned. Setting only one of the two is an error.
+#
+# When type = "database":
+#   - database_url     = None → use the main database (default)
+#   - table_name       = "rustpbx_call_records" (default)
+#   - skip_create_table = false    → true = assume table exists (skip DDL)
+#   - rotate           = "none"    → "daily" for SQLite daily files
+#
+#   rotate = "daily" with SQLite:
+#     The database_url path gets the date inserted before the extension,
+#     producing daily files: cdr.db → cdr-20260722.db, cdr-20260723.db, ...
+#     The Web Console CDR page queries today's file (or a specified date).
+#
+# IMPORTANT: When a non-default database/table/rotate config is used, the
+# Web Console and addon CDR queries (cc, wholesale, archive) may not see
+# the data — they query the primary `rustpbx_call_records` table. This is
+# an accepted trade-off for external / rotated CDR storage.
+#
+# [callrecord]
+# type = "database"
+# table_name = "rustpbx_call_records"
+# channel_capacity = 2048
+# batch_size = 16
+#
+# External PostgreSQL:
+# [callrecord]
+# type = "database"
+# database_url = "postgres://user:pass@cdrhost/cdrs"
+# table_name = "my_cdrs"
+# skip_create_table = true
+#
+# SQLite daily rotation:
+# [callrecord]
+# type = "database"
+# database_url = "sqlite:///var/lib/cdr/cdr.db"
+# table_name = "rustpbx_call_records"
+# rotate = "daily"
+#
+# File sink (no CDB query support):
+# [callrecord]
+# type = "local"
+# root = "./config/cdr"
+
+# ── SipFlow ───────────────────────────────────────────────────────────────────
+# [sipflow] enables SIP signalling capture for every call (MessageInspector).
+# RTP capture additionally requires:
+#   [recording] enabled = true AND type = "sipflow"
+# When type is local/http/s3, SipFlow stores SIP only; WAV media is owned by
+# [recording] and [sipflow.upload].media is skipped automatically.
+#
+# Console shows the SIP flow ladder from the backend; audio player works when
+# RTP was stored (type=sipflow) or when a WAV was uploaded via [recording].
+[sipflow]
+type = "local"
+root = "./config/sipflow"
+subdirs = "daily"  # "none" | "daily" | "hourly"
+
+# Advanced local SQLite settings (defaults shown):
+# flush_count = 1000
+# flush_interval_secs = 5
+# id_cache_size = 8192
+
+# Optional: upload after each call.
+# [sipflow.upload]
+# type = "s3"
+# vendor = "aws"
+# bucket = "my-recordings"
+# region = "us-east-1"
+# access_key = "AKID"   # optional; omit both keys for anonymous/public access
+# secret_key = "SECRET" # optional; omit both keys for anonymous/public access
+# endpoint = "https://s3.amazonaws.com"
+# root = "recordings"
+# media = true          # upload RTP as WAV when type=sipflow (default: true)
+# signaling = true      # upload SIP signalling JSONL (recommended with [sipflow])
+# # signaling_bucket = "my-recordings-signaling"  # dedicated bucket for the
+#                     JSONL (s3 type); falls back to `bucket` when unset
+# # signaling_url = "https://archive.example.com/signaling"  # dedicated upload
+#                     endpoint for the JSONL (http type); falls back to `url`
+# signed_url_expiry_secs = 86400  # presigned download URL lifetime (24h default, max 7 days)
+
+# Remote backend (single node):
+# [sipflow]
+# type = "remote"
+# udp_addr = "192.168.1.100:3000"
+# http_addr = "http://192.168.1.100:3001"
+# timeout_secs = 10
+# mtu = 1500  # Maximum IP packet size; set to 0 to disable UDP batch splitting
+
+# Remote cluster (multi-node, consistent hashing by call_id):
+# [sipflow]
+# type = "remote"
+# timeout_secs = 10
+# mtu = 1500  # Maximum IP packet size; set to 0 to disable UDP batch splitting
+# nodes = [
+#     { udp = "192.168.1.1:3000", http = "http://192.168.1.1:3001" },
+#     { udp = "192.168.1.2:3000", http = "http://192.168.1.2:3001" },
+#     { udp = "192.168.1.3:3000", http = "http://192.168.1.3:3001" },
+#     { udp = "192.168.1.4:3000", http = "http://192.168.1.4:3001" },
+# ]
+
+# [proxy.trunks.wuhoo]
+# send_p_asserted_identity = false       # Per-trunk automatic PAI; defaults to false.
+#                                       # Uses the original caller URI, regardless of credentials.
+#                                       # Existing explicit PAI headers are preserved.
+#                                       # Console/API: metadata.sbc.send_p_asserted_identity.
+# dest = "sip:123.456.789.00:1234"
+# username = "+12025550123"           # REGISTER From/To user
+# auth_username = "12025550123@ims.example.com" # Optional separate Digest identity
+#                                       # Omit auth_username to authenticate as username.
+# profile = "wan"                       # Applies to calls and outbound REGISTER Contact.
+#                                       # For private IMS peers, set the profile bind_ip or
+#                                       # contact_lan_use_bind = false with sip_external_ip.
+# external_ip = "100.64.0.5"            # optional per-trunk RTP/SDP override (wins over profile)
+# bind_ip = "100.64.0.5"                # optional per-trunk RTP bind override
+# ice_lite = true                       # per-trunk ICE-lite override (wins over [media] ice_lite;
+#                                       # Console: Media Options → ICE-Lite). For strict full-ICE
+#                                       # peers (Teams Direct Routing) that never fall back to
+#                                       # plain RTP. false = explicitly off; unset = inherit global.
+# passthrough_custom_sdp_attrs = true   # custom (non-standard) SDP a= attributes cross the B2BUA
+#                                       # (default). false strips them in both directions for this
+#                                       # trunk: its vendor attrs never reach the peer, and SDP
+#                                       # sent to it carries none from the other side. Source and
+#                                       # destination trunks AND together — one disabled trunk
+#                                       # disables pass-through for the whole call.
+# nat_fix = false                       # per-trunk override of [proxy] nat_fix for SIP messages
+#                                       # from this trunk's IPs (inbound_hosts/dest/backup_dest).
+# # Custom headers (X-* / P-* that are not standard SIP headers) copied between
+# # the call legs when calls go to this trunk, in both directions: the caller's
+# # INVITE headers onto this trunk's INVITE, and this trunk's 18x/200 headers
+# # back onto the caller's responses. Standard SIP headers (Require, Identity,
+# # P-Asserted-Identity, ...) are never copied.
+# # Unset (default) -> copy nothing. Internal destinations copy all custom
+# # headers, both ways.
+# # Applies to all callee legs (direct dial, fork, queue agents, transfers,
+# # app-originated legs). List entries ending in `*` match by prefix.
+# # Console: Header Passthrough section.
+# # header_passthrough = { mode = "all" }
+# # header_passthrough = { mode = "whitelist", whitelist = ["X-Smart2Agent", "X-SmartParams"] }
+# # header_passthrough = { mode = "whitelist", whitelist = ["P-Early-Media", "X-*"] }
+# # header_passthrough = { mode = "blacklist", blacklist = ["X-Token"] }
+# #
+# # Session-id correlation header for THIS trunk — ONE header, both
+# # directions. Inbound: INVITEs from this trunk adopt the global session id
+# # from it (verbatim string, top priority after cluster child-leg adoption —
+# # outranks the standard `Session-ID` header and Call-ID reuse). Outbound:
+# # INVITEs routed to this trunk stamp it with the current session id, so
+# # the original value round-trips. Values: non-empty, ≤120 chars,
+# # A-Za-z0-9._@-. Unset → global [proxy].session_id_default_header applies.
+# # Example round trip with a customer PBX (their value need not be a UUID):
+# #   inbound  INVITE  X-Correlation-Id: ORD-88923  → session_id = ORD-88923
+# #   outbound INVITE  X-Correlation-Id: ORD-88923  ← stamped automatically
+# # session_id_header = "X-Correlation-Id"
+
+# Per-trunk ringback / early-media tones. Each value is an audio file path or a
+# `tone://frequency,duration_ms` spec rendered into a WAV.
+#
+#   ring      — 彩铃/回铃音,played as 183 early media while the callee rings
+#   busy      — 忙音,played as 183 early media before sending 486
+#   reject    — 拒接音,played as 183 early media before sending 603
+#   offline   — 不在线音,played as 183 early media before sending 480
+#   notfound  — 空号音,played as 183 early media before sending 404
+#   noanswer  — 无人应答音,played as 183 early media before the ring-timeout (408)
+#   error     — 服务不可用音,played as 183 early media before a 5xx rejection
+#               (e.g. an IVR/app fails to start because its config is missing
+#               or invalid). Defaults to sounds/service_unavailable_en.mp3.
+#
+# Failure tones play ONCE to natural completion and then the call is rejected:
+#   * audio files → the file plays to its full length (e.g. the English
+#     sounds/service_unavailable_en.mp3 announcement plays entirely)
+#   * tone://freq,ms → the tone plays for the specified ms (a 1-second minimum
+#     is enforced so a short spec never sounds like an instant click)
+# There is no fixed-length timer to tune.
+#
+# [proxy.trunks.wuhoo.ringback]
+# ring = "/sounds/company_ringback.wav"
+# busy = "tone://480,3000"
+# noanswer = "tone://480,3000"
+
+# Global failure-tone profile ([proxy.audio_profile]). Applied to EVERY call as
+# the base audio profile; a per-trunk `ringback` overrides individual fields.
+# When the table is unset, built-in defaults are used:
+# busy/offline/noanswer/notfound/reject → `tone://` beeps, and 5xx (IVR/app
+# start failures) → sounds/service_unavailable_en.mp3.
+# Declare the table but leave it empty to disable all built-in failure audio;
+# rejection responses are then sent without a RustPBX-generated 183 or tone.
+#
+# Chinese voice prompts for failure scenarios ship ready-made
+# (generated by scripts/generate_failure_sounds.py, 16 kHz mono PCM WAV):
+#   sounds/failure-busy-zh.wav      「您拨打的电话正在通话中…」
+#   sounds/failure-offline-zh.wav   「您拨打的电话暂时无法接通…」
+#   sounds/failure-notfound-zh.wav  「您拨打的号码是空号…」
+#   sounds/failure-noanswer-zh.wav  「您拨打的电话无人接听…」
+#   sounds/failure-service-zh.wav   「您拨打的电话暂时不能使用…」
+#
+# [proxy.audio_profile]
+# error = "sounds/service_unavailable_en.mp3"   # built-in English 5xx prompt
+# busy = "tone://480,3000"
+# ── or Chinese voice announcements ──
+# busy = "sounds/failure-busy-zh.wav"
+# offline = "sounds/failure-offline-zh.wav"
+# notfound = "sounds/failure-notfound-zh.wav"
+# noanswer = "sounds/failure-noanswer-zh.wav"
+# error = "sounds/failure-service-zh.wav"
+
+# Max ring/setup time in seconds for calls on this trunk before a no-answer
+# rejection (408). Defaults to 60s.
+# max_ring_time = 60
+
+# [[proxy.routes]]
+# name = "default"
+# priority = 1
+# dest = "wuhoo"
+
+# [proxy.routes.match]
+# "to.user" = "^\\+.*"
+
+# [proxy.routes.rewrite]
+# "to.user" = "+{1}"
+# "to.host" = "123.456.789.00:1234"
+# "from.user" = "12345"
+# "from.host" = "123.456.789.00:1234"
+
+# Busy-wait (camp-on) for a local extension: when the extension replies 486
+# Busy, the caller is parked with looping hold audio (183 early media) and the
+# extension is re-dialed every `retry_interval_secs` until it becomes free —
+# then the call connects — or `max_wait_secs` elapses, then the caller is
+# rejected with 486 (playing the configured busy tone). `max_wait_secs = 0`
+# waits indefinitely. `hold_audio` defaults to sounds/phone-calling.wav.
+#
+# [[proxy.routes]]
+# name = "busy-wait-1001"
+# priority = 10
+#
+# [proxy.routes.match]
+# "to.user" = "1001"
+#
+# [proxy.routes.busy_wait]
+# enabled = true
+# max_wait_secs = 60
+# retry_interval_secs = 5
+# hold_audio = "sounds/phone-calling.wav"
+
+# ── Commercial Addon Licenses ─────────────────────────────────────────────────
+# Map each commercial addon to a named license key, then supply the actual key
+# values under [licenses.keys].  The UI's "Verify" button on the Addon detail
+# page will write these sections automatically.
+#
+# [licenses]
+# enforce = false               # when true, commercial addons without a valid
+#                              # license are disabled (default: trial mode)
+# allow_global = true          # accept the reserved "global" key name for any addon
+# public_key = ""              # hex Ed25519 public key verifying offline
+#                              # tokens ("PBX1.<payload>.<sig>")
+# email = "you@example.com"    # authorized email for email-restricted keys
+#
+# [licenses.addons]
+# wholesale         = "enterprise"   # addon id -> key name
+# endpoint-manager  = "enterprise"
+# voicemail         = "basic"
+#
+# [licenses.keys]
+# enterprise = "LICENSE-KEY-XXXX-XXXX-XXXX"
+# basic      = "LICENSE-KEY-YYYY-YYYY-YYYY"
+
+# ── Outbound Mail (SMTP) ──────────────────────────────────────────────────────
+# Used for branded outbound email (security alerts, notifications).
+#
+# [mail]
+# enabled = true
+# host = "smtp.example.com"
+# port = 25                        # e.g. 587 for submission
+# username = "noreply@example.com"
+# password = "secret"
+# from = "noreply@example.com"
+# to = ["ops@example.com"]         # default recipients
+# timeout_secs = 10
+
+# ── Security: auth-failure bans and alerts ────────────────────────────────────
+#
+# [security]
+# [security.bans]
+# enabled = true
+# max_failures = 5                 # failures within window_secs triggers a ban
+# window_secs = 300
+# ban_durations_secs = [300, 900, 3600]   # escalating ban ladder
+# protected_cidrs = ["10.0.0.0/8"]        # never banned
+#
+# [security.alerts]
+# webhook_url = "https://hooks.example.com/xyz"   # ban/alert notifications
+
+# ── Realtime (AI voice) endpoint presets ──────────────────────────────────────
+# Referenced from the `realtime` call app by name: app params carry
+# {"preset": "<name>"} and NEVER the credential. The api_key travels only in
+# the WebSocket upgrade headers (Authorization: Bearer), never in URLs, logs
+# or CDRs. Env fallbacks: OPENAI_API_KEY / REALTIME_API_KEY.
+#
+# [[realtime]]
+# name = "support-bot"
+# url = "wss://api.openai.com/v1/realtime"
+# protocol = "openai"                  # "openai" (default) or "pcm" (raw PCM16 + DTMF JSON, same wire format as voip_bridge:)
+# api_key = "sk-..."
+# model = "gpt-realtime-2.1"
+# voice = "alloy"
+# instructions = "You are a phone support agent. Keep replies short. Start by greeting the caller."
+# sample_rate = 24000                  # openai default 24000, pcm default 8000
+# timeout_ms = 5000                    # WS connect timeout
+# hangup_on_disconnect = true          # endpoint close hangs the call up
+#
+# Self-hosted realtime server (same wire format as the voip_bridge: transfer):
+# [[realtime]]
+# name = "local-bot"
+# url = "ws://127.0.0.1:9100"
+# protocol = "pcm"
+# sample_rate = 8000
+
+# ── Local native campaign sidecar ────────────────────────────────────────────
+# Outbound dial requires the RWI gateway/call registry even when events are
+# consumed only from the outbound SSE stream.
+[rwi]
+
+[outbound]
+enabled = true
+max_concurrent = 100
+default_ring_timeout = 30
+default_answer_timeout = 60
+default_webhook_timeout = 5
+
+# Local PCM endpoint placeholder; replace with a real AI/realtime provider.
+[[realtime]]
+name = "sales_realtime"
+url = "ws://127.0.0.1:9100"
+protocol = "pcm"
+sample_rate = 8000
+hangup_on_disconnect = true
+
+[campaign]
+enabled = true
+database_url = "postgres://postgres:123456@127.0.0.1:5433/rustpbx_test"
+internal_token = "campaign-internal-token"
+outbound_url = "http://127.0.0.1:18081/ami/v1/outbound/dial"
+rwi_ws_url = "ws://127.0.0.1:18081/rwi/v1"
+rwi_token = "campaign-rwi-token"
+rwi_event_ingest = false
+default_caller_id = "sip:1000@pbx.local"
+max_concurrent_calls = 20
+# Realtime presets a campaign may select (must match [[realtime]].name above).
+allowed_presets = ["sales_realtime"]
+
+# Bootstrap API tokens seeded into the database on first startup (stored as
+# SHA-256 hashes only). Requests always authenticate against the database row;
+# use /campaign/v1/admin/... with the platform token to create/revoke tokens.
+# Request bodies must never carry tenant_id.
+[[campaign.bootstrap_tokens]]
+token = "tnt_platform_1"
+tenant_id = 1
+name = "platform-admin"
+scopes = ["campaign:read", "campaign:write", "campaign:admin", "tenant:read", "tenant:write", "token:read", "token:write", "audit:read"]
+
+[[campaign.bootstrap_tokens]]
+token = "tnt_demo_2"
+tenant_id = 2
+name = "demo-2"
+scopes = ["campaign:read", "campaign:write"]
+
+[[campaign.bootstrap_tokens]]
+token = "tnt_demo_3"
+tenant_id = 3
+name = "demo-3"
+scopes = ["campaign:read", "campaign:write"]

@@ -26,6 +26,9 @@ async fn bans_page(
     headers: HeaderMap,
     AuthRequired(user): AuthRequired,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "security", "read").await {
+        return resp;
+    }
     let current_user = state.build_current_user_ctx(&user).await;
     let bans = match ban_store(&state) {
         Some(store) => store.list_active().await.unwrap_or_default(),
@@ -48,6 +51,9 @@ async fn release_ban(
     Path(ip): Path<String>,
     AuthRequired(user): AuthRequired,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "security", "write").await {
+        return resp;
+    }
     let actor = user.username.clone();
     if let Some(store) = ban_store(&state) {
         tracing::info!(%ip, actor, "releasing ban via console");

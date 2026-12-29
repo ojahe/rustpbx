@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 
 pub mod addons;
+pub mod ai;
 
 extern crate self as rustpbx;
 #[cfg(feature = "console")]
@@ -13,6 +14,7 @@ pub mod builder;
 pub mod call;
 pub mod call_errors;
 pub mod callrecord;
+pub mod compliance;
 pub mod config;
 pub mod config_store;
 #[cfg(feature = "console")]
@@ -36,11 +38,13 @@ pub use rustpbx_models as models;
 pub use rustpbx_crypto as crypto;
 pub mod metrics_sampler;
 pub mod outbound;
+pub mod openapi;
 pub mod preflight;
 pub mod prelude;
 pub mod proc_stats;
 pub mod proxy;
 pub mod report;
+pub mod retention;
 pub mod rolling;
 pub mod rwi;
 pub mod security;
@@ -49,6 +53,7 @@ pub use rustpbx_sipflow as sipflow;
 pub use rustpbx_storage as storage;
 pub mod sip_telemetry;
 pub mod stats_log;
+pub mod telemetry;
 pub mod tls_reloader;
 pub mod tts;
 pub mod untracked_tasks;

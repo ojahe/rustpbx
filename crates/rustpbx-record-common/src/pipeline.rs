@@ -39,10 +39,16 @@ impl LegCodecPipeline {
 
         let decoded_rate = decoder.sample_rate().max(src_clock);
         if decoded_rate != target_rate {
-            let resampler = self.resamplers.entry((leg, pt)).or_insert_with(|| {
-                BoxedResampler::new(decoded_rate as usize, target_rate as usize)
-                    .expect("valid sample rates")
-            });
+            let key = (leg, pt);
+            if let Some(resampler) = self.resamplers.get_mut(&key) {
+                return resampler.resample(&samples);
+            }
+            let Ok(resampler) = BoxedResampler::new(decoded_rate as usize, target_rate as usize)
+            else {
+                // Invalid rate pair: skip resampling instead of panicking.
+                return samples;
+            };
+            let resampler = self.resamplers.entry(key).or_insert(resampler);
             resampler.resample(&samples)
         } else {
             samples

@@ -283,6 +283,31 @@ impl OwnerRoutedOp for UserdataOp {
     }
 }
 
+/// Userdata op with a tenant scope enforced by the owner node: console
+/// operators outside the platform tenant may only touch calls tagged with
+/// their own tenant id (the owner answers 404 otherwise).
+#[derive(Debug, Clone)]
+pub struct ScopedUserdataOp {
+    pub op: UserdataOp,
+    pub tenant_id: Option<i64>,
+}
+
+impl OwnerRoutedOp for ScopedUserdataOp {
+    fn relative_path(&self, session_id: &str) -> String {
+        self.op.relative_path(session_id)
+    }
+
+    fn body(&self, session_id: &str) -> serde_json::Value {
+        let mut body = self.op.body(session_id);
+        if let Some(tenant) = self.tenant_id
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("tenant_id".to_string(), serde_json::json!(tenant));
+        }
+        body
+    }
+}
+
 /// Console "show call" — fetches the session snapshot from the owner node.
 #[derive(Debug, Clone)]
 pub struct ShowSessionOp;
@@ -353,6 +378,31 @@ impl OwnerRoutedOp for ConsoleCommandOp {
 
     fn body(&self, session_id: &str) -> serde_json::Value {
         serde_json::json!({ "session_id": session_id, "payload": self.payload })
+    }
+}
+
+/// Console call command with a tenant scope enforced by the owner node:
+/// non-platform operators may only command calls tagged with their own tenant
+/// id (the owner answers 404 otherwise).
+#[derive(Debug, Clone)]
+pub struct ScopedConsoleCommandOp {
+    pub payload: serde_json::Value,
+    pub tenant_id: Option<i64>,
+}
+
+impl OwnerRoutedOp for ScopedConsoleCommandOp {
+    fn relative_path(&self, _session_id: &str) -> String {
+        "cluster/dispatch_command".to_string()
+    }
+
+    fn body(&self, session_id: &str) -> serde_json::Value {
+        let mut body = serde_json::json!({ "session_id": session_id, "payload": self.payload });
+        if let Some(tenant) = self.tenant_id
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("tenant_id".to_string(), serde_json::json!(tenant));
+        }
+        body
     }
 }
 

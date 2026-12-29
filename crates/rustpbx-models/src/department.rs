@@ -1,7 +1,8 @@
 use sea_orm::entity::prelude::*;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::schema::{
-    json_null, string_len, string_len_null, text_null, timestamp_with_time_zone as timestamp,
+    big_integer, json_null, string_len, string_len_null, text_null,
+    timestamp_with_time_zone as timestamp,
 };
 use sea_orm_migration::sea_query::ColumnDef;
 use sea_query::Expr;
@@ -12,6 +13,8 @@ use serde::{Deserialize, Serialize};
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = true)]
     pub id: i64,
+    /// Owning tenant (`1` = platform).
+    pub tenant_id: i64,
     #[sea_orm(unique)]
     pub name: String,
     pub display_label: Option<String>,
@@ -48,6 +51,7 @@ impl MigrationTrait for Migration {
                             .auto_increment()
                             .primary_key(),
                     )
+                    .col(big_integer(Column::TenantId).not_null().default(1))
                     .col(string_len(Column::Name, 120))
                     .col(string_len_null(Column::DisplayLabel, 160))
                     .col(string_len_null(Column::Slug, 120))

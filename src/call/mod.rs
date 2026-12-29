@@ -34,6 +34,8 @@ pub mod realtime;
 pub mod runtime;
 pub mod session_id;
 pub mod sip;
+pub mod siprec;
+pub mod stir_shaken;
 pub mod quality;
 pub mod user;
 pub mod uui;
@@ -1953,6 +1955,10 @@ pub struct RoutingState {
     /// Round-robin counters for each destination group
     round_robin_counters: Arc<DashMap<String, usize>>,
     pub policy_guard: Option<Arc<crate::call::policy::PolicyGuard>>,
+    pub compliance_cache: Option<crate::compliance::CompliancePolicyCache>,
+    /// Live trunk health states (populated by the OPTIONS probe loop). Routing
+    /// skips trunks marked unhealthy and follows `health_check_fallback_trunk`.
+    pub trunk_health: Option<crate::proxy::trunk_health::HealthStateMap>,
 }
 
 impl Default for RoutingState {
@@ -1966,6 +1972,8 @@ impl RoutingState {
         Self {
             round_robin_counters: Arc::new(DashMap::new()),
             policy_guard: None,
+            compliance_cache: None,
+            trunk_health: None,
         }
     }
 

@@ -1,4 +1,6 @@
 use crate::media::media_bridge::MediaBridge;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use tokio_util::sync::CancellationToken;
 
 /// Which external (WebSocket) media bridge a handle belongs to.
@@ -38,6 +40,10 @@ pub struct MediaState {
     pub callee_answer_sdp: Option<String>,
     pub bridge: Option<MediaBridge>,
     pub recording: crate::media::media_recorder::RecordingSession,
+    /// Active SIPREC session + RTP relay (shared with the spawned setup task).
+    pub siprec: Arc<tokio::sync::Mutex<Option<crate::call::siprec::SiprecRuntime>>>,
+    /// Ensures SIPREC setup is attempted at most once per call.
+    pub siprec_attempted: Arc<AtomicBool>,
 }
 
 impl MediaState {
@@ -52,6 +58,8 @@ impl MediaState {
             callee_answer_sdp: None,
             bridge: None,
             recording: Default::default(),
+            siprec: Arc::new(tokio::sync::Mutex::new(None)),
+            siprec_attempted: Arc::new(AtomicBool::new(false)),
         }
     }
 }

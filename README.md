@@ -26,7 +26,7 @@ docker run -d --name rustpbx --net host \
   docker.cnb.cool/miuda.ai/rustpbx:commerce --conf /app/config.toml
 
 # Create the admin account (first time only)
-docker exec rustpbx /app/app --conf /app/config.toml \
+docker exec rustpbx /app/rustpbx --conf /app/config.toml \
   --super-username admin --super-password changeme
 ```
 
@@ -158,6 +158,11 @@ JSON-over-WebSocket for in-call control: `originate`, `answer`, `hangup`, `bridg
 | [RWI Protocol](docs/rwi.md) | WebSocket Interface |
 | [Outbound Dial SSE API](docs/outbound_dial_api.md) | Predictive outbound dialing |
 | [Live Transcript SSE API](docs/live_transcript_api.md) | Real-time transcription |
+| [操作手册（中文）](docs/operation-manual_zh.md) | 本机启动、控制台、软电话/网页电话接入、拨测与排障、Trunk/外呼、sipflow |
+| [系统架构（中文）](docs/architecture_zh.md) | 模块边界、信令/媒体/控制面、集群与扩展机制 |
+| [测试与门禁指南（中文）](docs/testing_zh.md) | 单元/E2E 测试、场景门禁、性能基线、CI 任务对照 |
+| [打包与发布指南（中文）](docs/packaging-release_zh.md) | 本机/Docker/cross/Windows 构建、镜像发布与上线检查 |
+| [剩余待做项实施指南（中文）](docs/remaining-todo-guide_zh.md) | 每个 `[待做]` 项怎么做：前置条件、文件、步骤、验证与验收 |
 
 ## Troubleshooting
 

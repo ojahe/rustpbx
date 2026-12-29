@@ -392,6 +392,7 @@ fn build_active_model(
     };
 
     let active = ActiveModel {
+        tenant_id: Set(crate::callrecord::call_record_tenant_id(record)),
         call_id: Set(record.call_id.clone()),
         session_id: Set(record.session_id.clone()),
         display_id: Set(None),
@@ -499,7 +500,7 @@ async fn persist_owned_episodes(
     let tx = db.begin().await?;
     // Insert first to serialize concurrent writers even when no root row exists yet.
     Entity::insert_many(roots.iter().map(|&index| models[index].clone()))
-        .on_conflict_do_nothing_on([Column::CallId])
+        .on_conflict_do_nothing_on([Column::TenantId, Column::CallId])
         .exec_without_returning(&tx)
         .await?;
     type Times = (
@@ -736,7 +737,7 @@ async fn upsert_call_record_models(
     };
     if let Err(e) = Entity::insert_many(active_models)
         .on_conflict(
-            sea_orm::sea_query::OnConflict::column(Column::CallId)
+            sea_orm::sea_query::OnConflict::columns([Column::TenantId, Column::CallId])
                 .values([
                     Column::SessionId,
                     Column::DisplayId,

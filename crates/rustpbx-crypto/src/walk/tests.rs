@@ -8,6 +8,28 @@ use crate::walk::{
 use crate::CipherScope;
 use crate::FieldCipher;
 
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
 /// A cipher whose envelopes embed the value so round-trips are assertable:
 /// `e1.<tag>.<value>`.
 pub struct RoundTripCipher;
@@ -64,7 +86,7 @@ port = 5060
 "#;
 
 fn parse_doc() -> toml::Value {
-    toml::from_str(DOC).expect("parse doc")
+    toml::from_str(DOC).must()
 }
 
 fn envelope(doc: &toml::Value, path: &[&str]) -> String {
@@ -72,10 +94,10 @@ fn envelope(doc: &toml::Value, path: &[&str]) -> String {
     for step in path {
         cursor = step
             .parse::<usize>()
-            .map(|i| cursor.get(i).cloned().expect("index"))
-            .unwrap_or_else(|_| cursor.get(*step).cloned().expect("key"));
+            .map(|i| cursor.get(i).cloned().must())
+            .unwrap_or_else(|_| cursor.get(*step).cloned().must());
     }
-    cursor.as_str().expect("string").to_string()
+    cursor.as_str().must().to_string()
 }
 
 #[tokio::test]
@@ -84,7 +106,7 @@ async fn toml_walk_encrypts_only_sensitive_values() {
     let mut doc = parse_doc();
     let changed = encode_toml_values(&RoundTripCipher, scope, &mut doc)
         .await
-        .expect("encode walk");
+        .must();
     assert!(changed);
 
     // Structure and non-sensitive fields stay plaintext.
@@ -104,10 +126,10 @@ async fn toml_walk_roundtrip_recovers_the_document() {
     let mut doc = parse_doc();
     encode_toml_values(&RoundTripCipher, scope, &mut doc)
         .await
-        .expect("encode walk");
+        .must();
     decode_toml_values(&RoundTripCipher, scope, &mut doc)
         .await
-        .expect("decode walk");
+        .must();
     assert_eq!(doc, parse_doc());
 }
 
@@ -118,16 +140,16 @@ async fn toml_encode_is_idempotent_and_decode_of_plaintext_is_unchanged() {
 
     // Already-encrypted doc: second encode is a no-op.
     let mut doc = parse_doc();
-    encode_toml_values(&cipher, scope, &mut doc).await.expect("first");
+    encode_toml_values(&cipher, scope, &mut doc).await.must();
     assert!(!encode_toml_values(&cipher, scope, &mut doc)
         .await
-        .expect("second"));
+        .must());
 
     // Plaintext doc decode: nothing to do, unchanged.
     let mut plain = parse_doc();
     assert!(!decode_toml_values(&cipher, scope, &mut plain)
         .await
-        .expect("decode"));
+        .must());
     assert_eq!(plain, parse_doc());
 }
 
@@ -143,7 +165,7 @@ async fn json_walk_roundtrips_nested_documents() {
     });
     let changed = encode_json_values(&cipher, scope, &mut doc)
         .await
-        .expect("encode walk");
+        .must();
     assert!(changed);
     assert_eq!(doc["name"], "release");
     assert_eq!(doc["storage"]["bucket"], "cdrs");
@@ -153,7 +175,7 @@ async fn json_walk_roundtrips_nested_documents() {
 
     decode_json_values(&cipher, scope, &mut doc)
         .await
-        .expect("decode walk");
+        .must();
     assert_eq!(doc["storage"]["access_key"], "AKIA");
     assert_eq!(doc["tokens"][0], "t0");
 }
@@ -164,5 +186,5 @@ async fn empty_and_missing_values_do_not_touch_the_document() {
     let mut doc: serde_json::Value = serde_json::json!({ "password": "", "name": "x" });
     assert!(!encode_json_values(&RoundTripCipher, scope, &mut doc)
         .await
-        .expect("encode walk"));
+        .must());
 }

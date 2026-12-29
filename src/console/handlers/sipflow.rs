@@ -1,7 +1,7 @@
 use crate::console::config_helpers::{
     ensure_table_mut, get_config_path, load_document, persist_document,
 };
-use crate::console::{ConsoleState, middleware::AuthRequired};
+use crate::console::{ConsoleState, middleware::AuthRequired, tenant};
 use crate::models::call_record::{Column as CallRecordColumn, Entity as CallRecordEntity};
 use axum::{
     Json, Router,
@@ -47,6 +47,8 @@ pub fn urls() -> Router<Arc<ConsoleState>> {
     Router::new()
         .route("/sipflow/settings", get(get_settings).put(update_settings))
         .route("/sipflow/flow/{call_id}", get(query_flow))
+        .route("/sipflow/ladder/{call_id}", get(query_ladder))
+        .route("/sipflow/pcap/{call_id}", get(download_pcap))
         .route("/sipflow/media/{call_id}", get(query_media))
 }
 
@@ -54,6 +56,8 @@ pub fn api_urls() -> Router<Arc<ConsoleState>> {
     Router::new()
         .route("/sipflow/settings", get(get_settings).put(update_settings))
         .route("/sipflow/flow/{call_id}", get(query_flow))
+        .route("/sipflow/ladder/{call_id}", get(query_ladder))
+        .route("/sipflow/pcap/{call_id}", get(download_pcap))
         .route("/sipflow/media/{call_id}", get(query_media))
 }
 
@@ -465,6 +469,162 @@ async fn update_settings(
     }
 }
 
+/// Resolve the live SipFlow backend and the query time window for a call.
+async fn load_call_flow(
+    state: &Arc<ConsoleState>,
+    user: &crate::models::user::Model,
+    call_id: &str,
+    params: &FlowQueryParams,
+) -> Result<
+    (
+        Arc<dyn crate::sipflow::SipFlowBackend>,
+        DateTime<chrono::Local>,
+        DateTime<chrono::Local>,
+    ),
+    Response,
+> {
+    let sip_server = state.sip_server().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "SIP server not available" })),
+        )
+            .into_response()
+    })?;
+    let sipflow = sip_server.sip_flow.as_ref().ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "SipFlow not enabled" })),
+        )
+            .into_response()
+    })?;
+    let backend = sipflow.backend().ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "SipFlow backend not configured" })),
+        )
+            .into_response()
+    })?;
+
+    let now = chrono::Local::now();
+    let mut start_time = params.start.as_deref().and_then(parse_datetime);
+    let mut end_time = params.end.as_deref().and_then(parse_datetime);
+    if (start_time.is_none() || end_time.is_none())
+        && let Ok(Some(record)) = CallRecordEntity::find()
+            .filter(CallRecordColumn::CallId.eq(call_id))
+            .filter(CallRecordColumn::TenantId.eq(tenant::user_tenant_id(user)))
+            .one(state.db())
+            .await
+    {
+        if start_time.is_none() {
+            start_time = Some(
+                record.started_at.with_timezone(&chrono::Local) - chrono::Duration::minutes(10),
+            );
+        }
+        if end_time.is_none() {
+            end_time = Some(
+                record
+                    .ended_at
+                    .unwrap_or(record.started_at)
+                    .with_timezone(&chrono::Local)
+                    + chrono::Duration::hours(1),
+            );
+        }
+    }
+    let start_time = start_time.unwrap_or_else(|| now - chrono::Duration::hours(1));
+    let end_time = end_time.unwrap_or(now);
+    if params.flush_enabled() {
+        crate::callrecord::sipflow::flush_with_deadline(sipflow).await;
+    }
+    Ok((backend, start_time, end_time))
+}
+
+/// `GET /sipflow/ladder/{call_id}` — signaling/media sequence-diagram entries
+/// parsed from captured SIP messages (plus RTP markers).
+async fn query_ladder(
+    State(state): State<Arc<ConsoleState>>,
+    AuthRequired(user): AuthRequired,
+    AxumPath(call_id): AxumPath<String>,
+    Query(params): Query<FlowQueryParams>,
+) -> Response {
+    if let Err(resp) = state.require_permission(&user, "sipflow", "read").await {
+        return resp;
+    }
+    let (backend, start_time, end_time) =
+        match load_call_flow(&state, &user, &call_id, &params).await {
+            Ok(value) => value,
+            Err(resp) => return resp,
+        };
+    match backend.query_flow(&call_id, start_time, end_time).await {
+        Ok(items) if items.is_empty() => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Call flow not found" })),
+        )
+            .into_response(),
+        Ok(items) => {
+            let entries = crate::sipflow::ladder::build_ladder(&items);
+            Json(json!({
+                "status": "success",
+                "call_id": call_id,
+                "start_time": start_time.to_rfc3339(),
+                "end_time": end_time.to_rfc3339(),
+                "entries": entries,
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("Failed to query flow: {}", e) })),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /sipflow/pcap/{call_id}` — download SIP+RTCP/RTP packets as a pcap
+/// file (raw IPv4 link layer) for Wireshark/tcpdump analysis.
+async fn download_pcap(
+    State(state): State<Arc<ConsoleState>>,
+    AuthRequired(user): AuthRequired,
+    AxumPath(call_id): AxumPath<String>,
+    Query(params): Query<FlowQueryParams>,
+) -> Response {
+    if let Err(resp) = state.require_permission(&user, "sipflow", "read").await {
+        return resp;
+    }
+    let (backend, start_time, end_time) =
+        match load_call_flow(&state, &user, &call_id, &params).await {
+            Ok(value) => value,
+            Err(resp) => return resp,
+        };
+    match backend.query_flow(&call_id, start_time, end_time).await {
+        Ok(items) if items.is_empty() => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Call flow not found" })),
+        )
+            .into_response(),
+        Ok(items) => {
+            use axum::http::header;
+            let pcap = crate::sipflow::pcap::build_pcap(&items);
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/vnd.tcpdump.pcap")
+                .header(
+                    header::CONTENT_DISPOSITION,
+                    format!(
+                        "attachment; filename=\"{}.pcap\"",
+                        crate::utils::sanitize_header_value(&call_id)
+                    ),
+                )
+                .body(axum::body::Body::from(pcap))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("Failed to query flow: {}", e) })),
+        )
+            .into_response(),
+    }
+}
+
 async fn query_flow(
     State(state): State<Arc<ConsoleState>>,
     AuthRequired(user): AuthRequired,
@@ -522,6 +682,7 @@ async fn query_flow(
     if (start_time.is_none() || end_time.is_none())
         && let Ok(Some(record)) = CallRecordEntity::find()
             .filter(CallRecordColumn::CallId.eq(&call_id))
+            .filter(CallRecordColumn::TenantId.eq(tenant::user_tenant_id(&user)))
             .one(state.db())
             .await
     {
@@ -650,6 +811,7 @@ async fn query_media(
     if (start_time.is_none() || end_time.is_none())
         && let Ok(Some(record)) = CallRecordEntity::find()
             .filter(CallRecordColumn::CallId.eq(&call_id))
+            .filter(CallRecordColumn::TenantId.eq(tenant::user_tenant_id(&user)))
             .one(state.db())
             .await
     {

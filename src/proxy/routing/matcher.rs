@@ -161,6 +161,14 @@ async fn match_invite_impl(
     // Tenant/carrier integrations can use the same lease without adding fields.
     let mut concurrent_call_lease = ConcurrentCallLease::default();
 
+    // Snapshot live trunk health once per routing pass so trunk selection can
+    // skip unhealthy trunks and follow their configured fallback trunk.
+    let trunk_health: Option<HashMap<String, crate::proxy::trunk_health::TrunkHealthState>> =
+        match routing_state.trunk_health.as_ref() {
+            Some(states) => Some(states.read().await.clone()),
+            None => None,
+        };
+
     // ── Source (inbound) trunk CPS / concurrent enforcement ────────────────
     //
     // Enforce the `max_cps` / `max_concurrent` columns of the SIP trunk the
@@ -366,6 +374,36 @@ async fn match_invite_impl(
             }
         }
 
+        // Tenant compliance country restrictions (destination/source country
+        // allow/deny lists) from the cached per-tenant policy.
+        if let (Some(policy_cache), Some(tenant_id)) =
+            (&routing_state.compliance_cache, rule.tenant_id)
+            && let Some(policy) = policy_cache.get(tenant_id)
+        {
+            let current_caller = option.caller.user().unwrap_or_default();
+            let current_callee = option.callee.user().unwrap_or_default();
+            if let Err(reason) =
+                crate::compliance::check_call_countries(&policy, current_caller, current_callee, origin_country)
+            {
+                info!(
+                    "Call rejected by tenant compliance policy: tenant={} rule={} reason: {}",
+                    tenant_id, rule.name, reason
+                );
+                if let Some(trace) = &mut trace {
+                    trace.abort = Some(RouteAbortTrace {
+                        code: rsipstack::sip::StatusCode::Forbidden.into(),
+                        reason: Some(reason.clone()),
+                    });
+                }
+                release_holds(&routing_state, &mut concurrency_holds).await;
+                concurrent_call_lease.release_all();
+                return Ok(RouteResult::Abort(
+                    rsipstack::sip::StatusCode::Forbidden,
+                    Some(reason),
+                ));
+            }
+        }
+
         let mut hints = source_hints.take();
         if rule.disable_ice_servers.is_some() {
             let hints = hints.get_or_insert_with(DialplanHints::default);
@@ -387,6 +425,7 @@ async fn match_invite_impl(
             hints.extensions.insert(crate::call::MatchedRoute {
                 id: rule.id,
                 name: rule.name.clone(),
+                tenant_id: rule.tenant_id,
             });
         }
 
@@ -445,6 +484,7 @@ async fn match_invite_impl(
                         &option,
                         routing_state.clone(),
                         trunks,
+                        trunk_health.as_ref(),
                     )?;
 
                     if let Some(trace) = &mut trace {
@@ -635,6 +675,7 @@ async fn match_invite_impl(
                             &option,
                             routing_state.clone(),
                             trunks,
+                            trunk_health.as_ref(),
                         )?;
 
                         if let Some(trace) = &mut trace {
@@ -1356,15 +1397,18 @@ fn select_trunk(
     option: &InviteOption,
     routing_state: Arc<RoutingState>,
     trunks_config: Option<&std::collections::HashMap<String, crate::proxy::routing::TrunkConfig>>,
+    trunk_health: Option<&HashMap<String, crate::proxy::trunk_health::TrunkHealthState>>,
 ) -> Result<String> {
-    let trunks = match dest_config {
+    let configured = match dest_config {
         crate::proxy::routing::DestConfig::Single(trunk) => vec![trunk.clone()],
         crate::proxy::routing::DestConfig::Multiple(trunk_list) => trunk_list.clone(),
     };
 
-    if trunks.is_empty() {
+    if configured.is_empty() {
         return Err(anyhow!("No trunks configured"));
     }
+
+    let trunks = healthy_trunk_candidates(&configured, trunks_config, trunk_health);
 
     if trunks.len() == 1 {
         return Ok(trunks[0].clone());
@@ -1410,6 +1454,66 @@ fn select_trunk(
             Ok(trunks[index].clone())
         }
     }
+}
+
+/// Apply live trunk health to the configured candidates:
+/// - healthy trunks stay as-is;
+/// - an unhealthy trunk is replaced by its `health_check_fallback_trunk`
+///   (when configured and itself healthy);
+/// - if no healthy candidate remains, fail open to the configured list so a
+///   transient probe outage cannot blackhole every call.
+fn healthy_trunk_candidates(
+    configured: &[String],
+    trunks_config: Option<&std::collections::HashMap<String, crate::proxy::routing::TrunkConfig>>,
+    trunk_health: Option<&HashMap<String, crate::proxy::trunk_health::TrunkHealthState>>,
+) -> Vec<String> {
+    let Some(health) = trunk_health else {
+        return configured.to_vec();
+    };
+    let is_unhealthy =
+        |name: &str| health.get(name).is_some_and(|state| !state.healthy);
+    let mut candidates: Vec<String> = Vec::with_capacity(configured.len());
+    let mut unhealthy_any = false;
+    for name in configured {
+        if !is_unhealthy(name) {
+            if !candidates.contains(name) {
+                candidates.push(name.clone());
+            }
+            continue;
+        }
+        unhealthy_any = true;
+        let fallback = health
+            .get(name)
+            .and_then(|state| state.fallback_trunk.clone())
+            .or_else(|| {
+                trunks_config
+                    .and_then(|configs| configs.get(name))
+                    .and_then(|config| config.health_check_fallback_trunk.clone())
+            })
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        match fallback {
+            Some(fallback) if !is_unhealthy(&fallback) => {
+                tracing::warn!(trunk = %name, fallback = %fallback, "trunk unhealthy, failing over to fallback trunk");
+                if !candidates.contains(&fallback) {
+                    candidates.push(fallback);
+                }
+            }
+            Some(fallback) => {
+                tracing::warn!(trunk = %name, fallback = %fallback, "trunk unhealthy and fallback trunk also unhealthy");
+            }
+            None => {
+                tracing::warn!(trunk = %name, "trunk unhealthy with no fallback configured, skipping");
+            }
+        }
+    }
+    if candidates.is_empty() {
+        if unhealthy_any {
+            tracing::warn!("all candidate trunks are unhealthy, failing open to configured list");
+        }
+        return configured.to_vec();
+    }
+    candidates
 }
 
 /// Weighted random trunk selection
@@ -1937,5 +2041,115 @@ mod rewrite_ops_tests {
                 "header.x-entry-node-id",
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod trunk_health_selection_tests {
+    use super::*;
+    use crate::proxy::routing::DestConfig;
+    use crate::proxy::trunk_health::TrunkHealthState;
+    use crate::call::RoutingState;
+
+    fn health(healthy: bool, fallback: Option<&str>) -> TrunkHealthState {
+        TrunkHealthState {
+            trunk_name: "t".to_string(),
+            healthy,
+            consecutive_failures: if healthy { 0 } else { 3 },
+            rtt_ms: healthy.then_some(10),
+            last_checked: None,
+            last_error: None,
+            dest: "127.0.0.1:5060".to_string(),
+            fallback_trunk: fallback.map(str::to_string),
+            per_ip_states: None,
+        }
+    }
+
+    fn option() -> InviteOption {
+        let uri = rsipstack::sip::Uri::try_from("sip:1001@example.com").unwrap();
+        InviteOption {
+            caller: uri.clone(),
+            callee: uri,
+            ..Default::default()
+        }
+    }
+
+    fn select(
+        trunks: &[&str],
+        select_method: &str,
+        states: &HashMap<String, TrunkHealthState>,
+    ) -> String {
+        let dest = DestConfig::Multiple(trunks.iter().map(|s| s.to_string()).collect());
+        select_trunk(
+            &dest,
+            select_method,
+            &None,
+            &option(),
+            Arc::new(RoutingState::new()),
+            None,
+            Some(states),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn unhealthy_trunk_fails_over_to_configured_fallback() {
+        let mut states = HashMap::new();
+        states.insert("primary".to_string(), health(false, Some("backup")));
+        states.insert("backup".to_string(), health(true, None));
+        for method in ["rr", "random", "weighted", "hash"] {
+            assert_eq!(
+                select(&["primary", "backup"], method, &states),
+                "backup",
+                "method {method} must use the fallback when primary is unhealthy"
+            );
+        }
+    }
+
+    #[test]
+    fn unhealthy_trunk_is_skipped_when_siblings_are_healthy() {
+        let mut states = HashMap::new();
+        states.insert("primary".to_string(), health(false, None));
+        states.insert("backup".to_string(), health(true, None));
+        assert_eq!(select(&["primary", "backup"], "rr", &states), "backup");
+    }
+
+    #[test]
+    fn unhealthy_fallback_is_not_selected() {
+        let mut states = HashMap::new();
+        states.insert("primary".to_string(), health(false, Some("backup")));
+        states.insert("backup".to_string(), health(false, None));
+        // Both unhealthy → fail open to configured list rather than returning a
+        // dead candidate or erroring.
+        let selected = select(&["primary", "backup"], "rr", &states);
+        assert!(selected == "primary" || selected == "backup");
+    }
+
+    #[test]
+    fn all_healthy_keeps_round_robin_over_every_trunk() {
+        let mut states = HashMap::new();
+        states.insert("primary".to_string(), health(true, None));
+        states.insert("backup".to_string(), health(true, None));
+        assert_eq!(select(&["primary", "backup"], "rr", &states), "primary");
+        assert_eq!(select(&["primary", "backup"], "rr", &states), "primary");
+        let routed = healthy_trunk_candidates(
+            &["primary".to_string(), "backup".to_string()],
+            None,
+            Some(&states),
+        );
+        assert_eq!(routed, vec!["primary".to_string(), "backup".to_string()]);
+    }
+
+    #[test]
+    fn fallback_is_deduplicated_against_configured_list() {
+        let mut states = HashMap::new();
+        states.insert("primary".to_string(), health(false, Some("backup")));
+        states.insert("backup".to_string(), health(true, None));
+        let candidates = healthy_trunk_candidates(
+            &["primary".to_string(), "backup".to_string()],
+            None,
+            Some(&states),
+        );
+        assert_eq!(candidates, vec!["backup".to_string()]);
     }
 }

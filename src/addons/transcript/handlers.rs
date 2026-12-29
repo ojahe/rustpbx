@@ -518,22 +518,30 @@ pub async fn trigger_call_record_transcript(
         }),
     };
 
+    let json_content = match serde_json::to_string_pretty(&stored_transcript) {
+        Ok(content) => content,
+        Err(err) => {
+            warn!(call_id = %record.call_id, %err, "failed to serialize transcript");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "message": format!("Failed to serialize transcript: {}", err) })),
+            )
+                .into_response();
+        }
+    };
+
     // Save transcript
     if let Some(storage_ref) = storage.as_ref()
         && !storage_ref.is_local()
     {
-        let json_content = serde_json::to_string_pretty(&stored_transcript).unwrap();
         if let Err(e) = storage_ref
             .write_bytes(&transcript_storage_path, json_content.as_bytes())
             .await
         {
             warn!("Failed to upload transcript to storage: {}", e);
         }
-    } else {
-        let json_content = serde_json::to_string_pretty(&stored_transcript).unwrap();
-        if let Err(e) = tokio::fs::write(&local_transcript_path, json_content).await {
-            warn!("Failed to save transcript to disk: {}", e);
-        }
+    } else if let Err(e) = tokio::fs::write(&local_transcript_path, json_content).await {
+        warn!("Failed to save transcript to disk: {}", e);
     }
 
     // Update record

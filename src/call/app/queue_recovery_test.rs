@@ -9,13 +9,36 @@ use crate::call::{DialStrategy, Location, QueuePlan};
 use std::sync::Arc;
 use std::time::Duration;
 
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
 #[tokio::test]
 async fn queue_recovery_missing_initial_kick_dials_once_and_preserves_entry() {
     // Tracing callsite interests are process-global. Isolate the actual-output
     // assertion from parallel tests that exercise the same sites without logging.
     const LOG_CHILD: &str = "RUSTPBX_QUEUE_RECOVERY_LOG_CHILD";
     if std::env::var_os(LOG_CHILD).is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = std::process::Command::new(std::env::current_exe().must())
             .args([
                 "--exact",
                 "call::app::queue_recovery_test::queue_recovery_missing_initial_kick_dials_once_and_preserves_entry",
@@ -23,7 +46,7 @@ async fn queue_recovery_missing_initial_kick_dials_once_and_preserves_entry() {
             ])
             .env(LOG_CHILD, "1")
             .output()
-            .unwrap();
+            .must();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("1 passed;"),
@@ -41,7 +64,7 @@ async fn queue_recovery_missing_initial_kick_dials_once_and_preserves_entry() {
             ..Default::default()
         }),
         dial_strategy: Some(DialStrategy::Sequential(vec![crate::call::DialAttempt::from(Location {
-            aor: "sip:1001@example.test".parse().unwrap(),
+            aor: "sip:1001@example.test".parse().must(),
             ..Default::default()
         })])),
         ..Default::default()
@@ -56,7 +79,7 @@ async fn queue_recovery_missing_initial_kick_dials_once_and_preserves_entry() {
             1,
         )
         .await
-        .unwrap();
+        .must();
     registry
         .register(
             "other".into(),
@@ -66,7 +89,7 @@ async fn queue_recovery_missing_initial_kick_dials_once_and_preserves_entry() {
             1,
         )
         .await
-        .unwrap();
+        .must();
     registry
         .update_presence(
             "other",
@@ -75,7 +98,7 @@ async fn queue_recovery_missing_initial_kick_dials_once_and_preserves_entry() {
             },
         )
         .await
-        .unwrap();
+        .must();
     let app: Box<dyn CallApp> = Box::new(
         QueueApp::new(plan, QueueConfig::default())
             .with_call_id("test-session".into())
@@ -94,8 +117,8 @@ async fn queue_recovery_missing_initial_kick_dials_once_and_preserves_entry() {
     stack
         .event_sender()
         .send(ControllerEvent::QueueDiagnostic(request))
-        .unwrap();
-    let result = reply.await.unwrap().unwrap();
+        .must();
+    let result = reply.await.must().must();
     assert_eq!(result.session_id, "test-session");
     assert_eq!(result.pending_dials, 1);
     assert_eq!(result.outcome, "dial_requested");
@@ -118,14 +141,14 @@ async fn queue_recovery_missing_initial_kick_dials_once_and_preserves_entry() {
     stack
         .event_sender()
         .send(ControllerEvent::QueueDiagnostic(request))
-        .unwrap();
-    let repeated = reply.await.unwrap().unwrap();
+        .must();
+    let repeated = reply.await.must().must();
     assert_eq!(repeated.outcome, "already_processed");
     assert!(
         stack.next_cmd(20).await.is_none(),
         "recovery must not duplicate INVITE"
     );
-    let other = registry.get_agent("other").await.unwrap();
+    let other = registry.get_agent("other").await.must();
     assert_eq!(
         other.presence,
         PresenceState::Ringing {
@@ -172,7 +195,7 @@ async fn queue_recovery_wrong_group_and_expired_requests_do_not_dial() {
     let plan = QueuePlan {
         hold: None,
         dial_strategy: Some(DialStrategy::Sequential(vec![crate::call::DialAttempt::from(Location {
-            aor: "sip:1001@example.test".parse().unwrap(),
+            aor: "sip:1001@example.test".parse().must(),
             ..Default::default()
         })])),
         ..Default::default()
@@ -189,23 +212,23 @@ async fn queue_recovery_wrong_group_and_expired_requests_do_not_dial() {
     stack
         .event_sender()
         .send(ControllerEvent::QueueDiagnostic(request))
-        .unwrap();
-    let rejected = reply.await.unwrap().unwrap();
+        .must();
+    let rejected = reply.await.must().must();
     assert_eq!(rejected.reason, "skill_group_changed");
     assert_eq!(rejected.outcome, "rejected");
     let (request, reply) = queue_request(true, "expired".into(), None, Duration::ZERO);
     stack
         .event_sender()
         .send(ControllerEvent::QueueDiagnostic(request))
-        .unwrap();
-    assert!(reply.await.unwrap().is_err());
+        .must();
+    assert!(reply.await.must().is_err());
     assert!(stack.next_cmd(20).await.is_none());
     let (request, reply) = queue_request(false, "read-only".into(), None, Duration::from_secs(2));
     stack
         .event_sender()
         .send(ControllerEvent::QueueDiagnostic(request))
-        .unwrap();
-    let observed = reply.await.unwrap().unwrap();
+        .must();
+    let observed = reply.await.must().must();
     assert!(observed.recoverable);
     assert_eq!(observed.pending_dials, 0);
     assert!(stack.next_cmd(20).await.is_none());
@@ -241,8 +264,8 @@ async fn queue_recovery_healthy_wait_is_read_only_and_keeps_retry() {
     stack
         .event_sender()
         .send(ControllerEvent::QueueDiagnostic(request))
-        .unwrap();
-    let result = reply.await.unwrap().unwrap();
+        .must();
+    let result = reply.await.must().must();
     assert_eq!(result.reason, "healthy_waiting");
     assert!(!result.recoverable);
     assert!(result.retry_armed);
@@ -261,8 +284,8 @@ async fn queue_recovery_retry_observation_includes_fired_event_until_actor_consu
     ctrl.set_timeout("queue_retry", Duration::ZERO);
     let timer_id = tokio::time::timeout(Duration::from_secs(1), timers.recv())
         .await
-        .unwrap()
-        .unwrap();
+        .must()
+        .must();
     assert_eq!(timer_id, "queue_retry");
     assert!(
         ctrl.timeout_is_armed("queue_retry"),
@@ -347,7 +370,7 @@ impl AgentRegistry for DelayedRecoveryRegistry {
                 },
             )
             .await
-            .unwrap();
+            .must();
         self.reserved.notify_one();
         self.unblock.notified().await;
     }
@@ -383,7 +406,7 @@ async fn queue_recovery_cancellation_releases_only_own_untracked_reservation() {
             1,
         )
         .await
-        .unwrap();
+        .must();
     registry
         .register(
             "other".into(),
@@ -393,7 +416,7 @@ async fn queue_recovery_cancellation_releases_only_own_untracked_reservation() {
             1,
         )
         .await
-        .unwrap();
+        .must();
     registry
         .update_presence(
             "other",
@@ -402,11 +425,11 @@ async fn queue_recovery_cancellation_releases_only_own_untracked_reservation() {
             },
         )
         .await
-        .unwrap();
+        .must();
     let plan = QueuePlan {
         hold: None,
         dial_strategy: Some(DialStrategy::Sequential(vec![crate::call::DialAttempt::from(Location {
-            aor: "sip:1001@example.test".parse().unwrap(),
+            aor: "sip:1001@example.test".parse().must(),
             ..Default::default()
         })])),
         ..Default::default()
@@ -421,10 +444,10 @@ async fn queue_recovery_cancellation_releases_only_own_untracked_reservation() {
     stack
         .event_sender()
         .send(ControllerEvent::QueueDiagnostic(request))
-        .unwrap();
+        .must();
     tokio::time::timeout(Duration::from_secs(1), registry.reserved.notified())
         .await
-        .unwrap();
+        .must();
     stack.cancel();
     let joined = tokio::time::timeout(Duration::from_millis(200), stack.join()).await;
     registry.unblock.notify_one();
@@ -432,14 +455,14 @@ async fn queue_recovery_cancellation_releases_only_own_untracked_reservation() {
         joined.is_ok(),
         "caller cancellation must interrupt delayed recovery promptly"
     );
-    joined.unwrap().unwrap();
-    assert!(reply.await.unwrap().is_err());
+    joined.must().must();
+    assert!(reply.await.must().is_err());
     assert_eq!(
-        registry.get_agent("1001").await.unwrap().presence,
+        registry.get_agent("1001").await.must().presence,
         PresenceState::Idle
     );
     assert_eq!(
-        registry.get_agent("other").await.unwrap().presence,
+        registry.get_agent("other").await.must().presence,
         PresenceState::Ringing {
             call_id: Some("other-session".into())
         }
@@ -477,7 +500,7 @@ async fn queue_recovery_reservation_cleanup_never_releases_busy_or_another_call(
             1,
         )
         .await
-        .unwrap();
+        .must();
     for state in [
         PresenceState::Busy {
             call_id: Some("target-session".into()),
@@ -489,13 +512,13 @@ async fn queue_recovery_reservation_cleanup_never_releases_busy_or_another_call(
         registry
             .update_presence("agent", state.clone())
             .await
-            .unwrap();
+            .must();
         assert!(
             !registry
                 .release_unanswered_reservation("agent", "target-session")
                 .await
         );
-        assert_eq!(registry.get_agent("agent").await.unwrap().presence, state);
+        assert_eq!(registry.get_agent("agent").await.must().presence, state);
     }
     registry
         .update_presence(
@@ -505,14 +528,14 @@ async fn queue_recovery_reservation_cleanup_never_releases_busy_or_another_call(
             },
         )
         .await
-        .unwrap();
+        .must();
     assert!(
         registry
             .release_unanswered_reservation("agent", "target-session")
             .await
     );
     assert_eq!(
-        registry.get_agent("agent").await.unwrap().presence,
+        registry.get_agent("agent").await.must().presence,
         PresenceState::Idle
     );
 }
@@ -534,7 +557,7 @@ async fn queue_recovery_prompt_backpressure_keeps_already_queued_dial_reservatio
             1,
         )
         .await
-        .unwrap();
+        .must();
     registry.unblock.notify_one();
     let plan = QueuePlan {
         hold: None,
@@ -543,7 +566,7 @@ async fn queue_recovery_prompt_backpressure_keeps_already_queued_dial_reservatio
             ..Default::default()
         }),
         dial_strategy: Some(DialStrategy::Sequential(vec![crate::call::DialAttempt::from(Location {
-            aor: "sip:1001@example.test".parse().unwrap(),
+            aor: "sip:1001@example.test".parse().must(),
             ..Default::default()
         })])),
         ..Default::default()
@@ -592,9 +615,9 @@ async fn queue_recovery_prompt_backpressure_keeps_already_queued_dial_reservatio
     );
     events
         .send(ControllerEvent::QueueDiagnostic(request))
-        .unwrap();
+        .must();
     assert!(
-        reply.await.unwrap().is_err(),
+        reply.await.must().is_err(),
         "the post-dial Play must hit channel backpressure"
     );
     let mut guarded_dials = 0;
@@ -603,9 +626,9 @@ async fn queue_recovery_prompt_backpressure_keeps_already_queued_dial_reservatio
             guarded_dials += 1;
         }
     }
-    let presence_after_prompt = registry.get_agent("1001").await.unwrap().presence;
+    let presence_after_prompt = registry.get_agent("1001").await.must().presence;
     cancel.cancel();
-    actor.await.unwrap().unwrap();
+    actor.await.must().must();
     assert_eq!(
         guarded_dials, 1,
         "the dial was already committed to the session channel"
@@ -642,7 +665,7 @@ async fn queue_recovery_rejection_matches_request_and_leg_then_retries_without_n
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .update_presence(
                 "1001",
@@ -651,12 +674,12 @@ async fn queue_recovery_rejection_matches_request_and_leg_then_retries_without_n
                 },
             )
             .await
-            .unwrap();
+            .must();
         let app = QueueApp::new(
             QueuePlan {
                 hold: None,
                 dial_strategy: Some(DialStrategy::Sequential(vec![crate::call::DialAttempt::from(Location {
-                    aor: "sip:1001@example.test".parse().unwrap(),
+                    aor: "sip:1001@example.test".parse().must(),
                     ..Default::default()
                 })])),
                 ..Default::default()
@@ -676,8 +699,8 @@ async fn queue_recovery_rejection_matches_request_and_leg_then_retries_without_n
         stack
             .event_sender()
             .send(ControllerEvent::QueueDiagnostic(request))
-            .unwrap();
-        assert_eq!(reply.await.unwrap().unwrap().pending_dials, 1);
+            .must();
+        assert_eq!(reply.await.must().must().pending_dials, 1);
         let Some(CallCommand::QueueRecoveryDial { command, .. }) = stack.next_cmd(50).await else {
             panic!("expected recovery dial");
         };
@@ -697,8 +720,8 @@ async fn queue_recovery_rejection_matches_request_and_leg_then_retries_without_n
             stack
                 .event_sender()
                 .send(ControllerEvent::QueueDiagnostic(request))
-                .unwrap();
-            assert_eq!(reply.await.unwrap().unwrap().pending_dials, 1);
+                .must();
+            assert_eq!(reply.await.must().must().pending_dials, 1);
         }
         if busy_on_other_call {
             registry
@@ -709,7 +732,7 @@ async fn queue_recovery_rejection_matches_request_and_leg_then_retries_without_n
                     },
                 )
                 .await
-                .unwrap();
+                .must();
         }
         stack.custom("queue_recovery_dial_failed", serde_json::json!({"request_id":"rejected-dial","leg_id":leg.0,"reason":"request_expired"}));
         // A timer already delivered to the actor can outlive cancel_timeout.
@@ -723,8 +746,8 @@ async fn queue_recovery_rejection_matches_request_and_leg_then_retries_without_n
         stack
             .event_sender()
             .send(ControllerEvent::QueueDiagnostic(request))
-            .unwrap();
-        let evidence = reply.await.unwrap().unwrap();
+            .must();
+        let evidence = reply.await.must().must();
         assert_eq!(
             evidence.pending_dials, 0,
             "a rejected SIP command is not a ringing attempt"
@@ -737,7 +760,7 @@ async fn queue_recovery_rejection_matches_request_and_leg_then_retries_without_n
         } else {
             PresenceState::Idle
         };
-        assert_eq!(registry.get_agent("1001").await.unwrap().presence, expected);
+        assert_eq!(registry.get_agent("1001").await.must().presence, expected);
         assert_eq!(
             registry
                 .no_answers
@@ -753,7 +776,7 @@ async fn queue_recovery_rejection_matches_request_and_leg_then_retries_without_n
                 "rejection must not synthesize a ring timeout or redial immediately"
             );
             if let CallCommand::InjectAppEvent { event } = command {
-                assert!(!serde_json::to_string(&event).unwrap().contains("no_answer"));
+                assert!(!serde_json::to_string(&event).must().contains("no_answer"));
             }
         }
         if skill_group.is_none() {

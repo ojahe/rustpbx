@@ -194,6 +194,7 @@ mod tests {
         let db = setup_db().await;
 
         let extension = extension::ActiveModel {
+            tenant_id: Set(1),
             extension: Set("1001".to_string()),
             sip_password: Set(Some("secret".to_string())),
             allow_guest_calls: Set(true),
@@ -204,6 +205,7 @@ mod tests {
         .expect("insert extension");
 
         let sales = department::ActiveModel {
+            tenant_id: Set(1),
             name: Set("Sales".to_string()),
             ..Default::default()
         }
@@ -211,13 +213,14 @@ mod tests {
         .await
         .unwrap();
         let numeric_name = department::ActiveModel {
+            tenant_id: Set(1),
             name: Set("999999".to_string()),
             ..Default::default()
         }
         .insert(&db)
         .await
         .unwrap();
-        extension::Entity::replace_departments(&db, extension.id, &[numeric_name.id, sales.id])
+        extension::Entity::replace_departments(&db, extension.id, 1, &[numeric_name.id, sales.id])
             .await
             .unwrap();
 

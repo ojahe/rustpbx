@@ -149,6 +149,96 @@ impl SipSession {
         }
     }
 
+    /// Start an RFC 7866 SIPREC session towards `[proxy.siprec].recording_server`
+    /// once the two legs are connected. Setup runs in a detached task so an SRS
+    /// outage or timeout never delays or fails the primary call. If the SDP
+    /// answer yields a usable RTP destination, tapped G.711 packets are relayed
+    /// to the SRS until call cleanup.
+    pub(crate) fn maybe_start_siprec(&self) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        if self
+            .media
+            .siprec_attempted
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let Some(cfg) = self
+            .server
+            .proxy_config
+            .load()
+            .siprec
+            .clone()
+            .filter(|cfg| cfg.enabled && cfg.recording_server.is_some())
+        else {
+            return;
+        };
+        if self.media.recording.capture_sender().is_none() {
+            warn!(session_id = %self.id, "SIPREC enabled but recording capture is unavailable");
+            return;
+        }
+        let (tap_tx, tap_rx) = tokio::sync::mpsc::channel(256);
+        if let Err(error) = self.media.recording.add_rtp_tap(tap_tx) {
+            warn!(session_id = %self.id, %error, "failed to attach SIPREC RTP tap");
+            return;
+        }
+
+        let metadata = crate::call::siprec::metadata_from_call(
+            self.id.0.as_str(),
+            &self.context.session_id,
+            &self.context.original_caller,
+            &self.context.original_callee,
+            &self.context.created_at,
+            None,
+        );
+        let offer = crate::call::siprec::build_siprec_offer_sdp(self.id.0.as_str());
+        let runtime_slot = self.media.siprec.clone();
+        let enabled = std::sync::Arc::new(AtomicBool::new(false));
+        let session_id = self.id.clone();
+        crate::utils::spawn(async move {
+            match crate::call::siprec::start_siprec_session(&cfg, &metadata, &offer).await {
+                Ok(session) => {
+                    let target = session
+                        .answer_sdp()
+                        .and_then(|sdp| crate::call::siprec::parse_srs_answer_sdp(sdp).ok());
+                    match target {
+                        Some(target) => {
+                            info!(session_id = %session_id, srs_addr = %target.addr, "SIPREC session established");
+                            let relay = crate::call::siprec::SiprecRtpRelay::start(
+                                target,
+                                tap_rx,
+                                enabled.clone(),
+                            );
+                            enabled.store(true, Ordering::Relaxed);
+                            *runtime_slot.lock().await = Some(crate::call::siprec::SiprecRuntime {
+                                session,
+                                relay,
+                                enabled,
+                            });
+                        }
+                        None => {
+                            warn!(session_id = %session_id, "SIPREC answer SDP has no usable RTP target");
+                            let _ = session.stop().await;
+                        }
+                    }
+                }
+                Err(error) => {
+                    warn!(session_id = %session_id, %error, "SIPREC session failed; continuing call");
+                }
+            }
+        });
+    }
+
+    /// Stop the SIPREC relay and send BYE to the SRS during call cleanup.
+    pub(crate) async fn stop_siprec(&self) {
+        let runtime = self.media.siprec.lock().await.take();
+        if let Some(runtime) = runtime {
+            runtime.stop().await;
+        }
+    }
+
     pub(super) fn caller_recording_profile(&self) -> Result<crate::media::negotiate::NegotiatedLegProfile> {
         let peer = self.media_leg(&LegId::from("caller")).ok_or_else(|| anyhow!("No caller media for recording"))?;
         // Recording can start at media setup, before the first SDP response.

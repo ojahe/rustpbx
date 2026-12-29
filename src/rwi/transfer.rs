@@ -764,6 +764,7 @@ mod tests {
             started_at: chrono::Utc::now(),
             answered_at: Some(chrono::Utc::now()),
             status: ActiveProxyCallStatus::Talking,
+            tenant_id: None,
         };
         registry.upsert(entry, handle);
         cmd_rx
@@ -781,6 +782,7 @@ mod tests {
             started_at: chrono::Utc::now(),
             answered_at: None,
             status: ActiveProxyCallStatus::Ringing,
+            tenant_id: None,
         };
         registry.upsert(entry, handle);
     }

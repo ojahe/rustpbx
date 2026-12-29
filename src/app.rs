@@ -327,6 +327,25 @@ impl AppStateBuilder {
 
     pub async fn build(self) -> Result<AppState> {
         let config: Arc<Config> = Arc::new(self.config.unwrap_or_default());
+        if let Some(ai) = config.ai.as_ref() {
+            crate::ai::validate_ai_config(ai)?;
+        }
+        #[cfg(feature = "console")]
+        if let Some(console_cfg) = config.console.as_ref() {
+            crate::api::validate_control_bootstrap_tokens(&console_cfg.control_bootstrap_tokens)?;
+            let static_tokens: std::collections::HashSet<&str> = console_cfg
+                .api_tokens
+                .iter()
+                .map(|token| token.token.as_str())
+                .collect();
+            for token in &console_cfg.control_bootstrap_tokens {
+                if static_tokens.contains(token.token.as_str()) {
+                    anyhow::bail!(
+                        "console.control_bootstrap_tokens token duplicates an entry in console.api_tokens"
+                    );
+                }
+            }
+        }
         // Process-global drain policy: the SIP request loop and the sessions
         // consult it on every request that arrives while draining. Wired here
         // (the AppStateBuilder path embedders use) as well as in the
@@ -361,6 +380,53 @@ impl AppStateBuilder {
         } else {
             crate::models::create_db(&config.database_url, pool_cfg).await?
         };
+
+        // Optional first-run bootstrap from `[console] bootstrap_admin_*`:
+        // create the console super user only when it does not exist yet. Runs
+        // after migrations so a fresh database (and account) is initialized by
+        // a parameterless start when `config.toml` is auto-discovered.
+        #[cfg(feature = "console")]
+        if let Some(console_cfg) = config.console.as_ref() {
+            let username = console_cfg
+                .bootstrap_admin_username
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty());
+            if let Some(username) = username {
+                let password = console_cfg
+                    .bootstrap_admin_password
+                    .as_deref()
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "[console] bootstrap_admin_password is required when bootstrap_admin_username is set"
+                        )
+                    })?;
+                let email = console_cfg
+                    .bootstrap_admin_email
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("{username}@localhost"));
+                let (_, created) = crate::models::user::Model::ensure_super_user(
+                    &db_conn, username, &email, password,
+                )
+                .await?;
+                if created {
+                    tracing::info!(
+                        username = %username,
+                        email = %email,
+                        "console bootstrap admin created"
+                    );
+                } else {
+                    tracing::debug!(
+                        username = %username,
+                        "console bootstrap admin already exists; left unchanged"
+                    );
+                }
+            }
+        }
 
         let addon_registry = Arc::new(crate::addons::registry::AddonRegistry::with_extra_addons(
             (*self.extra_addons).clone(),
@@ -519,6 +585,12 @@ impl AppStateBuilder {
             for hook in addon_registry.get_call_record_hooks(&config, &db_conn) {
                 builder = builder.with_hook(hook);
             }
+            if let Some(campaign_config) = config.campaign.as_ref().filter(|campaign| campaign.enabled)
+            {
+                builder = builder.with_hook(Box::new(
+                    crate::callrecord::billing_hook::PbxBillingHook::new(campaign_config)?,
+                ));
+            }
             if let Some(handler) = addon_registry.get_call_record_overflow_handler(&config) {
                 builder = builder.with_overflow_handler(handler);
             }
@@ -530,6 +602,10 @@ impl AppStateBuilder {
                 total_calls_counter.clone(),
                 total_failed_calls_counter.clone(),
             )));
+            // Per-call RTP quality metrics (call_id/tenant_id/trunk labels)
+            // exposed by the `/metrics` scrape endpoint through
+            // `crate::telemetry` / `rustpbx-telemetry`.
+            builder = builder.with_hook(Box::new(crate::telemetry::CallQualityHook));
 
             let manager = builder.build().await?;
             let sender = manager.sender.clone();
@@ -541,14 +617,24 @@ impl AppStateBuilder {
 
         #[cfg(feature = "console")]
         let console_state = match config.console.clone() {
-            Some(console_config) => Some(
-                crate::console::ConsoleState::initialize(
+            Some(console_config) => {
+                let bootstrap_tokens = console_config.control_bootstrap_tokens.clone();
+                let state = crate::console::ConsoleState::initialize(
                     db_conn.clone(),
                     console_config,
                     config.callrecord.clone(),
                 )
-                .await?,
-            ),
+                .await?;
+                state.set_ai_config(config.ai.clone().unwrap_or_default());
+                // Database-backed control-plane identity (tenants, hashed
+                // tokens, audit log) shares the main database. Startup fails
+                // loudly if its schema cannot be prepared or bootstrap tokens
+                // are rejected.
+                let store = crate::api::connect_control_plane_store(&config.database_url).await?;
+                crate::api::seed_control_plane_bootstrap_tokens(&store, &bootstrap_tokens).await?;
+                state.attach_control_plane_store(store);
+                Some(state)
+            }
             None => None,
         };
 
@@ -577,6 +663,7 @@ impl AppStateBuilder {
                 .with_sipflow_config_slot(sipflow_config_slot.clone())
                 .with_recording_policy_slot(recording_policy_slot.clone())
                 .with_credential_cipher(cipher.credential.clone())
+                .with_mail_config(config.mail.clone())
                 .build()
                 .await,
             None => {
@@ -705,7 +792,8 @@ impl AppStateBuilder {
 
                 builder = builder.finalize_dialplan_inspectors(&config);
                 builder = builder
-                    .with_credential_cipher(cipher.credential.clone());
+                    .with_credential_cipher(cipher.credential.clone())
+                    .with_mail_config(config.mail.clone());
 
                 builder.build().await
             }
@@ -894,6 +982,62 @@ impl AppStateBuilder {
                     }
                 }
             });
+        }
+
+        // ── Tenant compliance: policy cache loader + CDR retention purge ──
+        if let Some(compliance_cache) = app_state
+            .sip_server()
+            .inner
+            .routing_state
+            .read()
+            .clone()
+            .compliance_cache
+            .clone()
+        {
+            let compliance_db = app_state.db().clone();
+            crate::utils::spawn(crate::compliance::run_policy_loader(
+                compliance_db.clone(),
+                compliance_cache,
+                core.token.child_token(),
+            ));
+            crate::compliance::spawn_retention_worker(
+                compliance_db,
+                core.token.child_token(),
+                3600,
+            );
+        }
+
+        // ── Unified per-data-type retention (CDR default + local artifacts) ──
+        if let Some(retention) = config.retention.clone() {
+            match retention.validate() {
+                Ok(()) if retention.any_enabled() => {
+                    let roots = crate::retention::RetentionRoots::from_config(config.as_ref());
+                    crate::retention::spawn_retention_worker(
+                        app_state.db().clone(),
+                        retention,
+                        roots,
+                        core.token.child_token(),
+                    );
+                }
+                Ok(()) => {
+                    tracing::info!("retention worker idle: no [retention] day limit configured");
+                }
+                Err(message) => {
+                    tracing::warn!(%message, "retention worker not started: invalid [retention] config");
+                }
+            }
+        }
+
+        // ── Tenant branding display cache ────────────────────────────────
+        #[cfg(feature = "console")]
+        if let Some(console) = app_state.console.clone() {
+            let branding_db = app_state.db().clone();
+            let branding_cache = console.branding_cache().clone();
+            crate::utils::spawn(crate::branding::run_branding_loader(
+                branding_db,
+                branding_cache,
+                core.token.child_token(),
+            ));
         }
 
         // ── Runtime snapshots (locator / capacity watermarks) ────────────
@@ -1157,6 +1301,34 @@ pub fn with_ws_routes(state: &AppState, mut router: Router) -> Router {
     router
 }
 
+/// Remove the internal TLS marker from inbound requests so a plaintext client
+/// cannot forge it (`is_secure_request` trusts the marker to set `Secure`
+/// cookies on sessions served through the local HTTPS listener).
+async fn strip_internal_tls_marker(
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    req.headers_mut().remove("x-rustpbx-tls");
+    next.run(req).await
+}
+
+/// Tag requests received on the local HTTPS listener. Runs after
+/// [`strip_internal_tls_marker`].
+async fn mark_tls_terminated(
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    req.headers_mut().insert(
+        "x-forwarded-proto",
+        axum::http::HeaderValue::from_static("https"),
+    );
+    req.headers_mut().insert(
+        "x-rustpbx-tls",
+        axum::http::HeaderValue::from_static("1"),
+    );
+    next.run(req).await
+}
+
 pub async fn run(state: AppState, mut router: Router) -> Result<()> {
     let token = state.token().clone();
     let addr: SocketAddr = state.config().http_addr.parse()?;
@@ -1216,34 +1388,12 @@ pub async fn run(state: AppState, mut router: Router) -> Result<()> {
         rolling.spawn_stream_listener_repair(&state);
     }
 
-    // Check for HTTPS config
-    let mut ssl_config = None;
-    if let (Some(cert), Some(key)) = (
-        &state.config().ssl_certificate,
-        &state.config().ssl_private_key,
-    ) {
-        ssl_config = Some((cert.clone(), key.clone()));
-    } else {
-        // Auto-detect from config/certs
-        let cert_dir = std::path::Path::new("config/certs");
-        if tokio::fs::try_exists(cert_dir).await.unwrap_or(false)
-            && let Ok(mut entries) = tokio::fs::read_dir(cert_dir).await
-        {
-            while let Ok(Some(entry)) = entries.next_entry().await {
-                let path = entry.path();
-                if path.extension().and_then(|s| s.to_str()) == Some("crt") {
-                    let key_path = path.with_extension("key");
-                    if tokio::fs::try_exists(&key_path).await.unwrap_or(false) {
-                        ssl_config = Some((
-                            path.to_string_lossy().to_string(),
-                            key_path.to_string_lossy().to_string(),
-                        ));
-                        break;
-                    }
-                }
-            }
-        }
-    }
+    // Check for HTTPS config (explicit paths or auto-detected config/certs pair)
+    let ssl_config = crate::tls_reloader::resolve_cert_paths(
+        state.config().ssl_certificate.as_deref(),
+        state.config().ssl_private_key.as_deref(),
+    )
+    .await;
 
     let https_config = if let Some((cert, key)) = ssl_config {
         match RustlsConfig::from_pem_file(&cert, &key).await {
@@ -1291,7 +1441,9 @@ pub async fn run(state: AppState, mut router: Router) -> Result<()> {
         info!("HTTPS enabled on {}", addr);
     }
 
-    let http_router = router.clone();
+    let http_router = router
+        .clone()
+        .layer(middleware::from_fn(strip_internal_tls_marker));
     let http_close: CancellationToken = rolling
         .as_ref()
         .map(|r| r.close_http_token())
@@ -1325,15 +1477,15 @@ pub async fn run(state: AppState, mut router: Router) -> Result<()> {
     };
 
     let https_router = if https_addr.is_some() {
-        router.layer(middleware::from_fn(
-            |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
-                req.headers_mut()
-                    .insert("x-forwarded-proto", "https".parse().unwrap());
-                next.run(req).await
-            },
-        ))
-    } else {
+        // Strip any client-supplied TLS marker first, then tag requests that
+        // actually arrived on this TLS listener. `is_secure_request` trusts the
+        // marker regardless of `trust_forward_headers`, so it must never be
+        // forgeable from a plaintext connection.
         router
+            .layer(middleware::from_fn(mark_tls_terminated))
+            .layer(middleware::from_fn(strip_internal_tls_marker))
+    } else {
+        router.layer(middleware::from_fn(strip_internal_tls_marker))
     };
 
     let https_result_task = async move {
@@ -1692,6 +1844,14 @@ pub fn create_router_with_access_log(
                 },
             ),
         );
+    }
+
+    // Campaign sidecar control plane — mounted only when [campaign].enabled.
+    // It owns its own token auth and does not participate in AMI/console auth.
+    if let Some(campaign_config) = state.config().campaign.clone()
+        && campaign_config.enabled
+    {
+        router = router.nest("/campaign/v1", rustpbx_campaign::router(campaign_config));
     }
 
     #[cfg(feature = "console")]

@@ -1,7 +1,9 @@
+pub mod federation;
 pub mod http_token_auth_backend;
 pub mod jwt_auth_backend;
 pub mod jwt_validator;
 pub mod phone_auth;
+pub mod webauthn;
 #[cfg(feature = "commerce")]
 pub mod sso;
 

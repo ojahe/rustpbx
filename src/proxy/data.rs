@@ -1586,13 +1586,35 @@ pub(crate) async fn load_routes_from_db(
     ivr_dir: Option<&Path>,
     config_store: Option<&GeneratedConfigStore>,
 ) -> Result<Vec<RouteRule>> {
+    load_routes_from_db_scoped(db, None, trunk_lookup, ivr_dir, config_store).await
+}
+
+/// Load routes owned by one tenant (console diagnostics evaluation).
+pub(crate) async fn load_routes_from_db_for_tenant(
+    db: &DatabaseConnection,
+    tenant_id: i64,
+    trunk_lookup: &HashMap<i64, String>,
+    ivr_dir: Option<&Path>,
+    config_store: Option<&GeneratedConfigStore>,
+) -> Result<Vec<RouteRule>> {
+    load_routes_from_db_scoped(db, Some(tenant_id), trunk_lookup, ivr_dir, config_store).await
+}
+
+async fn load_routes_from_db_scoped(
+    db: &DatabaseConnection,
+    tenant_id: Option<i64>,
+    trunk_lookup: &HashMap<i64, String>,
+    ivr_dir: Option<&Path>,
+    config_store: Option<&GeneratedConfigStore>,
+) -> Result<Vec<RouteRule>> {
     // Paused routes are exported as well and carry `disabled = true` so the
     // generated config mirrors the full routing table; the matcher skips them
     // at runtime.
-    let models = routing::Entity::find()
-        .order_by_desc(routing::Column::Priority)
-        .all(db)
-        .await?;
+    let mut query = routing::Entity::find().order_by_desc(routing::Column::Priority);
+    if let Some(tenant_id) = tenant_id {
+        query = query.filter(routing::Column::TenantId.eq(tenant_id));
+    }
+    let models = query.all(db).await?;
 
     let mut routes = Vec::new();
     for model in models {
@@ -1727,6 +1749,7 @@ async fn convert_route(
         codecs: Vec::new(),
         disable_ice_servers: None,
         max_ring_time: None,
+        tenant_id: Some(model.tenant_id),
     };
     Ok(Some(route))
 }
@@ -2159,6 +2182,7 @@ mod tests {
         // the CDR can reference the matched route.
         let model = routing::Model {
             id: 42,
+            tenant_id: 1,
             name: "us-outbound".to_string(),
             description: None,
             direction: routing::RoutingDirection::Outbound,
@@ -2192,6 +2216,7 @@ mod tests {
     fn route_model_fixture(id: i64, name: &str, priority: i32, is_active: bool) -> routing::Model {
         routing::Model {
             id,
+            tenant_id: 1,
             name: name.to_string(),
             description: None,
             direction: routing::RoutingDirection::Outbound,

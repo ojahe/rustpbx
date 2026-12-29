@@ -123,10 +123,32 @@ impl DtmfGenerator {
 mod tests {
     use super::*;
 
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
     #[test]
     fn code_char_roundtrip() {
         for code in 0u8..=15 {
-            let c = dtmf_code_to_char(code).unwrap();
+            let c = dtmf_code_to_char(code).must();
             assert_eq!(dtmf_char_to_code(c), Some(code));
         }
         assert_eq!(dtmf_char_to_code('e'), None);
@@ -148,7 +170,7 @@ mod tests {
 
     #[test]
     fn parse_event_fields() {
-        let ev = parse_dtmf_event(&[5, 0x8A, 0x01, 0x40]).unwrap();
+        let ev = parse_dtmf_event(&[5, 0x8A, 0x01, 0x40]).must();
         assert_eq!(ev.digit, '5');
         assert!(ev.end_bit);
         assert_eq!(ev.duration_units, 0x0140);

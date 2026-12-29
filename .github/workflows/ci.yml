@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -22,7 +23,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: bash scripts/check_test_sleeps.sh
+      - run: python3 scripts/check_unused_crates.py
       - run: python3 regression/scripts/check_assertion_quality.py
+      - run: python3 scripts/check_static_discipline.py
+      - run: python3 scripts/perf_baseline.py --self-test
+      - run: python3 scripts/run_scenario_gates.py --self-test
 
   lib-tests:
     runs-on: ubuntu-latest
@@ -65,3 +70,178 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --no-default-features
       - run: cargo check
+
+  module-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      RUST_MIN_STACK: 33554432
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p rustpbx-campaign -p rustpbx-tenant -p rustpbx-authz -p rustpbx-billing -p rustpbx-edge -p rustpbx-testkit -p rustpbx-telemetry -- --test-threads=1
+      - run: cargo run -p rustpbx-testkit --bin rustpbx-testkit -- gate --allow-unverified
+
+  cluster-smoke:
+    # Manual-only (Actions -> ci -> Run workflow): spawns 2 real rustpbx
+    # processes against a shared PostgreSQL service and drives real SIP calls
+    # with SIPp. Promote to PR gating once it has been stable for a while.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: rustpbx
+          POSTGRES_PASSWORD: rustpbx
+          POSTGRES_DB: rustpbx_smoke
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rustpbx"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: cargo build --bin rustpbx --features commerce
+      - name: cluster multinode smoke (db session registry)
+        run: >-
+          bash scripts/cluster_multinode_smoke.sh
+          --bin target/debug/rustpbx
+          --session-backend db
+          --db "postgres://rustpbx:rustpbx@127.0.0.1:5432/rustpbx_smoke?sslmode=disable"
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cluster-smoke-report
+          path: target/cluster-smoke/
+          if-no-files-found: ignore
+
+  drill-tls:
+    # Manual-only: real HTTPS/WSS/SIP-TLS drill plus SIGHUP certificate reload.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: cargo build --bin rustpbx --features commerce
+      - name: stage binary and runtime assets
+        run: |
+          mkdir -p target/drill-bin
+          cp target/debug/rustpbx target/drill-bin/
+          cp -r static templates locales target/drill-bin/
+      - name: TLS handshake/cookie drill
+        run: >-
+          python3 scripts/tls_drill.py --bin-dir target/drill-bin --host
+          --workdir target/tls-drill --report target/tls-drill/report.json
+      - name: SIGHUP certificate reload drill
+        run: >-
+          python3 scripts/tls_reload_drill.py --bin-dir target/drill-bin --host
+          --workdir target/tls-reload-drill --report target/tls-reload-drill/report.json
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tls-drill-reports
+          path: |
+            target/tls-drill/
+            target/tls-reload-drill/
+          if-no-files-found: ignore
+
+  drill-takeover-and-lease:
+    # Manual-only: real two-node SIP dialog takeover + trunk lease ownership.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: cargo build --bin rustpbx --features commerce
+      - name: dialog takeover (kill)
+        run: >-
+          python3 scripts/dialog_takeover_drill.py --bin target/debug/rustpbx --mode kill
+          --workdir target/takeover-drill/kill --report target/takeover-drill/kill/report.json
+      - name: dialog takeover (term)
+        run: >-
+          python3 scripts/dialog_takeover_drill.py --bin target/debug/rustpbx --mode term
+          --workdir target/takeover-drill/term --report target/takeover-drill/term/report.json
+      - name: trunk registration lease
+        run: >-
+          python3 scripts/trunk_lease_drill.py --bin target/debug/rustpbx
+          --workdir target/trunk-lease-drill/run-$(date +%Y%m%d-%H%M%S)
+          --report target/trunk-lease-drill/report.json
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: takeover-and-lease-reports
+          path: |
+            target/takeover-drill/
+            target/trunk-lease-drill/
+          if-no-files-found: ignore
+
+  drill-soak:
+    # Manual-only: 900 s bounded SIPp soak gate.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y sipp
+      - run: cargo build --release --bin rustpbx --features commerce
+      - name: 900 s bounded soak
+        run: >-
+          bash scripts/soak_sipp.sh --bin target/release/rustpbx
+          --duration-secs 900 --workdir target/soak-drill --report target/soak-drill/report.json
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak-drill-report
+          path: target/soak-drill/
+          if-no-files-found: ignore
+
+  drill-interop:
+    # Manual-only: SIPp interop matrix with testkit gate.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y sipp
+      - run: cargo build --bin rustpbx --bin rustpbx-testkit --features commerce
+      - name: SIPp interop matrix
+        run: >-
+          bash scripts/run_interop_matrix.sh --bin target/debug/rustpbx
+          --sipp "$(command -v sipp)" --testkit target/debug/rustpbx-testkit
+          --workdir target/interop-drill
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: interop-drill-report
+          path: target/interop-drill/
+          if-no-files-found: ignore

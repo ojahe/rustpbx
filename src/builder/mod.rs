@@ -124,7 +124,7 @@ impl AppBuilder {
     pub fn run(self) -> Result<()> {
         let cli = self.cli;
         let extra_addons = Arc::new(self.extra_addons);
-        let config_path = cli.conf.clone();
+        let config_path = cli.conf.clone().or_else(discover_default_config_path);
         let config = if let Some(ref path) = config_path {
             println!("Loading config from: {}", path);
             // The boot path must go through the async loader: `[cipher.http]`
@@ -252,6 +252,9 @@ impl AppBuilder {
             if matches!(cli.command, Some(Commands::CheckConfig)) {
                 match preflight::validate_start(&config).await {
                     Ok(_) => {
+                        for issue in preflight::production_config_warnings(&config) {
+                            eprintln!("warning - {}: {}", issue.field, issue.message);
+                        }
                         println!("Configuration is valid; all required sockets are available.");
                         return Ok(());
                     }
@@ -423,6 +426,10 @@ impl AppBuilder {
             }
 
             let _ = guard_holder; // keep the guard alive
+
+            for issue in preflight::production_config_warnings(&config) {
+                tracing::warn!(field = %issue.field, "configuration warning: {}", issue.message);
+            }
 
             let mut file_log_tick = tokio::time::interval(Duration::from_secs(15));
             file_log_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -597,6 +604,12 @@ impl AppBuilder {
                             .expect("failed to install signal handler")
                     };
 
+                    #[cfg(unix)]
+                    let mut sighup_stream = {
+                        use tokio::signal::unix::{SignalKind, signal};
+                        signal(SignalKind::hangup()).ok()
+                    };
+
                     let mut reload_requested = false;
                     let mut app_exit_err = None;
 
@@ -627,6 +640,29 @@ impl AppBuilder {
                                 let _ = (&mut app_future).await;
                                 let _ = drainer.await;
                             }
+                            // SIGHUP is an in-place certificate reload, never an
+                            // exit from the main app loop: keep polling inside the
+                            // arm so the select! continues serving traffic.
+                            _ = async {
+                                loop {
+                                    match sighup_stream.as_mut() {
+                                        Some(stream) => {
+                                            if stream.recv().await.is_none() {
+                                                std::future::pending::<()>().await;
+                                            }
+                                        }
+                                        None => std::future::pending::<()>().await,
+                                    }
+                                    info!("received SIGHUP, reloading TLS certificates");
+                                    match crate::tls_reloader::reload_configured_certificates(&state).await {
+                                        Ok(report) => info!(
+                                            "TLS certificate reload complete: https={} sip_tls={}",
+                                            report.https, report.sip_tls
+                                        ),
+                                        Err(err) => tracing::error!("TLS certificate reload failed: {}", err),
+                                    }
+                                }
+                            } => {}
                             _ = sigterm_stream.recv() => {
                                 if let Some(ref rolling) = rolling {
                                     info!("received SIGTERM — rolling handover path");
@@ -868,5 +904,36 @@ async fn dump_ddl(
     }
 
     Ok(())
+}
+
+/// Find the default `config.toml` used when `--conf` is not passed: the
+/// current working directory first, then the executable's directory and up
+/// to three parent directories (so double-clicking
+/// `target\release\rustpbx.exe` from a checkout still picks up the project
+/// root `config.toml`). Returns `None` when nothing is found, in which case
+/// the built-in defaults are used.
+fn discover_default_config_path() -> Option<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("config.toml"));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(mut dir) = exe.parent().map(|path| path.to_path_buf())
+    {
+        for _ in 0..4 {
+            let candidate = dir.join("config.toml");
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+            match dir.parent() {
+                Some(parent) => dir = parent.to_path_buf(),
+                None => break,
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .map(|path| path.to_string_lossy().into_owned())
 }
 

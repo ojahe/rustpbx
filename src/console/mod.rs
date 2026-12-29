@@ -36,6 +36,7 @@ pub mod config_helpers;
 pub mod handlers;
 pub mod i18n;
 pub mod middleware;
+pub mod tenant;
 pub use handlers::router;
 
 /// Permission cache: `user_id -> (cached_at, permission set)`.
@@ -105,6 +106,19 @@ pub struct ConsoleState {
     /// (negative) user id embedded in the per-request principal. Populated by
     /// the API auth middleware and consulted before the role tables.
     api_token_permissions: Arc<Mutex<HashMap<i64, HashSet<String>>>>,
+    /// Database-backed control-plane identity store (`control_tenant` /
+    /// `control_api_token` / `control_audit_log`), attached from the main
+    /// `database_url` at startup. `None` in unit tests that do not configure
+    /// a control-plane store; the API middleware skips the database-token
+    /// branch in that case.
+    control_plane_store: std::sync::OnceLock<rustpbx_tenant::TenantStore>,
+    /// In-memory snapshot of per-tenant branding (tenant → brand, display host
+    /// → tenant, user → tenant). Refreshed from the database by the background
+    /// loader; display-only, never used for authentication.
+    branding_cache: crate::branding::TenantBrandingCache,
+    /// Server-side AI provider catalog (`[ai]` in `config.toml`). Holds the
+    /// only copy of provider API keys; tenants only select provider names.
+    ai_config: Arc<RwLock<crate::config::AiConfig>>,
     #[cfg(test)]
     test_branding_provider: Arc<RwLock<Option<Arc<dyn crate::branding::BrandingProvider>>>>,
     /// Per-operator sliding window for the call-record reveal-phone
@@ -159,6 +173,9 @@ impl ConsoleState {
             mfa_attempts: Arc::new(Mutex::new(HashMap::new())),
             login_attempts: Arc::new(Mutex::new(HashMap::new())),
             api_token_permissions: Arc::new(Mutex::new(HashMap::new())),
+            control_plane_store: std::sync::OnceLock::new(),
+            branding_cache: crate::branding::TenantBrandingCache::new(),
+            ai_config: Arc::new(RwLock::new(crate::config::AiConfig::default())),
             #[cfg(test)]
             test_branding_provider: Arc::new(RwLock::new(None)),
             reveal_rate_limiter: Arc::new(Mutex::new(lru::LruCache::new(
@@ -213,6 +230,9 @@ impl ConsoleState {
 
         match crate::models::connect_db(&daily_url, None).await {
             Ok(conn) => {
+                // A daily file created before a column was introduced (e.g.
+                // `tenant_id`) must be patched before tenant-filtered queries.
+                crate::callrecord::ensure_session_id_column(&conn, table_name).await;
                 self.cdr_conn_cache.insert(key.clone(), conn.clone());
                 conn
             }
@@ -260,10 +280,27 @@ impl ConsoleState {
     ) -> serde_json::Value {
         if ctx.is_object()
             && let Some(map) = ctx.as_object_mut()
-            && !map.contains_key("request_host")
-            && let Some(host) = request_host(headers)
         {
-            map.insert("request_host".to_string(), serde_json::Value::String(host));
+            if !map.contains_key("request_host")
+                && let Some(host) = request_host(headers)
+            {
+                map.insert("request_host".to_string(), serde_json::Value::String(host));
+            }
+            // Display-only branding hints, consumed and stripped by
+            // render_with_locale before template rendering.
+            let session = crate::console::middleware::extract_session_cookie(headers);
+            if let Some((user_id, _epoch)) = self.parse_session_token(session.as_deref()) {
+                map.insert("_brand_user_id".to_string(), serde_json::json!(user_id));
+            }
+            if let Some(raw) =
+                crate::console::i18n::get_cookie(headers, crate::branding::LAST_TENANT_COOKIE)
+                && let Ok(tenant_id) = raw.parse::<i64>()
+            {
+                map.insert(
+                    "_brand_last_tenant".to_string(),
+                    serde_json::json!(tenant_id),
+                );
+            }
         }
         ctx
     }
@@ -323,19 +360,37 @@ impl ConsoleState {
                     .get("request_host")
                     .and_then(|value| value.as_str())
                     .map(|value| value.to_string());
-                #[cfg(test)]
-                let test_provider = self
-                    .test_branding_provider
-                    .read()
-                    .ok()
-                    .and_then(|guard| guard.clone());
-                #[cfg(not(test))]
-                let test_provider: Option<Arc<dyn crate::branding::BrandingProvider>> = None;
-                let provider = test_provider.or_else(|| {
-                    self.app_state()
-                        .and_then(|app_state| app_state.addon_registry.branding_provider())
-                });
-                crate::branding::resolve_for_host(provider.as_ref(), request_host.as_deref())
+                let brand_user_id = map.get("_brand_user_id").and_then(|value| value.as_i64());
+                let last_tenant = map.get("_brand_last_tenant").and_then(|value| value.as_i64());
+                map.remove("_brand_user_id");
+                map.remove("_brand_last_tenant");
+                // Display-only tenant branding: authenticated users see their
+                // own tenant's brand; the login page shows the most recently
+                // used tenant's brand from the display cookie. Neither path
+                // influences authentication or authorization.
+                let stored_brand = match brand_user_id
+                    .and_then(|user_id| self.branding_cache.tenant_for_user(user_id))
+                {
+                    Some(tenant_id) => self.branding_cache.brand_for_tenant(tenant_id),
+                    None => last_tenant.and_then(|id| self.branding_cache.brand_for_tenant(id)),
+                };
+                if let Some(brand) = stored_brand {
+                    brand
+                } else {
+                    #[cfg(test)]
+                    let test_provider = self
+                        .test_branding_provider
+                        .read()
+                        .ok()
+                        .and_then(|guard| guard.clone());
+                    #[cfg(not(test))]
+                    let test_provider: Option<Arc<dyn crate::branding::BrandingProvider>> = None;
+                    let provider = test_provider.or_else(|| {
+                        self.app_state()
+                            .and_then(|app_state| app_state.addon_registry.branding_provider())
+                    });
+                    crate::branding::resolve_for_host(provider.as_ref(), request_host.as_deref())
+                }
             };
             map.entry("site_name").or_insert_with(|| {
                 serde_json::Value::String(brand.site_name.clone())
@@ -614,6 +669,18 @@ impl ConsoleState {
         }
     }
 
+    /// Attach the database-backed control-plane identity store used by
+    /// [`crate::api`] to authenticate `pbx_` tokens and persist audit records.
+    /// The first `attach` wins; later calls are ignored.
+    pub fn attach_control_plane_store(&self, store: rustpbx_tenant::TenantStore) {
+        let _ = self.control_plane_store.set(store);
+    }
+
+    /// The attached control-plane identity store, if any.
+    pub fn control_plane_store(&self) -> Option<&rustpbx_tenant::TenantStore> {
+        self.control_plane_store.get()
+    }
+
     /// Map configured API-token scopes to RBAC permission strings.
     ///
     /// Supported scope forms:
@@ -749,6 +816,7 @@ impl ConsoleState {
         };
         serde_json::json!({
             "id": user.id,
+            "tenant_id": user.tenant_id,
             "username": user.username,
             "email": user.email,
             "is_superuser": user.is_superuser,
@@ -768,8 +836,27 @@ impl ConsoleState {
         &self.i18n
     }
 
+    pub fn console_config(&self) -> &ConsoleConfig {
+        &self.config
+    }
+
     pub fn db(&self) -> &DatabaseConnection {
         &self.db
+    }
+
+    /// Snapshot of the server-side AI provider catalog (`[ai]`).
+    pub fn ai_config(&self) -> crate::config::AiConfig {
+        self.ai_config
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    /// Replace the server-side AI provider catalog (startup wiring, tests).
+    pub fn set_ai_config(&self, config: crate::config::AiConfig) {
+        if let Ok(mut guard) = self.ai_config.write() {
+            *guard = config;
+        }
     }
 
     pub fn mark_pending_reload(&self, target: ReloadTarget) {
@@ -843,6 +930,13 @@ impl ConsoleState {
         if let Ok(mut slot) = self.test_branding_provider.write() {
             *slot = provider;
         }
+    }
+
+    /// Per-tenant branding cache used for display-only branding. The console
+    /// handler updates it immediately after a tenant saves its branding and
+    /// the background loader refreshes it periodically.
+    pub fn branding_cache(&self) -> &crate::branding::TenantBrandingCache {
+        &self.branding_cache
     }
 
     pub fn app_state(&self) -> Option<Arc<AppStateInner>> {
@@ -1051,6 +1145,7 @@ mod tests {
         let now = Utc::now();
         crate::models::user::Model {
             id,
+            tenant_id: 1,
             email: format!("user{}@test.com", id),
             username: format!("user{}", id),
             password_hash: "x".into(),

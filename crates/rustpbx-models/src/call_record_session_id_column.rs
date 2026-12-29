@@ -91,6 +91,28 @@ impl MigrationTrait for Migration {
 
 #[cfg(test)]
 mod tests {
+
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
     use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
     use sea_orm_migration::MigratorTrait;
 
@@ -100,7 +122,7 @@ mod tests {
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
+            .must()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
             "rustpbx-session-id-mig-{}-{nanos}-{seq}.sqlite3",
@@ -109,15 +131,15 @@ mod tests {
         let url = crate::sqlite_url(&path);
         crate::prepare_sqlite_database(&url)
             .await
-            .expect("prepare sqlite file");
-        sea_orm::Database::connect(&url).await.expect("connect")
+            .must();
+        sea_orm::Database::connect(&url).await.must()
     }
 
     async fn sqlite_scalar(db: &DatabaseConnection, sql: &str) -> i64 {
         let rows = db
             .query_all_raw(Statement::from_string(db.get_database_backend(), sql))
             .await
-            .expect("query");
+            .must();
         rows.first()
             .and_then(|r| r.try_get::<i64>("", "v").ok())
             .unwrap_or(0)
@@ -126,7 +148,7 @@ mod tests {
     #[tokio::test]
     async fn session_id_column_and_index_exist_after_full_migration() {
         let db = temp_db().await;
-        crate::migration::Migrator::up(&db, None).await.expect("up");
+        crate::migration::Migrator::up(&db, None).await.must();
 
         let cols = sqlite_scalar(
             &db,
@@ -147,7 +169,7 @@ mod tests {
     async fn session_id_roundtrip_and_down() {
         use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
         let db = temp_db().await;
-        crate::migration::Migrator::up(&db, None).await.expect("up");
+        crate::migration::Migrator::up(&db, None).await.must();
 
         // Rows sharing the logical-call root session id are insertable and
         // retrievable via the column.
@@ -172,14 +194,14 @@ mod tests {
             super::super::call_record::Entity::insert(active)
                 .exec(&db)
                 .await
-                .expect("insert");
+                .must();
         }
 
         let legs = super::super::call_record::Entity::find()
             .filter(super::super::call_record::Column::SessionId.eq("root-call"))
             .all(&db)
             .await
-            .expect("query by session_id");
+            .must();
         assert_eq!(legs.len(), 3, "all legs share the root session_id");
 
         // down() drops the index and the column without touching the rows.
@@ -188,7 +210,7 @@ mod tests {
         use sea_orm_migration::MigrationTrait;
         super::Migration.down(&sea_orm_migration::SchemaManager::new(&db))
             .await
-            .expect("down");
+            .must();
         let cols = sqlite_scalar(
             &db,
             "SELECT COUNT(*) AS v FROM pragma_table_info('rustpbx_call_records') WHERE name = 'session_id'",

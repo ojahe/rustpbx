@@ -336,6 +336,18 @@ impl CallController {
         Ok(())
     }
 
+    /// Join the caller leg into a conference room (media mixing).
+    ///
+    /// The session creates the room if it does not already exist. Commands
+    /// are ordered, so a preceding [`answer`](Self::answer) completes before
+    /// the join runs and the leg has media tracks by then.
+    pub async fn join_conference(&self, conf_id: impl Into<String>) -> anyhow::Result<()> {
+        self.session.send_command(CallCommand::JoinConference {
+            conf_id: conf_id.into(),
+        })?;
+        Ok(())
+    }
+
     pub(crate) async fn transfer_await_result(
         &self,
         target: impl Into<String>,

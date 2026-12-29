@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Media Engine — protocol-agnostic media processing.
 //!
 //! This crate provides all real-time media operations (bridging, playback,

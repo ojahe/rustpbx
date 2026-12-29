@@ -311,7 +311,10 @@ fn spawn_health_loop_with_timeout(
                         name.clone(),
                         TrunkHealthState {
                             trunk_name: name.clone(),
-                            healthy: all_healthy,
+                            // Overall health follows the same probe-count
+                            // threshold as standard mode; per-IP details stay
+                            // visible in `per_ip_states`.
+                            healthy: !is_unhealthy,
                             consecutive_failures: failures,
                             rtt_ms: per_ip_results
                                 .iter()

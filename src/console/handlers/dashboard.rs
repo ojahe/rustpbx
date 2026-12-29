@@ -1,4 +1,4 @@
-use crate::console::{ConsoleState, middleware::AuthRequired};
+use crate::console::{ConsoleState, middleware::AuthRequired, tenant};
 use crate::models::call_record::{Column as CallRecordColumn, Entity as CallRecordEntity};
 use crate::utils::count_when;
 use anyhow::Result;
@@ -49,6 +49,9 @@ pub async fn dashboard(
     headers: HeaderMap,
     AuthRequired(user): AuthRequired,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "dashboard", "read").await {
+        return resp;
+    }
     // Render with an empty payload; the page loads the real one from
     // /dashboard/data. The CDR aggregates can be slow on large tables and
     // must not hold up the page.
@@ -78,11 +81,14 @@ pub struct DashboardDataQuery {
 
 pub async fn dashboard_data(
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
+    AuthRequired(user): AuthRequired,
     Query(query): Query<DashboardDataQuery>,
 ) -> Result<Json<DashboardPayload>, Response> {
+    if let Err(resp) = state.require_permission(&user, "dashboard", "read").await {
+        return Err(resp);
+    }
     let range = resolve_time_range(query.range.as_deref());
-    match build_dashboard_payload(&state, &range).await {
+    match build_dashboard_payload(&state, &range, tenant::user_tenant_id(&user)).await {
         Ok(payload) => Ok(Json(payload)),
         Err(err) => {
             warn!(error = %err, "failed to build dashboard payload");
@@ -227,6 +233,7 @@ pub struct TimelineBucket {
 async fn build_dashboard_payload(
     state: &ConsoleState,
     range: &TimeRange,
+    tenant_id: i64,
 ) -> Result<DashboardPayload> {
     let cdb = state.cdr_db(None).await;
 
@@ -238,6 +245,7 @@ async fn build_dashboard_payload(
     }
 
     let recent_stats = CallRecordEntity::find()
+        .filter(CallRecordColumn::TenantId.eq(tenant_id))
         .filter(CallRecordColumn::StartedAt.gte(range.start))
         .filter(CallRecordColumn::StartedAt.lt(range.end))
         .select_only()
@@ -292,6 +300,7 @@ async fn build_dashboard_payload(
     };
 
     let timeline_buckets = CallRecordEntity::find()
+        .filter(CallRecordColumn::TenantId.eq(tenant_id))
         .filter(CallRecordColumn::StartedAt.gte(range.start))
         .filter(CallRecordColumn::StartedAt.lt(range.end))
         .select_only()
@@ -303,6 +312,7 @@ async fn build_dashboard_payload(
         .await?;
 
     let previous_count = CallRecordEntity::find()
+        .filter(CallRecordColumn::TenantId.eq(tenant_id))
         .filter(CallRecordColumn::StartedAt.gte(range.previous_start))
         .filter(CallRecordColumn::StartedAt.lt(range.previous_end))
         .count(&cdb)
@@ -317,6 +327,7 @@ async fn build_dashboard_payload(
     }
 
     let today_stats = CallRecordEntity::find()
+        .filter(CallRecordColumn::TenantId.eq(tenant_id))
         .filter(CallRecordColumn::StartedAt.gte(today_start))
         .select_only()
         .column_as(
@@ -349,6 +360,7 @@ async fn build_dashboard_payload(
     }
 
     let direction_stats = CallRecordEntity::find()
+        .filter(CallRecordColumn::TenantId.eq(tenant_id))
         .filter(CallRecordColumn::StartedAt.gte(range.start))
         .filter(CallRecordColumn::StartedAt.lt(range.end))
         .select_only()
@@ -359,7 +371,7 @@ async fn build_dashboard_payload(
         .all(&cdb)
         .await?;
 
-    let (active_total, active_preview) = active_call_stats(state, 10).await;
+    let (active_total, active_preview) = active_call_stats(state, 10, tenant_id).await;
 
     let capacity = state
         .sip_server()
@@ -458,8 +470,10 @@ fn build_timeline_from_buckets(
     for b in buckets {
         if b.bucket >= 0 && (b.bucket as usize) < bucket_count {
             series[b.bucket as usize] = b.count;
-        } else if bucket_count > 0 && b.bucket >= 0 {
-            *series.last_mut().unwrap() += b.count;
+        } else if b.bucket >= 0
+            && let Some(last) = series.last_mut()
+        {
+            *last += b.count;
         }
     }
 
@@ -488,9 +502,18 @@ fn format_timeline_label(range: &TimeRange, timestamp: DateTime<Utc>) -> String 
     }
 }
 
-async fn active_call_stats(state: &ConsoleState, limit: usize) -> (usize, Vec<ActiveCallPreview>) {
+async fn active_call_stats(
+    state: &ConsoleState,
+    limit: usize,
+    tenant_id: i64,
+) -> (usize, Vec<ActiveCallPreview>) {
     let mut previews = Vec::new();
     let mut active_count = 0;
+    // Live call registry entries are not tenant-tagged (in-memory signalling
+    // state); only the platform tenant may inspect the global live view.
+    if tenant_id != rustpbx_tenant::PLATFORM_TENANT_ID {
+        return (0, previews);
+    }
     // 2. Proxy Calls (including Wholesale)
     if let Ok(guard) = state.sip_server.read()
         && let Some(server) = guard.as_ref()

@@ -79,6 +79,7 @@ mod tests {
         let now = Utc::now();
         let record = crate::models::call_record::Model {
             id: 1,
+            tenant_id: 1,
             call_id: "call-1".to_string(),
             session_id: Some("call-1".to_string()),
             display_id: None,

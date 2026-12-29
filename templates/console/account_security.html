@@ -82,6 +82,41 @@
                 <p class="text-sm text-rose-600" x-show="error" x-text="error" x-cloak></p>
             </div>
         </div>
+
+        <div class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+            <div class="flex items-start justify-between gap-4">
+                <div>
+                    <h2 class="text-base font-semibold text-slate-900">{{ "account_security.passkey_card_title" | t }}</h2>
+                    <p class="mt-1 text-sm text-slate-500">{{ "account_security.passkey_card_desc" | t }}</p>
+                </div>
+            </div>
+            <div class="mt-5 space-y-4">
+                <p class="text-sm text-slate-500" x-show="!passkeys.length" x-text="tt('account_security.passkey_none')"></p>
+                <ul class="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                    <template x-for="item in passkeys" :key="item.id">
+                        <li class="flex items-center justify-between gap-4 px-4 py-3">
+                            <div class="min-w-0">
+                                <p class="truncate text-sm font-medium text-slate-800" x-text="item.name"></p>
+                                <p class="text-xs text-slate-400" x-text="item.created_at"></p>
+                            </div>
+                            <button type="button" @click="deletePasskey(item.id)"
+                                class="rounded-lg border border-rose-200 px-3 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-50"
+                                x-text="tt('account_security.passkey_delete_button')"></button>
+                        </li>
+                    </template>
+                </ul>
+                <div class="flex flex-wrap items-center gap-3" x-show="passkeySupported" x-cloak>
+                    <input type="text" x-model="passkeyName" maxlength="64"
+                        placeholder="{{ 'account_security.passkey_name_placeholder' | t }}"
+                        class="w-56 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700 focus:border-sky-300 focus:outline-none focus:ring-2 focus:ring-sky-200" />
+                    <button type="button" @click="registerPasskey()" :disabled="passkeyBusy"
+                        class="rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-sky-500 disabled:opacity-50"
+                        x-text="tt('account_security.passkey_add_button')"></button>
+                </div>
+                <p class="text-sm text-slate-500" x-show="!passkeySupported" x-text="tt('account_security.passkey_unsupported')"></p>
+                <p class="text-sm text-rose-600" x-show="passkeyError" x-text="passkeyError" x-cloak></p>
+            </div>
+        </div>
     </div>
 </div>
 <script>
@@ -92,8 +127,105 @@
             code: '',
             password: '',
             error: '',
+            passkeys: [],
+            passkeyName: '',
+            passkeyBusy: false,
+            passkeyError: '',
+            passkeySupported: !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create),
             tt(key) {
                 return window.t(key);
+            },
+            csrfHeaders(extra) {
+                const match = document.cookie.match(/(?:^|; )csrf_token=([^;]+)/);
+                const token = match ? decodeURIComponent(match[1]) : '';
+                return Object.assign({ 'Content-Type': 'application/json', Accept: 'application/json', 'X-CSRF-Token': token }, extra || {});
+            },
+            toBuffer(value) {
+                const pad = '='.repeat((4 - (value.length % 4)) % 4);
+                const binary = atob((value + pad).replace(/-/g, '+').replace(/_/g, '/'));
+                return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+            },
+            fromBuffer(buffer) {
+                let binary = '';
+                new Uint8Array(buffer).forEach((b) => { binary += String.fromCharCode(b); });
+                return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+            },
+            async loadPasskeys() {
+                try {
+                    const res = await fetch("{{ url_for('/account/passkeys') | safe }}", { headers: { Accept: 'application/json' } });
+                    const data = await res.json().catch(() => ({}));
+                    if (res.ok) {
+                        this.passkeys = data.items || [];
+                    }
+                } catch (_err) {
+                    this.passkeys = [];
+                }
+            },
+            async registerPasskey() {
+                this.passkeyError = '';
+                this.passkeyBusy = true;
+                try {
+                    const optionsRes = await fetch("{{ url_for('/account/passkeys/register/options') | safe }}", {
+                        method: 'POST',
+                        headers: this.csrfHeaders(),
+                        body: JSON.stringify({}),
+                    });
+                    const optionsData = await optionsRes.json().catch(() => ({}));
+                    if (!optionsRes.ok) throw new Error(optionsData.message || 'Failed to start passkey registration');
+                    const publicKey = optionsData.publicKey;
+                    publicKey.challenge = this.toBuffer(publicKey.challenge);
+                    publicKey.user.id = this.toBuffer(publicKey.user.id);
+                    publicKey.excludeCredentials = (publicKey.excludeCredentials || []).map((entry) => ({
+                        ...entry,
+                        id: this.toBuffer(entry.id),
+                    }));
+                    const credential = await navigator.credentials.create({ publicKey });
+                    const response = credential.response;
+                    const payload = {
+                        name: this.passkeyName,
+                        credential: {
+                            id: credential.id,
+                            rawId: this.fromBuffer(credential.rawId),
+                            type: credential.type,
+                            response: {
+                                clientDataJSON: this.fromBuffer(response.clientDataJSON),
+                                attestationObject: this.fromBuffer(response.attestationObject),
+                                transports: response.getTransports ? response.getTransports() : [],
+                            },
+                        },
+                    };
+                    const registerRes = await fetch("{{ url_for('/account/passkeys/register') | safe }}", {
+                        method: 'POST',
+                        headers: this.csrfHeaders(),
+                        body: JSON.stringify(payload),
+                    });
+                    const registerData = await registerRes.json().catch(() => ({}));
+                    if (!registerRes.ok) throw new Error(registerData.message || 'Failed to register passkey');
+                    this.passkeyName = '';
+                    await this.loadPasskeys();
+                } catch (err) {
+                    this.passkeyError = err && err.message ? err.message : 'Failed to register passkey';
+                } finally {
+                    this.passkeyBusy = false;
+                }
+            },
+            async deletePasskey(id) {
+                this.passkeyError = '';
+                try {
+                    const res = await fetch("{{ url_for('/account/passkeys') | safe }}/" + id + "/delete", {
+                        method: 'POST',
+                        headers: this.csrfHeaders(),
+                        body: JSON.stringify({}),
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(data.message || 'Failed to delete passkey');
+                    await this.loadPasskeys();
+                } catch (err) {
+                    this.passkeyError = err && err.message ? err.message : 'Failed to delete passkey';
+                }
+            },
+            init() {
+                this.loadPasskeys();
             },
             async startSetup() {
                 this.error = '';

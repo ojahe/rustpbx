@@ -211,6 +211,28 @@ pub fn envelope_tag(stored: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
     fn config(endpoint: &str) -> CipherHttpConfig {
         CipherHttpConfig {
             endpoint: endpoint.to_string(),
@@ -234,10 +256,10 @@ mod tests {
     #[test]
     fn default_timeout_is_two_seconds() {
         let parsed: CipherHttpConfig =
-            toml::from_str("endpoint = \"http://kms/\"").expect("parse without optional fields");
+            toml::from_str("endpoint = \"http://kms/\"").must();
         assert_eq!(parsed.timeout_ms, 2000);
         assert_eq!(parsed.token, None);
-        assert_eq!(config("http://kms/"), toml::from_str("endpoint = \"http://kms/\"\ntoken = \"t\"\ntimeout_ms = 500\n").unwrap());
+        assert_eq!(config("http://kms/"), toml::from_str("endpoint = \"http://kms/\"\ntoken = \"t\"\ntimeout_ms = 500\n").must());
     }
 
     // ── Mock-server tests: wire contract, RTT counts, failure policies ──
@@ -281,8 +303,8 @@ mod tests {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("bind mock cipher service");
-        let address = format!("http://{}/cipher", listener.local_addr().expect("local addr"));
+            .must();
+        let address = format!("http://{}/cipher", listener.local_addr().must());
         tokio::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
@@ -302,11 +324,11 @@ mod tests {
         let (address, _) = spawn_mock().await;
         let cipher = handle_for(&address, Scope::Cdr);
         let values = vec!["1001", "+8613800138000"];
-        let encoded = Trait::encode_many(&cipher, &values).await.expect("encode");
+        let encoded = Trait::encode_many(&cipher, &values).await.must();
         assert_eq!(encoded[0], "e1.cdr.1001");
         assert_eq!(encoded[1], "e1.cdr.+8613800138000");
         let encoded_refs: Vec<&str> = encoded.iter().map(String::as_str).collect();
-        let decoded = Trait::decode_many(&cipher, &encoded_refs).await.expect("decode");
+        let decoded = Trait::decode_many(&cipher, &encoded_refs).await.must();
         assert_eq!(decoded, values);
     }
 
@@ -315,10 +337,10 @@ mod tests {
         let (address, hits) = spawn_mock().await;
         let cipher = handle_for(&address, Scope::Cdr);
         let row = vec!["1001", "2002", "sip:a@b", "sip:c@d", "1001", "2002"];
-        let encoded = Trait::encode_many(&cipher, &row).await.expect("encode");
+        let encoded = Trait::encode_many(&cipher, &row).await.must();
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         let encoded_refs: Vec<&str> = encoded.iter().map(String::as_str).collect();
-        let _ = Trait::decode_many(&cipher, &encoded_refs).await.expect("decode");
+        let _ = Trait::decode_many(&cipher, &encoded_refs).await.must();
         assert_eq!(hits.load(Ordering::SeqCst), 2);
     }
 
@@ -328,7 +350,7 @@ mod tests {
         let cipher = handle_for(&address, Scope::Cdr);
         let page: Vec<String> = (0..50).map(|i| format!("number{i}")).collect();
         let refs: Vec<&str> = page.iter().map(String::as_str).collect();
-        let _ = Trait::encode_many(&cipher, &refs).await.expect("encode");
+        let _ = Trait::encode_many(&cipher, &refs).await.must();
         assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
@@ -337,7 +359,7 @@ mod tests {
         let (address, hits) = spawn_mock().await;
         let cipher = handle_for(&address, Scope::Cdr);
         let decoded =
-            Trait::decode_many(&cipher, &["1001", "", "e1.other.x"]).await.expect("decode");
+            Trait::decode_many(&cipher, &["1001", "", "e1.other.x"]).await.must();
         // Only envelopes for the handle's scope would go to the service;
         // legacy plaintext and foreign scopes pass through locally.
         assert_eq!(hits.load(Ordering::SeqCst), 0);
@@ -359,7 +381,7 @@ mod tests {
         // Decode contract: infallible, values come back unchanged.
         let decoded = Trait::decode_many(&dead, &["e1.cdr.1001", "plain"])
             .await
-            .expect("decode is infallible");
+            .must();
         assert_eq!(decoded, vec!["e1.cdr.1001".to_string(), "plain".to_string()]);
         let _ = address;
     }
@@ -368,7 +390,7 @@ mod tests {
     async fn scope_tag_travels_on_the_request() {
         let (address, _) = spawn_mock().await;
         let cipher = handle_for(&address, Scope::Config);
-        let encoded = Trait::encode_many(&cipher, &["s3cr3t"]).await.expect("encode");
+        let encoded = Trait::encode_many(&cipher, &["s3cr3t"]).await.must();
         assert_eq!(encoded[0], "e1.cfg.s3cr3t");
     }
 
@@ -387,8 +409,8 @@ mod tests {
         let app = axum::Router::new().route("/cipher", axum::routing::post(handle));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("bind broken mock");
-        let address = format!("http://{}/cipher", listener.local_addr().expect("local addr"));
+            .must();
+        let address = format!("http://{}/cipher", listener.local_addr().must());
         tokio::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
@@ -409,7 +431,7 @@ mod tests {
         let cipher = handle_for(&address, Scope::Cdr);
         let decoded = Trait::decode_many(&cipher, &["e1.cdr.a", "e1.cdr.b"])
             .await
-            .expect("decode is infallible");
+            .must();
         // Shape failure → every stored value returned unchanged.
         assert_eq!(decoded, vec!["e1.cdr.a".to_string(), "e1.cdr.b".to_string()]);
     }
@@ -418,7 +440,7 @@ mod tests {
     async fn empty_strings_never_reach_the_service() {
         let (address, hits) = spawn_mock().await;
         let cipher = handle_for(&address, Scope::Cdr);
-        let encoded = Trait::encode_many(&cipher, &["", "1001", ""]).await.expect("encode");
+        let encoded = Trait::encode_many(&cipher, &["", "1001", ""]).await.must();
         assert_eq!(encoded[0], "");
         assert_eq!(encoded[1], "e1.cdr.1001");
         assert_eq!(encoded[2], "");

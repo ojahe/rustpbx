@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="ISO-8859-1" ?>
+<!DOCTYPE scenario SYSTEM "sipp.dtd">
+<!-- Reference SIPREC Session Recording Server (SRS) UAS scenario.
+     Matches RFC 7866: receives the multipart/mixed INVITE (SDP + metadata),
+     answers 200 OK with an SDP answer, waits for ACK and BYE.
+     For Docker host-port mapping, generate the scenario from
+     scripts/siprec_sipp_mock.py so Contact points at 127.0.0.1:<host_port>. -->
+<scenario name="SIPREC SRS UAS">
+  <recv request="INVITE" crlf="true" />
+
+  <send>
+    <![CDATA[
+SIP/2.0 200 OK
+[last_Via:]
+[last_Record-Route:]
+[last_From:]
+[last_To:];tag=[pid]SIPpTag01[call_number]
+[last_Call-ID:]
+[last_CSeq:]
+Contact: <sip:sipp@[local_ip]:[local_port];transport=[transport]>
+Content-Type: application/sdp
+Content-Length: [len]
+
+v=0
+o=srs 53655765 2353687637 IN IP4 [media_ip]
+s=-
+c=IN IP4 [media_ip]
+t=0 0
+m=audio [media_port] RTP/AVP 0
+a=rtpmap:0 PCMU/8000
+
+]]>
+  </send>
+
+  <recv request="ACK" crlf="true" />
+
+  <recv request="BYE" timeout="15000" crlf="true" />
+
+  <send>
+    <![CDATA[
+SIP/2.0 200 OK
+[last_Via:]
+[last_From:]
+[last_To:]
+[last_Call-ID:]
+[last_CSeq:]
+Contact: <sip:sipp@[local_ip]:[local_port];transport=[transport]>
+Content-Length: 0
+
+]]>
+  </send>
+
+  <timewait milliseconds="200" />
+</scenario>

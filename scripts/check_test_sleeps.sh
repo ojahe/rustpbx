@@ -28,9 +28,6 @@ TEST_SLEEP_BASELINE=(
   "src/addons/cc/tests/helpers/test_ua.rs"
   "tests/ivr_e2e/test_inband_dtmf_e2e.rs"
   "tests/proxy_flow/test_amd_e2e.rs"
-  "src/call/app/ivr_test.rs"
-  "src/call/app/queue_test.rs"
-  "src/call/runtime/session_registry.rs"
   "src/proxy/tests/cdr_capture.rs"
   "src/proxy/tests/e2e_test_server.rs"
   "src/proxy/tests/test_auth.rs"
@@ -107,6 +104,7 @@ TEST_SLEEP_BASELINE=(
   # Merged in from 0.5.1 (0.5.2-rc integration); convert to wait_until.
   "tests/ivr_e2e/test_step_ivr_trace_webhook_e2e.rs"
   "tests/proxy_e2e/test_cluster_recursive_fork_guard_e2e.rs"
+  "tests/proxy_e2e/test_cluster_routing_user_data_e2e.rs"
   "tests/proxy_e2e/test_hold_recording_e2e.rs"
   "tests/queue_e2e/test_agent_acw_status_e2e.rs"
   "tests/queue_e2e/test_agent_event_contract_e2e.rs"

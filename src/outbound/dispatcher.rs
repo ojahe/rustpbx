@@ -313,21 +313,25 @@ async fn dispatch_webhook(
 
     match call_sync_webhook(http_client, &action.url, &action.headers, timeout, &payload).await {
         crate::outbound::webhook::WebhookOutcome::Ok(instr) => {
-            let resolved = resolve_webhook_instruction(&instr);
-            // Recurse via `dispatch_inner` (boxed — async recursion) with a
-            // decremented depth so the webhook→action→webhook chain is bounded.
-            Box::pin(dispatch_inner(
-                processor,
-                http_client,
-                call_id,
-                callee,
-                caller,
-                metadata,
-                &resolved,
-                default_timeout,
-                depth.saturating_sub(1),
-            ))
-            .await
+            match resolve_webhook_instruction(&instr) {
+                Some(resolved) => {
+                    // Recurse via `dispatch_inner` (boxed — async recursion) with a
+                    // decremented depth so the webhook→action→webhook chain is bounded.
+                    Box::pin(dispatch_inner(
+                        processor,
+                        http_client,
+                        call_id,
+                        callee,
+                        caller,
+                        metadata,
+                        &resolved,
+                        default_timeout,
+                        depth.saturating_sub(1),
+                    ))
+                    .await
+                }
+                None => dispatch_hangup(processor, call_id).await,
+            }
         }
         crate::outbound::webhook::WebhookOutcome::Err(msg) => {
             warn!(%call_id, %msg, "sync webhook failed, using fallback");
@@ -346,30 +350,52 @@ async fn dispatch_webhook(
                     ))
                     .await
                 }
-                None => DispatchOutcome {
-                    success: false,
-                    detail: format!("webhook fallback hangup: {}", msg),
-                },
+                None => dispatch_hangup(processor, call_id).await,
             }
         }
     }
 }
 
-/// Convert the webhook instruction into an `OnAnswer`.
-fn resolve_webhook_instruction(instr: &crate::outbound::webhook::WebhookInstruction) -> OnAnswer {
+/// Convert the webhook instruction into an `OnAnswer`. `Hangup` is not an
+/// `OnAnswer` action — it terminates the call directly (returns `None`).
+fn resolve_webhook_instruction(
+    instr: &crate::outbound::webhook::WebhookInstruction,
+) -> Option<OnAnswer> {
     match instr.action {
-        WebhookActionType::Bridge => OnAnswer::BridgeToLeg {
+        WebhookActionType::Bridge => Some(OnAnswer::BridgeToLeg {
             leg_id: instr.target.clone().unwrap_or_default(),
-        },
-        WebhookActionType::Enqueue => OnAnswer::Enqueue {
+        }),
+        WebhookActionType::Enqueue => Some(OnAnswer::Enqueue {
             queue: instr.target.clone().unwrap_or_default(),
             priority: None,
-        },
-        WebhookActionType::App => OnAnswer::App {
+        }),
+        WebhookActionType::App => Some(OnAnswer::App {
             app_name: instr.target.clone().unwrap_or_default(),
             app_params: std::collections::HashMap::new(),
+        }),
+        WebhookActionType::Hangup => None,
+    }
+}
+
+/// Hang the answered leg up through the `call.hangup` RWI command.
+async fn dispatch_hangup(processor: &RwiCommandProcessor, call_id: &str) -> DispatchOutcome {
+    let cmd = RwiCommandPayload::Hangup {
+        call_id: call_id.to_string(),
+        reason: Some("by_system".to_string()),
+        code: None,
+    };
+    match processor.process_command(cmd).await {
+        Ok(_) => DispatchOutcome {
+            success: true,
+            detail: "hangup".to_string(),
         },
-        WebhookActionType::Hangup => OnAnswer::ExecuteFlow,
+        Err(e) => {
+            warn!(%call_id, error = %e, "hangup dispatch failed");
+            DispatchOutcome {
+                success: false,
+                detail: format!("hangup failed: {}", e),
+            }
+        }
     }
 }
 
@@ -412,5 +438,26 @@ mod tests {
     fn enqueue_params_without_priority_only_carry_queue() {
         let params = enqueue_app_params("sales", None).expect("params present");
         assert_eq!(params, serde_json::json!({"queue": "sales"}));
+    }
+
+    #[test]
+    fn webhook_hangup_instruction_resolves_to_hangup_not_execute_flow() {
+        let instr = crate::outbound::webhook::WebhookInstruction {
+            action: WebhookActionType::Hangup,
+            target: None,
+        };
+        assert!(
+            resolve_webhook_instruction(&instr).is_none(),
+            "webhook hangup must terminate the call, not fall through to execute_flow"
+        );
+        let bridge = crate::outbound::webhook::WebhookInstruction {
+            action: WebhookActionType::Bridge,
+            target: Some("leg-2".to_string()),
+        };
+        assert!(matches!(
+            resolve_webhook_instruction(&bridge),
+            Some(OnAnswer::BridgeToLeg { leg_id }) if leg_id == "leg-2"
+        ));
+        assert!(resolve_fallback(&FallbackAction::Hangup).is_none());
     }
 }

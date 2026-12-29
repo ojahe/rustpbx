@@ -552,6 +552,11 @@ impl CallModule {
             routing_state.policy_guard =
                 Some(Arc::new(crate::call::policy::PolicyGuard::new(limiter)));
         }
+        if server.database.is_some() {
+            routing_state.compliance_cache =
+                Some(crate::compliance::CompliancePolicyCache::new());
+        }
+        routing_state.trunk_health = server.trunk_health.clone();
 
         let routing_state = Arc::new(routing_state);
         // Share the routing state with the server so app/transfer/RWI-originated
@@ -886,6 +891,18 @@ impl CallModule {
             aor: callee_uri.clone(),
             ..Default::default()
         }];
+        // Vertical feature codes (*76 DND on / *77 DND off, *80<slot> park /
+        // *81<slot> pickup) dialed by a local authenticated extension bypass
+        // the route table and launch the feature_code app directly.
+        let parsed_feature_code = callee_uri
+            .user()
+            .and_then(|user| crate::call::app::feature_code::parse_feature_code(&user.to_string()))
+            .filter(|_| {
+                !is_from_trunk
+                    && caller_is_same_realm
+                    && callee_is_same_realm
+                    && !caller.username.trim().is_empty()
+            });
         let mut internal_lookup_empty = false;
 
         let callee_forwarding = self
@@ -1114,6 +1131,47 @@ impl CallModule {
             }
         }
 
+        let mut ring_group_parallel = false;
+        // Static ring groups configured under `[proxy.ring_groups]`: dialing a
+        // group number rings every member's registered devices in parallel
+        // (members currently in DND are skipped).
+        let ring_groups = self
+            .inner
+            .server
+            .proxy_config
+            .load()
+            .ring_groups
+            .clone();
+        if callee_is_same_realm
+            && !always_forwarding
+            && let Some(members) = callee_uri
+                .user()
+                .map(|user| user.to_string())
+                .and_then(|user| ring_groups.get(&user))
+        {
+            let mut group_locs: Vec<Location> = Vec::new();
+            for member in members {
+                let member = member.trim();
+                if member.is_empty() || self.inner.server.presence_manager.is_dnd(member) {
+                    continue;
+                }
+                if let Ok(member_uri) =
+                    rsipstack::sip::Uri::try_from(format!("sip:{}@{}", member, callee_realm))
+                    && let Ok(results) = self.inner.server.locator.lookup(&member_uri).await
+                {
+                    group_locs.extend(results);
+                }
+            }
+            if group_locs.is_empty() {
+                locs.clear();
+                internal_lookup_empty = true;
+            } else {
+                locs = group_locs;
+                internal_lookup_empty = false;
+                ring_group_parallel = true;
+            }
+        }
+
         let caller_uri = match caller.from.as_ref() {
             Some(uri) => uri.clone(),
             None => original
@@ -1170,7 +1228,25 @@ impl CallModule {
 
         let mut routed_headers: Option<Vec<rsipstack::sip::Header>> = None;
         let (routed_targets, pending_queue, pending_app, dialplan_hints) =
-            if always_forwarding && forced_route_point.is_none() {
+            if let Some(feature_code) = parsed_feature_code {
+                let mut app_params = serde_json::json!({
+                    "action": feature_code.action,
+                    "extension": caller.username,
+                });
+                if let Some(slot) = feature_code.slot {
+                    app_params["slot"] = serde_json::json!(slot);
+                }
+                (
+                    None,
+                    None,
+                    Some((
+                        "feature_code".to_string(),
+                        Some(app_params),
+                        true,
+                    )),
+                    None,
+                )
+            } else if always_forwarding && forced_route_point.is_none() {
                 (
                     forced_forward.map(|option| vec![crate::config::RouteTarget::new(option, None)]),
                     forced_pending_queue,
@@ -1320,6 +1396,8 @@ impl CallModule {
                 // an empty list has no destination and dials nothing.
                 DialStrategy::Sequential(routed_targets.into_iter().map(Into::into).collect())
             }
+        } else if ring_group_parallel && locs.len() > 1 {
+            DialStrategy::Parallel(locs)
         } else {
             resolve_unhandled_targets(
                 callee_is_same_realm,
@@ -2104,6 +2182,37 @@ impl CallModule {
             );
         }
         dialplan.voicemail_enabled = callee.as_ref().is_some_and(|callee| !callee.voicemail_disabled);
+
+        // Do-not-disturb gate: a callee whose presence is `dnd` is not rung.
+        // Route to voicemail when enabled, otherwise reject with 486 Busy Here.
+        // An unconditional forward is still honoured: the user explicitly asked
+        // for calls to go elsewhere, so there is nothing to disturb.
+        let always_forwarded = dialplan.call_forwarding.as_ref().is_some_and(|config| {
+            matches!(config.mode, crate::call::CallForwardingMode::Always)
+        });
+        if let Some(callee) = callee.as_ref()
+            && !always_forwarded
+            && self
+                .inner
+                .server
+                .presence_manager
+                .is_dnd(&callee.username)
+        {
+            if dialplan.voicemail_enabled {
+                info!(extension = %callee.username, "callee presence is dnd, routing to voicemail");
+                dialplan = dialplan.with_application(
+                    "voicemail".to_string(),
+                    Some(serde_json::json!({ "extension": callee.username })),
+                    true,
+                );
+            } else {
+                return Err(RouteError::from((
+                    anyhow!("target user is in do-not-disturb mode"),
+                    Some(rsipstack::sip::StatusCode::BusyHere),
+                ))
+                .with_code(&crate::proxy::error_catalog::CALLEE_DND));
+            }
+        }
 
         // After dialplan inspectors have had a chance to fill in routes,
         // if the callee was deemed offline at resolution time and no

@@ -89,7 +89,8 @@ impl Playout for MediaBridgePlayout {
 // ═══════════════════════════════════════════════════════════════════════
 
 use super::session::SipSession;
-use crate::call::domain::{CallCommand, HangupCascade, HangupCommand, HangupInitiator};
+use crate::call::domain::{CallCommand, HangupCascade, HangupCommand, HangupInitiator, LegId};
+use crate::call::realtime::handoff::{handoff_event_data, parse_handoff_call};
 use crate::call_errors::{ErrSeverity, TraceEvent, TraceKind};
 use crate::proxy::proxy_call::media_state::{ExternalBridgeHandle, ExternalBridgeKind};
 use crate::rwi::RealtimeEvent;
@@ -188,7 +189,7 @@ impl SipSession {
             });
         }
 
-        // ── Output consumer: RWI broadcast + DTMF relay ────────────────────
+        // ── Output consumer: RWI broadcast + DTMF relay + handoff ──────────
         let (output_tx, mut output_rx) = mpsc::channel::<BridgeOutput>(64);
         {
             let gateway = self.server.rwi_gateway.clone();
@@ -196,6 +197,8 @@ impl SipSession {
             let cmd_tx = self.cmd_tx.clone();
             let consumer_cancel = cancel.clone();
             crate::utils::spawn(async move {
+                let mut transcript: Vec<String> = Vec::new();
+                let mut handed_off = false;
                 loop {
                     let output = tokio::select! {
                         _ = consumer_cancel.cancelled() => break,
@@ -206,6 +209,62 @@ impl SipSession {
                     };
                     match output {
                         BridgeOutput::Event { kind, data } => {
+                            if handed_off {
+                                continue;
+                            }
+                            if kind == "transcript_final"
+                                && let Some(text) = data.get("text").and_then(|v| v.as_str())
+                            {
+                                let text = text.trim();
+                                if !text.is_empty() {
+                                    transcript.push(text.to_string());
+                                }
+                            }
+                            if kind == "function_call" {
+                                let name = data
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or_default();
+                                let arguments = data
+                                    .get("arguments")
+                                    .cloned()
+                                    .unwrap_or(serde_json::Value::Null);
+                                let function_call_id =
+                                    data.get("call_id").and_then(|v| v.as_str());
+                                if let Some(decision) =
+                                    parse_handoff_call(name, &arguments, &transcript)
+                                {
+                                    handed_off = true;
+                                    info!(
+                                        session_id = %call_id,
+                                        target = %decision.target,
+                                        summary = %decision.summary,
+                                        "realtime: transfer-to-human requested"
+                                    );
+                                    if let Some(gw) = &gateway {
+                                        gw.read().broadcast(&RealtimeEvent {
+                                            call_id: call_id.clone(),
+                                            kind: "handoff".to_string(),
+                                            data: handoff_event_data(
+                                                &decision,
+                                                &transcript,
+                                                function_call_id,
+                                            ),
+                                        });
+                                    }
+                                    if let Some(tx) = &cmd_tx {
+                                        let _ = tx
+                                            .send(CallCommand::Transfer {
+                                                leg_id: LegId::from("caller"),
+                                                target: decision.target.clone(),
+                                                attended: false,
+                                            })
+                                            .await;
+                                    }
+                                    consumer_cancel.cancel();
+                                    continue;
+                                }
+                            }
                             if let Some(gw) = &gateway {
                                 gw.read().broadcast(&RealtimeEvent {
                                     call_id: call_id.clone(),
@@ -218,7 +277,7 @@ impl SipSession {
                             if let Some(tx) = &cmd_tx {
                                 let _ = tx
                                     .send(CallCommand::SendDtmf {
-                                        leg_id: crate::call::domain::LegId::from("caller"),
+                                        leg_id: LegId::from("caller"),
                                         digits: digit.to_string(),
                                     })
                                     .await;

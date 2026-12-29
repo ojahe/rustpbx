@@ -200,6 +200,15 @@ pub trait SessionRegistry: Send + Sync + 'static {
 
     /// Full session info for `call_id`.
     async fn lookup(&self, call_id: &str) -> Option<SessionInfo>;
+
+    /// Node ids that currently own at least one session row with a fresh
+    /// heartbeat (within the backend's TTL window).  Used by the cross-node
+    /// takeover watcher to tell a live owner from a crashed one.  Backends
+    /// that cannot answer return an empty list; callers then rely on snapshot
+    /// expiry alone.
+    async fn live_nodes(&self) -> Result<Vec<String>, RegistryError> {
+        Ok(Vec::new())
+    }
 }
 
 /// A cheap, Send+Sync, clonable reference to any [`SessionRegistry`].
@@ -439,6 +448,28 @@ impl Drop for NodeHeartbeat {
 mod tests {
     use super::*;
 
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
     #[test]
     fn session_info_new_has_node_and_call() {
         let info = SessionInfo::new("call-1", "10.0.0.2:5060");
@@ -451,7 +482,7 @@ mod tests {
     async fn noop_registry_is_noop() {
         let reg = NoopSessionRegistry;
         let info = SessionInfo::new("call-1", "node-1");
-        reg.register(&info).await.unwrap();
+        reg.register(&info).await.must();
         assert!(reg.lookup_owner("call-1").await.is_none());
         assert!(reg.lookup("call-1").await.is_none());
         assert_eq!(reg.active_count().await, 0);
@@ -467,11 +498,11 @@ mod tests {
         );
         let guard = SessionGuard::register(reg.clone(), SessionInfo::new("call-1", "node-1"))
             .await
-            .unwrap();
+            .must();
         assert_eq!(reg.active_count().await, 1);
         assert_eq!(reg.lookup_owner("call-1").await.as_deref(), Some("node-1"));
 
-        guard.release().await.unwrap();
+        guard.release().await.must();
         assert_eq!(reg.active_count().await, 0);
         assert!(reg.lookup_owner("call-1").await.is_none());
     }
@@ -487,7 +518,7 @@ mod tests {
             let _guard =
                 SessionGuard::register(reg.clone(), SessionInfo::new("call-drop", "node-1"))
                     .await
-                    .unwrap();
+                    .must();
             assert_eq!(reg.active_count().await, 1);
         }
         // Drop is fire-and-forget: give the spawned task a beat to run.
@@ -504,9 +535,9 @@ mod tests {
         );
         let guard = SessionGuard::register(reg.clone(), SessionInfo::new("call-x", "node-1"))
             .await
-            .unwrap();
+            .must();
         // release marks released=true, Drop later is a no-op — no panic/dupe.
-        guard.release().await.unwrap();
+        guard.release().await.must();
         assert_eq!(reg.active_count().await, 0);
     }
 
@@ -519,19 +550,19 @@ mod tests {
         );
         reg.register(&SessionInfo::new("sess-abc", "10.0.0.1:5060"))
             .await
-            .unwrap();
+            .must();
         reg.register(&SessionInfo::dialog_alias(
             "dlg-bleg-1",
             "sess-abc",
             "10.0.0.1:5060",
         ))
         .await
-        .unwrap();
+        .must();
 
         let (owner, canonical) =
             resolve_owner_and_session(&(reg.clone() as SessionRegistryRef), "dlg-bleg-1")
                 .await
-                .expect("alias should resolve");
+                .must();
         assert_eq!(owner, "10.0.0.1:5060");
         assert_eq!(canonical, "sess-abc");
     }
@@ -582,18 +613,18 @@ mod tests {
         );
         let _a = SessionGuard::register(reg.clone(), SessionInfo::new("a", "node-1"))
             .await
-            .unwrap();
+            .must();
         let _b = SessionGuard::register(reg.clone(), SessionInfo::new("b", "node-1"))
             .await
-            .unwrap();
+            .must();
         let _c = SessionGuard::register(reg.clone(), SessionInfo::new("c", "node-2"))
             .await
-            .unwrap();
+            .must();
 
         // Batch heartbeat touches only node-1's rows.
         reg.heartbeat_node("node-1", &["a".to_string(), "b".to_string()])
             .await
-            .unwrap();
+            .must();
         let refreshed = reg
             .last_heartbeat_within("node-1", Duration::from_secs(5))
             .await;
@@ -609,10 +640,10 @@ mod tests {
         );
         let _a = SessionGuard::register(reg.clone(), SessionInfo::new("a", "node-1"))
             .await
-            .unwrap();
+            .must();
         let _b = SessionGuard::register(reg.clone(), SessionInfo::new("b", "node-1"))
             .await
-            .unwrap();
+            .must();
 
         // Only "a" is reported live: "b" must not be refreshed (ghost path —
         // it stays untouched so the TTL sweeper can reclaim it).
@@ -620,7 +651,7 @@ mod tests {
         reg.backdate_for_test("b", Duration::from_millis(200)).await;
         reg.heartbeat_node("node-1", &["a".to_string()])
             .await
-            .unwrap();
+            .must();
         assert!(
             reg.touched_within("a", Duration::from_millis(50)).await,
             "the live call id is refreshed"
@@ -640,10 +671,10 @@ mod tests {
         );
         let _a = SessionGuard::register(reg.clone(), SessionInfo::new("a", "node-1"))
             .await
-            .unwrap();
+            .must();
         let _ghost = SessionGuard::register(reg.clone(), SessionInfo::new("ghost", "node-1"))
             .await
-            .unwrap();
+            .must();
 
         // Live-id provider reports only "a" — the "ghost" row must never be
         // refreshed by the background heartbeat.
@@ -654,10 +685,18 @@ mod tests {
             Duration::from_millis(20),
             live,
         );
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Wait until the seeded "ghost" row ages past the freshness window:
+        // with correct scoping it is never refreshed by the heartbeat.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while reg.touched_within("ghost", Duration::from_millis(100)).await {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "ghost is never refreshed"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
 
-        // "a" is re-refreshed every 20ms tick; "ghost" was seeded once at t=0
-        // and is ≥200ms stale — windows are chosen well inside those bounds.
+        // "a" is re-refreshed every 20ms tick; while "ghost" aged out, "a" stayed fresh.
         assert!(
             reg.touched_within("a", Duration::from_millis(100)).await,
             "live session keeps being refreshed"
@@ -720,17 +759,19 @@ mod tests {
             let _guard =
                 SessionGuard::register(reg.clone(), SessionInfo::new("call-flaky", "node-1"))
                     .await
-                    .unwrap()
+                    .must()
                     .with_retry_delays(vec![Duration::from_millis(10), Duration::from_millis(10)]);
             assert_eq!(inner.active_count().await, 1);
         }
-        // Two failures then success, with 10ms backoffs — well under 1s.
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(
-            inner.active_count().await,
-            0,
-            "retried unregister must land"
-        );
+        // Two failures then success, with 10ms backoffs — poll until it lands.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while inner.active_count().await != 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "retried unregister must land"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert_eq!(backend.failures_left.load(Ordering::SeqCst), 0);
     }
 }

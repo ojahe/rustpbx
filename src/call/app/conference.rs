@@ -55,3 +55,36 @@ impl CallApp for ConferenceApp {
         Ok(AppAction::Continue)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::call::app::testing::MockCallStack;
+    use crate::call::domain::CallCommand;
+
+    #[tokio::test]
+    async fn conference_app_answers_and_exits_on_hash_dtmf() {
+        let app = ConferenceApp::new("room-42".to_string(), "1001".to_string());
+        assert_eq!(app.conference_id(), "room-42");
+        let mut stack =
+            MockCallStack::run(Box::new(app), "sip:1001@example.com", "sip:room-42@example.com");
+        stack
+            .assert_cmd(2000, "Accept", |cmd| {
+                matches!(cmd, CallCommand::Answer { .. })
+            })
+            .await;
+        stack.dtmf("1");
+        assert!(
+            stack.next_cmd(150).await.is_none(),
+            "non-# digits must keep the caller in the conference"
+        );
+        stack.dtmf("#");
+        stack
+            .assert_cmd(2000, "Hangup", |cmd| {
+                matches!(cmd, CallCommand::Hangup { .. })
+            })
+            .await;
+        stack.cancel();
+        let _ = stack.join().await;
+    }
+}

@@ -435,6 +435,33 @@ type = "http"
 url = "http://registry-service/lookup"
 ```
 
+### Redis / Valkey
+
+Store registrations in Redis/Valkey so all cluster nodes share one AOR table.
+Each identity (`username@realm`, local realms collapsed to `localhost`) lives in
+a hash `{prefix}locator:aor:{identifier}` with one JSON field per binding.
+Per-identity mutations run as atomic Lua scripts; expiry sweeps, `.invalid`
+WebRTC fallbacks and realm-agnostic identity scans read via `SCAN` + pipelined
+`HGETALL` and delete expired entries with compare-and-delete, so a concurrent
+refresh is never lost. Startup fails fast when the endpoint is unreachable
+(no silent fallback to memory).
+
+```toml
+[proxy.locator]
+type = "redis"
+url = "redis://127.0.0.1:6379/0"   # redis://[[user]:password@]host:port[/db] (rediss:// rejected, front with a TLS proxy)
+prefix = "rustpbx:"                 # optional key prefix, always normalized to end with ':'
+ttl_secs = 3600                     # optional floor (seconds) for the key-level safety TTL
+```
+
+- Key-level safety TTL is derived from the latest binding deadline
+  (`last_modified + expires + grace`) plus a 120s margin and is never shorter
+  than `ttl_secs`.
+- `unregister_with_address` keeps the 5s reconnect-grace guard; the grace-free
+  variants and realm-agnostic per-user removal are supported.
+- `lock_active_registrations*` hold the node-local event lock only (same as the
+  memory backend), not a distributed lock.
+
 ## Locator Webhook
 Trigger notifications when user registration status changes.
 

@@ -16,6 +16,29 @@ mod tests {
     use std::time::Duration;
     use tokio::sync::Notify;
 
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     // ── shared helpers ────────────────────────────────────────────────────────
 
     /// Log of events seen by an app, used to assert execution order.
@@ -26,7 +49,7 @@ mod tests {
     }
 
     fn logged(log: &EventLog) -> Vec<String> {
-        log.lock().unwrap().clone()
+        log.lock().must().clone()
     }
 
     // ── 1. Basic lifecycle ────────────────────────────────────────────────────
@@ -186,7 +209,7 @@ mod tests {
         }
 
         async fn on_exit(&mut self, reason: crate::call::app::ExitReason) -> Result<()> {
-            self.exits.lock().unwrap().push(format!("{reason:?}"));
+            self.exits.lock().must().push(format!("{reason:?}"));
             Ok(())
         }
     }
@@ -212,7 +235,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("loop should exit without error after remote hangup");
+            .must();
         assert_eq!(logged(&exits), vec!["RemoteHangup(None)"]);
     }
 
@@ -270,13 +293,13 @@ mod tests {
 
         tokio::time::timeout(Duration::from_secs(1), entered.notified())
             .await
-            .expect("app should enter before cancellation");
+            .must();
 
         stack.cancel();
         stack
             .join()
             .await
-            .expect("loop should exit without waiting for blocked on_enter");
+            .must();
 
         assert_eq!(exit_count.load(Ordering::SeqCst), 1);
 
@@ -382,7 +405,7 @@ mod tests {
         ) -> Result<AppAction> {
             ctrl.answer().await?;
             ctrl.set_timeout("tick", Duration::from_millis(20));
-            self.log.lock().unwrap().push("enter".into());
+            self.log.lock().must().push("enter".into());
             Ok(AppAction::Continue)
         }
 
@@ -392,7 +415,7 @@ mod tests {
             _ctrl: &mut CallController,
             _ctx: &ApplicationContext,
         ) -> Result<AppAction> {
-            self.log.lock().unwrap().push(format!("timeout:{id}"));
+            self.log.lock().must().push(format!("timeout:{id}"));
             self.fired_count += 1;
             if self.fired_count >= 1 {
                 Ok(AppAction::Hangup {
@@ -454,7 +477,7 @@ mod tests {
             ctrl.answer().await?;
             ctrl.set_timeout("never", Duration::from_millis(20));
             ctrl.cancel_timeout("never"); // immediately suppress
-            self.log.lock().unwrap().push("enter".into());
+            self.log.lock().must().push("enter".into());
             Ok(AppAction::Continue)
         }
 
@@ -464,7 +487,7 @@ mod tests {
             _ctrl: &mut CallController,
             _ctx: &ApplicationContext,
         ) -> Result<AppAction> {
-            self.log.lock().unwrap().push(format!("timeout:{id}"));
+            self.log.lock().must().push(format!("timeout:{id}"));
             Ok(AppAction::Hangup {
                 reason: None,
                 code: None,
@@ -532,7 +555,7 @@ mod tests {
                     initial_digits: String::new(),
                 })
                 .await?;
-            self.log.lock().unwrap().push(format!("collected:{digits}"));
+            self.log.lock().must().push(format!("collected:{digits}"));
             Ok(AppAction::Hangup {
                 reason: None,
                 code: None,
@@ -604,7 +627,7 @@ mod tests {
                     initial_digits: self.seed.clone(),
                 })
                 .await?;
-            self.log.lock().unwrap().push(format!("collected:{digits}"));
+            self.log.lock().must().push(format!("collected:{digits}"));
             Ok(AppAction::Hangup {
                 reason: None,
                 code: None,
@@ -689,7 +712,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("cancelled loop should exit without error");
+            .must();
     }
 
     // ── 9. Transfer sends TransferTarget ─────────────────────────────────────
@@ -747,7 +770,7 @@ mod tests {
             )
             .await;
 
-        stack.join().await.expect("loop exits after transfer");
+        stack.join().await.must();
     }
 
     // ── 10. collect_dtmf with terminator ──────────────────────────────────────
@@ -782,7 +805,7 @@ mod tests {
                     initial_digits: String::new(),
                 })
                 .await?;
-            self.log.lock().unwrap().push(format!("collected:{digits}"));
+            self.log.lock().must().push(format!("collected:{digits}"));
             Ok(AppAction::Hangup {
                 reason: None,
                 code: None,
@@ -901,7 +924,7 @@ mod tests {
                     initial_digits: String::new(),
                 })
                 .await?;
-            self.log.lock().unwrap().push(format!("pin:{digits}"));
+            self.log.lock().must().push(format!("pin:{digits}"));
             Ok(AppAction::Hangup {
                 reason: None,
                 code: None,

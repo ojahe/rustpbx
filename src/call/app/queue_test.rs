@@ -20,6 +20,50 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+    /// Poll `condition` every 10ms until it holds (panics after `timeout_ms`).
+    async fn wait_until(timeout_ms: u64, label: &str, mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        while !condition() {
+            assert!(Instant::now() < deadline, "timed out waiting for {label}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Assert `condition` keeps holding across an observation window, polling
+    /// every 10ms (bounded "nothing may happen" check, no fixed sleep).
+    async fn assert_holds_for(window_ms: u64, label: &str, condition: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_millis(window_ms);
+        loop {
+            assert!(condition(), "invariant violated: {label}");
+            if Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     fn capture_queue_logs() -> (
         MemoryLogWriter,
         tracing::subscriber::DefaultGuard,
@@ -50,7 +94,7 @@ mod tests {
     /// Build a registered-agent [`Location`] for the given SIP URI.
     fn test_location(uri: &str) -> Location {
         Location {
-            aor: Uri::try_from(uri).unwrap(),
+            aor: Uri::try_from(uri).must(),
             expires: 3600,
             ..Default::default()
         }
@@ -130,7 +174,7 @@ mod tests {
         let config: crate::config::Config = toml::from_str(&format!(
             "[proxy]\naddr = \"0.0.0.0\"\n{proxy_settings}"
         ))
-        .unwrap();
+        .must();
         test_context_with_config("caller", "1000", Arc::new(config))
     }
 
@@ -280,7 +324,7 @@ mod tests {
             })
             .await;
 
-        let hold_cmd = stack.next_cmd(2000).await.expect("hold music Play");
+        let hold_cmd = stack.next_cmd(2000).await.must();
         let hold_tid = play_track_id(&hold_cmd);
 
         // Hold music completed with a matching track id → restarted.
@@ -311,11 +355,11 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |cmd| matches!(cmd, CallCommand::Answer { .. }))
             .await;
-        let hold_cmd = stack.next_cmd(2000).await.expect("queue hold music");
+        let hold_cmd = stack.next_cmd(2000).await.must();
         assert_eq!(play_path(&hold_cmd), "sounds/hold_music.wav");
 
         stack.custom("dial_next_agent", serde_json::json!({}));
-        let dial_cmd = stack.next_cmd(2000).await.expect("first agent INVITE");
+        let dial_cmd = stack.next_cmd(2000).await.must();
         let first_leg = match dial_cmd {
             CallCommand::LegAdd { leg_id, .. } => leg_id,
             other => panic!("expected agent leg, got {other:?}"),
@@ -343,11 +387,11 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |cmd| matches!(cmd, CallCommand::Answer { .. }))
             .await;
-        let hold_cmd = stack.next_cmd(2000).await.expect("queue hold music");
+        let hold_cmd = stack.next_cmd(2000).await.must();
         assert_eq!(play_path(&hold_cmd), "sounds/hold_music.wav");
 
         stack.custom("dial_next_agent", serde_json::json!({}));
-        let dial_cmd = stack.next_cmd(2000).await.expect("first agent INVITE");
+        let dial_cmd = stack.next_cmd(2000).await.must();
         let first_leg = match dial_cmd {
             CallCommand::LegAdd { leg_id, .. } => leg_id,
             other => panic!("expected agent leg, got {other:?}"),
@@ -356,7 +400,7 @@ mod tests {
         stack.custom("agent_ringing", serde_json::json!({
             "leg_id": first_leg,
         }));
-        let ringback_cmd = stack.next_cmd(2000).await.expect("agent ringback");
+        let ringback_cmd = stack.next_cmd(2000).await.must();
         assert_eq!(play_path(&ringback_cmd), crate::call::DEFAULT_QUEUE_HOLD_AUDIO);
         assert!(
             matches!(&ringback_cmd, CallCommand::Play { options: Some(options), .. }
@@ -376,7 +420,7 @@ mod tests {
         stack.custom("agent_busy", serde_json::json!({
             "leg_id": first_leg,
         }));
-        let resumed_hold = stack.next_cmd(2000).await.expect("queue hold music resumes");
+        let resumed_hold = stack.next_cmd(2000).await.must();
         assert_eq!(play_path(&resumed_hold), "sounds/hold_music.wav");
         stack
             .assert_cmd(2000, "second agent INVITE", |cmd| {
@@ -399,14 +443,14 @@ mod tests {
             stack
                 .assert_cmd(2000, "Answer", |cmd| matches!(cmd, CallCommand::Answer { .. }))
                 .await;
-            let _ = stack.next_cmd(2000).await.expect("queue hold music");
+            let _ = stack.next_cmd(2000).await.must();
             stack.custom("dial_next_agent", serde_json::json!({}));
-            let leg_id = match stack.next_cmd(2000).await.expect("agent INVITE") {
-                CallCommand::LegAdd { leg_id, .. } => leg_id.expect("agent leg ID"),
+            let leg_id = match stack.next_cmd(2000).await.must() {
+                CallCommand::LegAdd { leg_id, .. } => leg_id.must(),
                 other => panic!("expected agent leg, got {other:?}"),
             };
             stack.custom("agent_ringing", serde_json::json!({ "leg_id": leg_id }));
-            let ringback = stack.next_cmd(2000).await.expect("agent ringback");
+            let ringback = stack.next_cmd(2000).await.must();
             assert!(matches!(&ringback, CallCommand::Play { options: Some(options), .. }
                 if options.loop_playback));
             let ringback_track = play_track_id(&ringback);
@@ -420,7 +464,7 @@ mod tests {
                         matches!(cmd, CallCommand::Bridge { .. })
                     })
                     .await;
-                stack.join().await.expect("connected queue exits");
+                stack.join().await.must();
             } else {
                 stack.timeout("agent_ring_timeout");
                 stack
@@ -428,7 +472,7 @@ mod tests {
                         matches!(cmd, CallCommand::LegRemove { leg_id: removed, .. } if removed == &leg_id)
                     })
                     .await;
-                let hold = stack.next_cmd(2000).await.expect("hold replaces ringback");
+                let hold = stack.next_cmd(2000).await.must();
                 assert_eq!(play_path(&hold), "sounds/hold_music.wav");
                 stack
                     .assert_cmd(2000, "next agent INVITE", |cmd| {
@@ -457,9 +501,9 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |cmd| matches!(cmd, CallCommand::Answer { .. }))
             .await;
-        let _ = stack.next_cmd(2000).await.expect("queue hold music");
+        let _ = stack.next_cmd(2000).await.must();
         stack.custom("dial_next_agent", serde_json::json!({}));
-        let dial_cmd = stack.next_cmd(2000).await.expect("agent INVITE");
+        let dial_cmd = stack.next_cmd(2000).await.must();
         let leg_id = match dial_cmd {
             CallCommand::LegAdd { leg_id, .. } => leg_id,
             other => panic!("expected agent leg, got {other:?}"),
@@ -469,7 +513,7 @@ mod tests {
             .assert_cmd(2000, "fallback hangup", |cmd| matches!(cmd, CallCommand::Hangup(_)))
             .await;
 
-        stack.join().await.unwrap();
+        stack.join().await.must();
     }
 
     // ── 6. Remote hangup during queue ──
@@ -502,7 +546,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("should exit cleanly on remote hangup");
+            .must();
     }
 
     // ── 7. Queue with external agent connected event ──
@@ -547,7 +591,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("should exit after agent connected");
+            .must();
     }
 
     // ── 8. Queue with agent busy event - retry next agent ──
@@ -604,7 +648,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("should exit after agent connected");
+            .must();
     }
 
     // ── 9. Queue with all agents busy - fallback ──
@@ -647,7 +691,7 @@ mod tests {
         let mut plan = build_simple_queue();
         plan.dial_strategy = Some(DialStrategy::Sequential(vec![]));
         plan.fallback = Some(QueueFallbackAction::Redirect {
-            target: Uri::try_from("sip:backup@example.com").unwrap(),
+            target: Uri::try_from("sip:backup@example.com").must(),
         });
 
         let mut stack = MockCallStack::run(
@@ -665,7 +709,7 @@ mod tests {
             )
             .await;
 
-        stack.join().await.expect("should exit after redirect");
+        stack.join().await.must();
     }
 
     // ── 11. Queue with queue-to-queue fallback (via Transfer endpoint) ──
@@ -693,7 +737,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("should exit after queue transfer");
+            .must();
     }
 
     // ── 12. Queue with no hold music configured ──
@@ -829,7 +873,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("should exit after agent connected");
+            .must();
     }
 
     /// Test agent ring timeout handling (origin/0.5.1 semantics: the
@@ -852,11 +896,11 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .update_presence("agent-001", PresenceState::Idle)
             .await
-            .unwrap();
+            .must();
 
         // Build queue config with short ring timeout
         let mut config = build_simple_queue_config();
@@ -890,13 +934,18 @@ mod tests {
             })
             .await;
 
-        // Let the dial settle, then trigger the ring timeout
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Trigger the ring timeout: the handler emits the no-answer notify and
+        // cancels the ringing leg.
         stack.timeout("agent_ring_timeout");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-
-        // Drain any pending commands (the timeout handler may send multiple)
-        let cmds = stack.drain_cmds();
+        let cmds = stack
+            .drain_cmds_until(Duration::from_secs(2), "ring-timeout commands", |cmds| {
+                cmds.iter()
+                    .any(|c| matches!(c, CallCommand::InjectAppEvent { .. }))
+                    && cmds
+                        .iter()
+                        .any(|c| matches!(c, CallCommand::LegRemove { .. }))
+            })
+            .await;
 
         // Should have NotifyEvent for no-answer
         let has_no_answer = cmds
@@ -920,7 +969,7 @@ mod tests {
 
         // After a ring timeout the agent must be released back to Idle
         // (immediately schedulable — no-answer no longer costs a cooldown).
-        let agent = registry.get_agent("agent-001").await.unwrap();
+        let agent = registry.get_agent("agent-001").await.must();
         assert!(
             matches!(agent.presence, PresenceState::Idle),
             "ring timeout must release the agent to Idle, got {:?}",
@@ -953,7 +1002,7 @@ mod tests {
         // media (the caller stays unanswered so the busy outcome reaches
         // them as a final response).
         // Play the busy prompt since no agents resolved
-        let busy_cmd = stack.next_cmd(2000).await.expect("busy prompt Play");
+        let busy_cmd = stack.next_cmd(2000).await.must();
 
         stack.audio_complete(play_track_id(&busy_cmd));
 
@@ -964,7 +1013,7 @@ mod tests {
             })
             .await;
 
-        stack.join().await.expect("should complete successfully");
+        stack.join().await.must();
     }
 
     fn build_queue_config_with_prompts() -> QueueConfig {
@@ -996,7 +1045,7 @@ mod tests {
         stack
             .assert_cmd(2000, "LegAdd", |c| matches!(c, CallCommand::LegAdd { .. }))
             .await;
-        let transfer_cmd = stack.next_cmd(2000).await.expect("transfer prompt Play");
+        let transfer_cmd = stack.next_cmd(2000).await.must();
         assert!(
             play_path(&transfer_cmd).ends_with("queue-transfer-zh.wav"),
             "expected the ZH transfer prompt"
@@ -1020,7 +1069,7 @@ mod tests {
                 matches!(c, CallCommand::Unhold { leg_id } if leg_id.as_str() == "caller")
             })
             .await;
-        let service_cmd = stack.next_cmd(2000).await.expect("service prompt Play");
+        let service_cmd = stack.next_cmd(2000).await.must();
         assert!(
             play_path(&service_cmd).ends_with("queue-service-zh.wav"),
             "expected the ZH service prompt"
@@ -1045,7 +1094,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("should exit after service prompt");
+            .must();
     }
 
     #[tokio::test]
@@ -1069,12 +1118,12 @@ mod tests {
         stack
             .assert_cmd(2000, "LegAdd", |c| matches!(c, CallCommand::LegAdd { .. }))
             .await;
-        let transfer_cmd = stack.next_cmd(2000).await.expect("transfer prompt Play");
+        let transfer_cmd = stack.next_cmd(2000).await.must();
         let transfer_tid = play_track_id(&transfer_cmd);
 
         // Prompt finishes while the agent is still ringing → hold music resumes.
         stack.audio_complete(transfer_tid);
-        let hold_cmd = stack.next_cmd(2000).await.expect("hold music resume Play");
+        let hold_cmd = stack.next_cmd(2000).await.must();
         assert!(
             play_path(&hold_cmd).ends_with("hold_music.wav"),
             "hold music must resume after the transfer prompt"
@@ -1093,14 +1142,14 @@ mod tests {
                 matches!(c, CallCommand::Unhold { leg_id } if leg_id.as_str() == "caller")
             })
             .await;
-        let service_cmd = stack.next_cmd(2000).await.expect("service prompt Play");
+        let service_cmd = stack.next_cmd(2000).await.must();
         let service_tid = play_track_id(&service_cmd);
         stack.audio_complete(service_tid);
 
         stack
             .join()
             .await
-            .expect("should exit after service prompt");
+            .must();
     }
 
     #[tokio::test]
@@ -1153,7 +1202,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("should exit immediately without a service prompt");
+            .must();
     }
 
     #[tokio::test]
@@ -1193,7 +1242,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("should exit after agent connected");
+            .must();
     }
 
     #[tokio::test]
@@ -1219,7 +1268,7 @@ mod tests {
 
         stack.custom("all_agents_busy", serde_json::json!({}));
 
-        let busy_cmd = stack.next_cmd(2000).await.expect("busy prompt Play");
+        let busy_cmd = stack.next_cmd(2000).await.must();
         stack.audio_complete(play_track_id(&busy_cmd));
 
         stack
@@ -1255,7 +1304,7 @@ mod tests {
             })
             .await;
         // First originate starts the pre-connect transfer prompt.
-        let transfer_cmd = stack.next_cmd(2000).await.expect("transfer prompt Play");
+        let transfer_cmd = stack.next_cmd(2000).await.must();
         assert!(play_is_side_only(&transfer_cmd));
 
         stack.custom("agent_busy", serde_json::json!({}));
@@ -1273,7 +1322,7 @@ mod tests {
 
         stack.custom("agent_busy", serde_json::json!({}));
 
-        let busy_cmd = stack.next_cmd(2000).await.expect("busy prompt Play");
+        let busy_cmd = stack.next_cmd(2000).await.must();
         stack.audio_complete(play_track_id(&busy_cmd));
 
         stack
@@ -1308,7 +1357,7 @@ mod tests {
         stack
             .assert_cmd(2000, "LegAdd", |c| matches!(c, CallCommand::LegAdd { .. }))
             .await;
-        let transfer_cmd = stack.next_cmd(2000).await.expect("transfer prompt Play");
+        let transfer_cmd = stack.next_cmd(2000).await.must();
         assert!(
             play_path(&transfer_cmd).ends_with("queue-transfer-en.wav"),
             "expected the EN transfer prompt"
@@ -1327,7 +1376,7 @@ mod tests {
                 matches!(c, CallCommand::Unhold { leg_id } if leg_id.as_str() == "caller")
             })
             .await;
-        let service_cmd = stack.next_cmd(2000).await.expect("service prompt Play");
+        let service_cmd = stack.next_cmd(2000).await.must();
         assert!(
             play_path(&service_cmd).ends_with("queue-service-en.wav"),
             "expected the EN service prompt"
@@ -1338,7 +1387,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("should exit after english service prompt");
+            .must();
     }
 
     #[tokio::test]
@@ -1371,13 +1420,13 @@ mod tests {
             })
             .await;
 
-        let busy_cmd = stack.next_cmd(2000).await.expect("busy prompt Play");
+        let busy_cmd = stack.next_cmd(2000).await.must();
         stack.audio_complete(play_track_id(&busy_cmd));
 
         stack
             .assert_cmd(2000, "Hangup", |c| matches!(c, CallCommand::Hangup(_)))
             .await;
-        stack.join().await.unwrap();
+        stack.join().await.must();
         assert_queue_log_call(
             &logs,
             "call-timeout-1",
@@ -1432,7 +1481,7 @@ mod tests {
         stack.custom("agent_no_answer", serde_json::json!({}));
 
         // Should play no-answer prompt (not busy prompt)
-        let na_cmd = stack.next_cmd(2000).await.expect("no-answer prompt Play");
+        let na_cmd = stack.next_cmd(2000).await.must();
         stack.audio_complete(play_track_id(&na_cmd));
 
         stack
@@ -1483,7 +1532,7 @@ mod tests {
         stack.custom("agent_busy", serde_json::json!({}));
 
         // Last one was busy, so should play busy prompt
-        let busy_cmd = stack.next_cmd(2000).await.expect("busy prompt Play");
+        let busy_cmd = stack.next_cmd(2000).await.must();
         stack.audio_complete(play_track_id(&busy_cmd));
 
         stack
@@ -1556,7 +1605,7 @@ mod tests {
             let cmd = stack
                 .next_cmd(2000)
                 .await
-                .expect("no-answer prompt Play");
+                .must();
             if matches!(cmd, CallCommand::LegRemove { .. }) {
                 continue;
             }
@@ -1595,18 +1644,18 @@ mod tests {
             .await;
 
         // Should originate calls to ALL agents in parallel
-        let cmd0 = stack.next_cmd(2000).await.expect("LegAdd for agent1");
+        let cmd0 = stack.next_cmd(2000).await.must();
         let leg_id_0 = match &cmd0 {
             CallCommand::LegAdd { leg_id, .. } => {
-                leg_id.clone().expect("LegAdd should have leg_id")
+                leg_id.clone().must()
             }
             _ => panic!("expected LegAdd, got {cmd0:?}"),
         };
 
-        let cmd1 = stack.next_cmd(2000).await.expect("LegAdd for agent2");
+        let cmd1 = stack.next_cmd(2000).await.must();
         let leg_id_1 = match &cmd1 {
             CallCommand::LegAdd { leg_id, .. } => {
-                leg_id.clone().expect("LegAdd should have leg_id")
+                leg_id.clone().must()
             }
             _ => panic!("expected LegAdd, got {cmd1:?}"),
         };
@@ -1627,7 +1676,7 @@ mod tests {
 
         // Bridging replaces hold music; only the losing agent needs cleanup.
         // Should cancel agent 2's leg via LegRemove (NOT agent 1's leg)
-        let remove = stack.next_cmd(2000).await.expect("LegRemove");
+        let remove = stack.next_cmd(2000).await.must();
         match &remove {
             CallCommand::LegRemove { leg_id, .. } => {
                 assert_eq!(
@@ -1643,7 +1692,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("should exit after agent connected (parallel)");
+            .must();
     }
 
     #[tokio::test]
@@ -1672,19 +1721,19 @@ mod tests {
             .await;
 
         // Should originate calls to both agents
-        let cmd0 = stack.next_cmd(2000).await.expect("LegAdd for agent1");
+        let cmd0 = stack.next_cmd(2000).await.must();
         let leg_id_0 = match &cmd0 {
             CallCommand::LegAdd { target, leg_id, .. } => {
                 assert_eq!(target, "sip:agent1@example.com");
-                leg_id.clone().expect("LegAdd should have leg_id")
+                leg_id.clone().must()
             }
             other => panic!("expected LegAdd, got {other:?}"),
         };
-        let cmd1 = stack.next_cmd(2000).await.expect("LegAdd for agent2");
+        let cmd1 = stack.next_cmd(2000).await.must();
         let leg_id_1 = match &cmd1 {
             CallCommand::LegAdd { target, leg_id, .. } => {
                 assert_eq!(target, "sip:agent2@example.com");
-                leg_id.clone().expect("LegAdd should have leg_id")
+                leg_id.clone().must()
             }
             other => panic!("expected LegAdd, got {other:?}"),
         };
@@ -1740,7 +1789,7 @@ mod tests {
             })
             .await;
 
-        let first = stack.next_cmd(2000).await.expect("first parallel LegAdd");
+        let first = stack.next_cmd(2000).await.must();
         let first_leg = match first {
             CallCommand::LegAdd {
                 leg_id: Some(leg_id),
@@ -1748,7 +1797,7 @@ mod tests {
             } => leg_id,
             other => panic!("expected first LegAdd, got {other:?}"),
         };
-        let second = stack.next_cmd(2000).await.expect("second parallel LegAdd");
+        let second = stack.next_cmd(2000).await.must();
         let second_leg = match second {
             CallCommand::LegAdd {
                 leg_id: Some(leg_id),
@@ -1786,7 +1835,7 @@ mod tests {
         let mut stack = MockCallStack::run(Box::new(QueueApp::new(plan, config)), "caller", "1000");
 
         // No agents → busy prompt is none → final destination prompt
-        let final_cmd = stack.next_cmd(2000).await.expect("final prompt Play");
+        let final_cmd = stack.next_cmd(2000).await.must();
 
         // Final prompt audio completes → fallback (hangup)
         stack.audio_complete(play_track_id(&final_cmd));
@@ -1794,7 +1843,7 @@ mod tests {
             .assert_cmd(2000, "Hangup", |c| matches!(c, CallCommand::Hangup(_)))
             .await;
 
-        stack.join().await.unwrap();
+        stack.join().await.must();
     }
 
     // ── Escalation ──
@@ -1837,7 +1886,7 @@ mod tests {
             .assert_cmd(2000, "Hold", |c| matches!(c, CallCommand::Play { .. }))
             .await;
         stack.custom("dial_next_agent", serde_json::json!({}));
-        let primary_cmd = stack.next_cmd(2000).await.expect("primary agent INVITE");
+        let primary_cmd = stack.next_cmd(2000).await.must();
         let primary_leg = match &primary_cmd {
             CallCommand::LegAdd { leg_id, target, .. }
                 if target.to_string().contains("agent1@example.com") =>
@@ -1855,7 +1904,7 @@ mod tests {
             "escalation must be SKIPPED while the primary leg is ringing"
         );
         assert!(
-            registry.escalation_calls.lock().unwrap().is_empty(),
+            registry.escalation_calls.lock().must().is_empty(),
             "a skipped check must not reach the registry"
         );
 
@@ -1898,7 +1947,7 @@ mod tests {
 
         // The registry saw exactly one escalation resolve with the right
         // skill group and the non-fair flag propagated.
-        let calls = registry.escalation_calls.lock().unwrap().clone();
+        let calls = registry.escalation_calls.lock().must().clone();
         assert_eq!(calls.len(), 1, "exactly one escalation resolve");
         assert_eq!(calls[0].0, "skill-group:support");
         assert_eq!(calls[0].1, vec!["support2".to_string()]);
@@ -2007,7 +2056,7 @@ mod tests {
             if self.resolve_uris.is_empty() {
                 return None;
             }
-            let mut n = self.resolve_calls.lock().unwrap();
+            let mut n = self.resolve_calls.lock().must();
             let idx = (*n).min(self.resolve_uris.len() - 1);
             *n += 1;
             Some(self.resolve_uris[idx].clone())
@@ -2040,7 +2089,7 @@ mod tests {
         async fn release_call(&self, agent_id: &str, call_id: &str) -> bool {
             self.release_requests
                 .lock()
-                .unwrap()
+                .must()
                 .push((agent_id.to_owned(), call_id.to_owned()));
             false
         }
@@ -2094,7 +2143,7 @@ mod tests {
         ) -> Vec<String> {
             self.resolve_targets
                 .lock()
-                .unwrap()
+                .must()
                 .push(target_uri.to_string());
             if let Some(uris) = self.next_resolve_uris() {
                 return uris;
@@ -2116,7 +2165,7 @@ mod tests {
             priority: i32,
             excluded_agent_ids: &[String],
         ) -> Vec<String> {
-            self.retry_resolves.lock().unwrap().push((
+            self.retry_resolves.lock().must().push((
                 target_uri.to_string(),
                 call_id.to_string(),
                 priority,
@@ -2149,16 +2198,16 @@ mod tests {
             include_primary: bool,
             excluded_agent_ids: &[String],
         ) -> Vec<String> {
-            self.escalation_calls.lock().unwrap().push((
+            self.escalation_calls.lock().must().push((
                 primary_target_uri.to_string(),
                 add_group_ids.to_vec(),
                 fair,
             ));
             self.escalation_include_primary
                 .lock()
-                .unwrap()
+                .must()
                 .push(include_primary);
-            let calls = self.escalation_calls.lock().unwrap().len();
+            let calls = self.escalation_calls.lock().must().len();
             self.escalation_uris
                 .get(calls - 1)
                 .cloned()
@@ -2181,20 +2230,20 @@ mod tests {
         ) {
             self.fifo_registers
                 .lock()
-                .unwrap()
+                .must()
                 .push((queue_id.to_string(), call_id.to_string(), priority));
             self.fifo_callers
                 .lock()
-                .unwrap()
+                .must()
                 .push(caller.to_string());
         }
 
         async fn fifo_begin_dispatch(&self, call_id: &str) {
-            self.fifo_begins.lock().unwrap().push(call_id.to_string());
+            self.fifo_begins.lock().must().push(call_id.to_string());
         }
 
         async fn fifo_release_dispatch(&self, call_id: &str) {
-            self.fifo_releases.lock().unwrap().push(call_id.to_string());
+            self.fifo_releases.lock().must().push(call_id.to_string());
         }
 
         async fn notify_call_abandoned(
@@ -2204,7 +2253,7 @@ mod tests {
             waited_secs: u64,
             _skill_groups: &[String],
         ) {
-            self.abandoned.lock().unwrap().push((
+            self.abandoned.lock().must().push((
                 call_id.to_string(),
                 queue_id.to_string(),
                 waited_secs,
@@ -2214,12 +2263,12 @@ mod tests {
         async fn notify_group_switch(&self, _call_id: &str, from_group: &str, to_group: &str) {
             self.group_switches
                 .lock()
-                .unwrap()
+                .must()
                 .push((from_group.to_string(), to_group.to_string()));
         }
 
         async fn notify_call_timeout(&self, call_id: &str, queue_id: &str, waited_secs: u64) {
-            self.timeouts.lock().unwrap().push((
+            self.timeouts.lock().must().push((
                 call_id.to_string(),
                 queue_id.to_string(),
                 waited_secs,
@@ -2234,7 +2283,7 @@ mod tests {
             waited_secs: u64,
             dtmf_key: &str,
         ) {
-            self.callbacks.lock().unwrap().push((
+            self.callbacks.lock().must().push((
                 call_id.to_string(),
                 queue_id.to_string(),
                 caller.to_string(),
@@ -2250,7 +2299,7 @@ mod tests {
             reason: &str,
             action: &str,
         ) {
-            self.fallbacks.lock().unwrap().push((
+            self.fallbacks.lock().must().push((
                 call_id.to_string(),
                 queue_id.to_string(),
                 reason.to_string(),
@@ -2264,7 +2313,7 @@ mod tests {
             call_id: &str,
             policy: Option<&crate::call::app::agent_registry::AgentRingPolicy>,
         ) -> crate::call::app::agent_registry::AgentRejectOutcome {
-            self.rejects.lock().unwrap().push((
+            self.rejects.lock().must().push((
                 agent_id.to_string(),
                 call_id.to_string(),
                 policy.is_some(),
@@ -2278,7 +2327,7 @@ mod tests {
             &self,
             info: &crate::call::app::agent_registry::AssignFailedAlert,
         ) {
-            self.assign_alerts.lock().unwrap().push(info.clone());
+            self.assign_alerts.lock().must().push(info.clone());
         }
     }
 
@@ -2326,7 +2375,7 @@ mod tests {
             .assert_cmd(2000, "Hold", |c| matches!(c, CallCommand::Play { .. }))
             .await;
         stack.custom("dial_next_agent", serde_json::json!({}));
-        let primary_cmd = stack.next_cmd(2000).await.expect("primary agent INVITE");
+        let primary_cmd = stack.next_cmd(2000).await.must();
         let primary_leg = match &primary_cmd {
             CallCommand::LegAdd { leg_id, target, .. }
                 if target.to_string().contains("agent1@example.com") =>
@@ -2344,7 +2393,7 @@ mod tests {
             "escalation must be SKIPPED while the primary leg is ringing"
         );
         assert!(
-            registry.escalation_calls.lock().unwrap().is_empty(),
+            registry.escalation_calls.lock().must().is_empty(),
             "a skipped check must not reach the registry"
         );
 
@@ -2385,7 +2434,7 @@ mod tests {
         );
 
         // The addon saw the fair union resolve with the primary group + step.
-        let calls = registry.escalation_calls.lock().unwrap().clone();
+        let calls = registry.escalation_calls.lock().must().clone();
         assert_eq!(calls.len(), 1, "exactly one escalation resolve");
         assert_eq!(calls[0].0, "skill-group:support");
         assert_eq!(calls[0].1, vec!["support_l2".to_string()]);
@@ -2439,7 +2488,7 @@ mod tests {
             .assert_cmd(2000, "Hold", |c| matches!(c, CallCommand::Play { .. }))
             .await;
         stack.custom("dial_next_agent", serde_json::json!({}));
-        let primary_cmd = stack.next_cmd(2000).await.expect("primary agent INVITE");
+        let primary_cmd = stack.next_cmd(2000).await.must();
         let primary_leg = match &primary_cmd {
             CallCommand::LegAdd { leg_id, .. } => leg_id.clone(),
             other => panic!("expected primary agent leg, got {other:?}"),
@@ -2452,7 +2501,7 @@ mod tests {
             "escalation must be SKIPPED while the primary leg is ringing"
         );
         assert!(
-            registry.escalation_calls.lock().unwrap().is_empty(),
+            registry.escalation_calls.lock().must().is_empty(),
             "a skipped check must not reach the registry"
         );
 
@@ -2492,7 +2541,7 @@ mod tests {
             "escalation must not re-check after the last step triggered"
         );
         assert_eq!(
-            registry.escalation_calls.lock().unwrap().len(),
+            registry.escalation_calls.lock().must().len(),
             1,
             "no additional escalation resolves after the timeline is done"
         );
@@ -2539,13 +2588,13 @@ mod tests {
             .assert_cmd(2000, "Hold", |c| matches!(c, CallCommand::Play { .. }))
             .await;
         stack.custom("dial_next_agent", serde_json::json!({}));
-        let primary_cmd = stack.next_cmd(2000).await.expect("primary agent INVITE");
+        let primary_cmd = stack.next_cmd(2000).await.must();
         let primary_leg = match primary_cmd {
             CallCommand::LegAdd { leg_id, .. } => leg_id,
             other => panic!("expected primary agent leg, got {other:?}"),
         };
         stack.custom("agent_ringing", serde_json::json!({ "leg_id": primary_leg }));
-        let ringback = stack.next_cmd(2000).await.expect("agent ringback");
+        let ringback = stack.next_cmd(2000).await.must();
         assert_eq!(play_path(&ringback), crate::call::DEFAULT_QUEUE_HOLD_AUDIO);
 
         // Replace escalation fires while the primary leg is RINGING: the
@@ -2557,7 +2606,7 @@ mod tests {
             "replace escalation must be SKIPPED while the primary leg is ringing"
         );
         assert!(
-            registry.escalation_calls.lock().unwrap().is_empty(),
+            registry.escalation_calls.lock().must().is_empty(),
             "a skipped check must not reach the registry"
         );
 
@@ -2595,7 +2644,7 @@ mod tests {
             "replace escalation must not re-dial the removed primary"
         );
         assert_eq!(
-            registry.escalation_calls.lock().unwrap().len(),
+            registry.escalation_calls.lock().must().len(),
             1,
             "exactly one union resolve for the replace step"
         );
@@ -2805,25 +2854,28 @@ mod tests {
 
         // Dwell elapsed → fire the escalation check.
         stack.timeout("escalation_check");
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        wait_until(2000, "overflow stage switch", || {
+            registry.group_switches.lock().must().len() == 1
+        })
+        .await;
         // Consume pending commands (records UpdateQueueMeta, skips it).
         stack.drain_cmds();
 
         // Dispatcher saw the paired switch (primary → overflow stage).
         assert_eq!(
-            registry.group_switches.lock().unwrap().clone(),
+            registry.group_switches.lock().must().clone(),
             vec![("support".to_string(), "support_l2".to_string())],
             "sequential switch must notify the dispatcher (from, to)"
         );
         // Resolution dials ONLY the new group — the previous stage is left.
         assert_eq!(
-            registry.escalation_include_primary.lock().unwrap().clone(),
+            registry.escalation_include_primary.lock().must().clone(),
             vec![false],
             "sequential resolve must exclude the primary group"
         );
         // Session meta now reports the newly joined group.
         assert_eq!(
-            stack.queue_meta_updates.lock().unwrap().clone(),
+            stack.queue_meta_updates.lock().must().clone(),
             vec![(None, None, Some("support_l2".to_string()))],
             "UpdateQueueMeta must move the session to the overflow group"
         );
@@ -2905,9 +2957,12 @@ mod tests {
             .await;
 
         stack.timeout("escalation_check");
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        wait_until(2000, "first switch (support → stage_b)", || {
+            registry.group_switches.lock().must().len() == 1
+        })
+        .await;
         assert_eq!(
-            registry.group_switches.lock().unwrap().len(),
+            registry.group_switches.lock().must().len(),
             1,
             "first switch (support → stage_b)"
         );
@@ -2916,16 +2971,14 @@ mod tests {
         // may switch. (Entry-relative timing would switch here — that is the
         // regression this test forbids.)
         stack.timeout("escalation_check");
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        assert_eq!(
-            registry.group_switches.lock().unwrap().len(),
-            1,
-            "stage timer reset — no immediate second switch"
-        );
+        assert_holds_for(150, "stage timer reset — no immediate second switch", || {
+            registry.group_switches.lock().must().len() == 1
+        })
+        .await;
         // current_group moved to stage_b; wait retention polls resolve THAT.
         assert_eq!(
-            registry.resolve_targets.lock().unwrap().last().is_none()
-                || registry.resolve_targets.lock().unwrap().is_empty(),
+            registry.resolve_targets.lock().must().last().is_none()
+                || registry.resolve_targets.lock().must().is_empty(),
             true,
             "precondition: nothing polled yet"
         );
@@ -2965,12 +3018,23 @@ mod tests {
 
         // Switch to stage_b.
         stack.timeout("escalation_check");
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        wait_until(2000, "switch to stage_b", || {
+            registry.group_switches.lock().must().len() == 1
+        })
+        .await;
 
         // Wait-retention poll after the switch.
         stack.timeout("queue_retry");
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        let targets = registry.resolve_targets.lock().unwrap().clone();
+        wait_until(2000, "retention poll targets stage_b", || {
+            registry
+                .resolve_targets
+                .lock()
+                .must()
+                .iter()
+                .any(|t| t == "skill-group:stage_b")
+        })
+        .await;
+        let targets = registry.resolve_targets.lock().must().clone();
         assert!(
             targets.iter().any(|t| t == "skill-group:stage_b"),
             "retention poll must target the CURRENT stage group, got {targets:?}"
@@ -3030,9 +3094,12 @@ mod tests {
         // Trigger the escalation: the widened union resolves EMPTY — the step
         // is consumed, the timer stops, and NO leg is dialed from it.
         stack.timeout("escalation_check");
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        wait_until(2000, "escalation fired", || {
+            registry.escalation_calls.lock().must().len() == 1
+        })
+        .await;
         assert_eq!(
-            registry.escalation_calls.lock().unwrap().len(),
+            registry.escalation_calls.lock().must().len(),
             1,
             "escalation fired exactly once"
         );
@@ -3040,7 +3107,7 @@ mod tests {
             registry
                 .escalation_include_primary
                 .lock()
-                .unwrap()
+                .must()
                 .first()
                 .copied()
                 .unwrap_or(false),
@@ -3065,13 +3132,13 @@ mod tests {
                 None => break,
             }
         }
-        let dial = dial.expect("overflow agent must be offered from the escalated group");
+        let dial = dial.must();
         assert!(
             matches!(&dial, CallCommand::LegAdd { target, .. }
                 if target.contains("l2agent@example.com")),
             "wait retention must dial the escalated overflow group's agent, got {dial:?}"
         );
-        let targets = registry.resolve_targets.lock().unwrap().clone();
+        let targets = registry.resolve_targets.lock().must().clone();
         assert!(
             targets.iter().any(|t| t == "skill-group:support_l2"),
             "retention poll must widen to the escalated overflow group, got {targets:?}"
@@ -3139,8 +3206,8 @@ mod tests {
                 }
             })
             .await
-            .expect("overflow offer");
-            let resolves = registry.resolve_targets.lock().unwrap().len();
+            .must();
+            let resolves = registry.resolve_targets.lock().must().len();
             stack.timeout("queue_retry");
             stack.timeout("escalation_check");
             assert!(
@@ -3148,12 +3215,12 @@ mod tests {
                 "{mode:?}: an offer before 180 must remain the only leg"
             );
             assert_eq!(
-                registry.escalation_calls.lock().unwrap().len(),
+                registry.escalation_calls.lock().must().len(),
                 1,
                 "{mode:?}: no second reservation"
             );
             assert_eq!(
-                registry.resolve_targets.lock().unwrap().len(),
+                registry.resolve_targets.lock().must().len(),
                 resolves,
                 "{mode:?}: retry must not resolve while dialing"
             );
@@ -3220,7 +3287,7 @@ mod tests {
         stack
             .assert_cmd(2000, "answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let hold = stack.next_cmd(2000).await.expect("hold music");
+        let hold = stack.next_cmd(2000).await.must();
         stack.custom("dial_next_agent", serde_json::json!({}));
         stack
             .assert_cmd(2000, "primary INVITE", |c| {
@@ -3228,23 +3295,23 @@ mod tests {
             })
             .await;
         stack.audio_complete(play_track_id(&hold));
-        let comfort = stack.next_cmd(2000).await.expect("comfort prompt");
+        let comfort = stack.next_cmd(2000).await.must();
         assert_eq!(play_path(&comfort), "comfort.wav");
         stack.audio_complete(play_track_id(&comfort));
         let hold = stack
             .next_cmd(2000)
             .await
-            .expect("hold resumes after comfort");
+            .must();
         assert_eq!(play_path(&hold), "sounds/hold_music.wav");
-        let resolves = registry.resolve_targets.lock().unwrap().len();
+        let resolves = registry.resolve_targets.lock().must().len();
         stack.timeout("queue_retry");
         stack.timeout("escalation_check");
         assert!(
             stack.next_cmd(200).await.is_none(),
             "comfort playback must preserve the only in-flight leg"
         );
-        assert_eq!(registry.resolve_targets.lock().unwrap().len(), resolves);
-        assert!(registry.escalation_calls.lock().unwrap().is_empty());
+        assert_eq!(registry.resolve_targets.lock().must().len(), resolves);
+        assert!(registry.escalation_calls.lock().must().is_empty());
         stack.cancel();
         let _ = stack.join().await;
     }
@@ -3344,7 +3411,7 @@ mod tests {
             .assert_cmd(2000, "Hold", |c| matches!(c, CallCommand::Play { .. }))
             .await;
         stack.custom("dial_next_agent", serde_json::json!({}));
-        let primary_cmd = stack.next_cmd(2000).await.expect("primary agent INVITE");
+        let primary_cmd = stack.next_cmd(2000).await.must();
         let primary_leg = match &primary_cmd {
             CallCommand::LegAdd { leg_id, .. } => leg_id.clone(),
             other => panic!("expected primary agent leg, got {other:?}"),
@@ -3360,11 +3427,11 @@ mod tests {
             "sequential stage switch must be SKIPPED while the agent leg is ringing"
         );
         assert!(
-            registry.group_switches.lock().unwrap().is_empty(),
+            registry.group_switches.lock().must().is_empty(),
             "no group switch may happen while the offer is in flight"
         );
         assert!(
-            registry.escalation_calls.lock().unwrap().is_empty(),
+            registry.escalation_calls.lock().must().is_empty(),
             "a skipped check must not reach the registry"
         );
 
@@ -3408,7 +3475,7 @@ mod tests {
             "after the ring terminal the re-armed check must dial the new stage's agent"
         );
         assert_eq!(
-            registry.group_switches.lock().unwrap().clone(),
+            registry.group_switches.lock().must().clone(),
             vec![("support".to_string(), "stage_b".to_string())],
             "the stage switch must be paired-accounted exactly once"
         );
@@ -3479,17 +3546,24 @@ mod tests {
             .await;
 
         stack.timeout("escalation_check");
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        stack.drain_cmds();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while stack.queue_meta_updates.lock().must().is_empty() {
+            stack.drain_cmds();
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for overflow queue meta"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
 
         // Meta moved to the overflow group; dispatcher accounting untouched
         // (cumulative keeps the call queued in the primary group too).
         assert_eq!(
-            stack.queue_meta_updates.lock().unwrap().clone(),
+            stack.queue_meta_updates.lock().must().clone(),
             vec![(None, None, Some("support_l2".to_string()))],
         );
         assert!(
-            registry.group_switches.lock().unwrap().is_empty(),
+            registry.group_switches.lock().must().is_empty(),
             "cumulative mode never leaves the primary queue"
         );
 
@@ -3587,13 +3661,16 @@ mod tests {
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
 
-        // Advance both stages.
+        // Advance both stages: events are FIFO, so both escalation checks run
+        // in order (the first switch resets the second stage's dwell).
         stack.timeout("escalation_check");
-        tokio::time::sleep(Duration::from_millis(150)).await;
         stack.timeout("escalation_check");
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        wait_until(2000, "both stage switches", || {
+            registry.group_switches.lock().must().len() == 2
+        })
+        .await;
         assert_eq!(
-            registry.group_switches.lock().unwrap().len(),
+            registry.group_switches.lock().must().len(),
             2,
             "both stages switched (support→stage_b→stage_c)"
         );
@@ -3613,7 +3690,7 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        let terminal = terminal.expect("terminal queue_left{abandoned} must be emitted");
+        let terminal = terminal.must();
         assert_eq!(
             terminal["skill_groups"],
             serde_json::json!(["support", "stage_b", "stage_c"]),
@@ -3640,13 +3717,13 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
 
         // Idle agent with capacity: available.
         registry
             .update_presence("agent1", PresenceState::Idle)
             .await
-            .unwrap();
+            .must();
         assert_eq!(
             QueueApp::agent_availability(&registry, "sip:agent1@example.com", "call-a").await,
             Some(true)
@@ -3662,7 +3739,7 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(
             QueueApp::agent_availability(&registry, "sip:agent1@example.com", "call-a").await,
             Some(true),
@@ -3683,7 +3760,7 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(
             QueueApp::agent_availability(&registry, "sip:agent1@example.com", "call-a").await,
             Some(false)
@@ -3746,7 +3823,7 @@ mod tests {
             CallCommand::Play { options, .. } => options
                 .as_ref()
                 .and_then(|o| o.track_id.clone())
-                .expect("Play command without track_id"),
+                .must(),
             other => panic!("expected CallCommand::Play, got {other:?}"),
         }
     }
@@ -3825,7 +3902,7 @@ mod tests {
         let hold_cmd = stack
             .next_cmd(2000)
             .await
-            .expect("expected hold-music Play command");
+            .must();
         let path = play_path(&hold_cmd);
         assert!(
             path.ends_with("phone-calling.wav"),
@@ -3857,16 +3934,16 @@ mod tests {
         queue = queue.with_call_id("call-001".to_string());
 
         let stack = MockCallStack::run(Box::new(queue), "1001", "1002");
-        stack.join().await.unwrap();
+        stack.join().await.must();
 
-        let abandoned = registry.abandoned.lock().unwrap();
+        let abandoned = registry.abandoned.lock().must();
         assert!(
             abandoned
                 .iter()
                 .any(|(c, q, _)| c == "call-001" && q == "test-queue"),
             "notify_call_abandoned must be called for an abandoned skill-routed call, got {abandoned:?}"
         );
-        let fallbacks = registry.fallbacks.lock().unwrap();
+        let fallbacks = registry.fallbacks.lock().must();
         assert!(
             fallbacks
                 .iter()
@@ -3892,11 +3969,11 @@ mod tests {
         queue = queue.with_call_id("call-001".to_string());
 
         let stack = MockCallStack::run(Box::new(queue), "1001", "1002");
-        stack.join().await.unwrap();
+        stack.join().await.must();
 
-        assert!(registry.abandoned.lock().unwrap().is_empty());
-        assert!(registry.timeouts.lock().unwrap().is_empty());
-        assert!(registry.fallbacks.lock().unwrap().is_empty());
+        assert!(registry.abandoned.lock().must().is_empty());
+        assert!(registry.timeouts.lock().must().is_empty());
+        assert!(registry.fallbacks.lock().must().is_empty());
     }
 
     /// Skill-group with no Idle agents enters wait retention (hold), not
@@ -3939,7 +4016,7 @@ mod tests {
         let hold_cmd = stack
             .next_cmd(2000)
             .await
-            .expect("expected hold music while waiting");
+            .must();
         assert!(
             matches!(hold_cmd, CallCommand::Play { .. }),
             "wait retention must play hold/comfort, got {hold_cmd:?}"
@@ -3947,7 +4024,7 @@ mod tests {
         stack.cancel();
         let _ = stack.join().await;
 
-        let abandoned = registry.abandoned.lock().unwrap();
+        let abandoned = registry.abandoned.lock().must();
         assert!(
             abandoned
                 .iter()
@@ -3987,7 +4064,7 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let _hold = stack.next_cmd(2000).await.expect("hold while waiting");
+        let _hold = stack.next_cmd(2000).await.must();
 
         stack.timeout("queue_retry");
 
@@ -4032,7 +4109,7 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .inner
             .update_presence(
@@ -4040,7 +4117,7 @@ mod tests {
                 crate::call::app::agent_registry::PresenceState::Idle,
             )
             .await
-            .unwrap();
+            .must();
 
         let mut config = build_simple_queue_config();
         // skill_group (not skill_routing_enabled) — wait retention polls the
@@ -4069,7 +4146,7 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let _hold = stack.next_cmd(2000).await.expect("hold while waiting");
+        let _hold = stack.next_cmd(2000).await.must();
 
         // Poll #1 resolves an Idle agent → dial.
         stack.timeout("queue_retry");
@@ -4082,10 +4159,10 @@ mod tests {
                 }
             }
         }
-        let dialed_leg = dialed_leg.expect("wait-retention poll must dial the resolved agent");
+        let dialed_leg = dialed_leg.must();
 
         // The dial must be preceded by the agent pin (PinAgentMeta).
-        let pins = stack.pinned_agent_meta.lock().unwrap().clone();
+        let pins = stack.pinned_agent_meta.lock().must().clone();
         assert_eq!(
             pins,
             vec![(Some("agent-001".to_string()), Some("Alice".to_string()))],
@@ -4160,7 +4237,7 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .inner
             .update_presence(
@@ -4168,7 +4245,7 @@ mod tests {
                 crate::call::app::agent_registry::PresenceState::Idle,
             )
             .await
-            .unwrap();
+            .must();
 
         let mut config = build_simple_queue_config();
         config.skill_routing_enabled = false;
@@ -4194,18 +4271,18 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let _hold = stack.next_cmd(2000).await.expect("hold while waiting");
+        let _hold = stack.next_cmd(2000).await.must();
 
         // Wait entry registered the row under the skill group. The entry
         // path also emits an idempotent release (clearing stale claims) —
         // at most one so far.
-        let registers = registry.fifo_registers.lock().unwrap().clone();
+        let registers = registry.fifo_registers.lock().must().clone();
         assert!(
             registers.contains(&("support".to_string(), "call-fifo-1".to_string(), 0)),
             "wait entry must fifo_register_wait with the default priority, got {registers:?}"
         );
         assert!(
-            registry.fifo_releases.lock().unwrap().len() <= 1,
+            registry.fifo_releases.lock().must().len() <= 1,
             "entry release must be a single idempotent call"
         );
 
@@ -4222,7 +4299,7 @@ mod tests {
         }
         assert!(saw_dial, "poll must dial the resolved agent");
         assert_eq!(
-            registry.fifo_begins.lock().unwrap().as_slice(),
+            registry.fifo_begins.lock().must().as_slice(),
             ["call-fifo-1"],
             "dial start must fifo_begin_dispatch"
         );
@@ -4242,7 +4319,7 @@ mod tests {
             registry
                 .fifo_releases
                 .lock()
-                .unwrap()
+                .must()
                 .contains(&"call-fifo-1".to_string()),
             "return to wait retention must fifo_release_dispatch"
         );
@@ -4273,7 +4350,7 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .inner
             .update_presence(
@@ -4281,7 +4358,7 @@ mod tests {
                 crate::call::app::agent_registry::PresenceState::Idle,
             )
             .await
-            .unwrap();
+            .must();
 
         let mut config = build_simple_queue_config();
         config.skill_routing_enabled = false;
@@ -4309,9 +4386,9 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let _hold = stack.next_cmd(2000).await.expect("hold while waiting");
+        let _hold = stack.next_cmd(2000).await.must();
 
-        let registers = registry.fifo_registers.lock().unwrap().clone();
+        let registers = registry.fifo_registers.lock().must().clone();
         assert!(
             registers.contains(&("support".to_string(), "call-prio-5".to_string(), 5)),
             "wait entry must register the configured priority 5, got {registers:?}"
@@ -4360,16 +4437,16 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let _hold = stack.next_cmd(2000).await.expect("hold while waiting");
+        let _hold = stack.next_cmd(2000).await.must();
 
-        let registers = registry.fifo_registers.lock().unwrap().clone();
+        let registers = registry.fifo_registers.lock().must().clone();
         assert_eq!(
             registers,
             vec![("support".to_string(), "call-caller-1".to_string(), 0)],
             "wait entry must register the shared row, got {registers:?}"
         );
         assert_eq!(
-            registry.fifo_callers.lock().unwrap().as_slice(),
+            registry.fifo_callers.lock().must().as_slice(),
             ["1001"],
             "the caller id must ride the shared-queue row"
         );
@@ -4412,7 +4489,7 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .inner
             .update_presence(
@@ -4420,7 +4497,7 @@ mod tests {
                 crate::call::app::agent_registry::PresenceState::Idle,
             )
             .await
-            .unwrap();
+            .must();
 
         let mut config = build_simple_queue_config();
         config.skill_routing_enabled = true;
@@ -4532,12 +4609,12 @@ mod tests {
                 .inner
                 .register(id.to_string(), name.to_string(), uri.to_string(), vec!["support".to_string()], 1)
                 .await
-                .unwrap();
+                .must();
             registry
                 .inner
                 .update_presence(id, PresenceState::Idle)
                 .await
-                .unwrap();
+                .must();
         }
 
         let mut config = build_simple_queue_config();
@@ -4582,7 +4659,6 @@ mod tests {
                 matches!(c, CallCommand::LegAdd { .. })
             })
             .await;
-        tokio::time::sleep(Duration::from_millis(150)).await;
         stack.timeout("agent_ring_timeout");
 
         // Collect the queue lifecycle events in order: the first join, the
@@ -4632,8 +4708,8 @@ mod tests {
             joins[1]["attempt"], 2,
             "re-entry join carries attempt = 2, got {joins:?}"
         );
-        let miss_pos = types.iter().position(|t| *t == "queue_agent_no_answer").unwrap();
-        let rejoin_pos = types.iter().rposition(|t| *t == "queue_joined").unwrap();
+        let miss_pos = types.iter().position(|t| *t == "queue_agent_no_answer").must();
+        let rejoin_pos = types.iter().rposition(|t| *t == "queue_joined").must();
         assert!(
             rejoin_pos > miss_pos,
             "re-entry join must follow the miss (no_answer → joined), got {types:?}"
@@ -4675,14 +4751,14 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .update_presence(
                 "agent-001",
                 crate::call::app::agent_registry::PresenceState::Idle,
             )
             .await
-            .unwrap();
+            .must();
 
         let mut config = build_simple_queue_config();
         config.skill_routing_enabled = true;
@@ -4718,7 +4794,7 @@ mod tests {
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
         stack.custom("dial_next_agent", serde_json::json!({}));
-        let offered_leg = match stack.next_cmd(2000).await.expect("OriginateCall") {
+        let offered_leg = match stack.next_cmd(2000).await.must() {
             CallCommand::LegAdd {
                 target,
                 leg_id: Some(leg),
@@ -4752,7 +4828,7 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        let rejected = saw.expect("queue_agent_rejected event must be emitted on agent busy");
+        let rejected = saw.must();
         assert_eq!(rejected["call_id"], "call-001");
         assert_eq!(rejected["queue_id"], "test-queue");
         assert_eq!(rejected["agent_id"], "agent-001");
@@ -4785,7 +4861,7 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .inner
             .register(
@@ -4796,13 +4872,13 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         for id in ["agent-001", "agent-002"] {
             registry
                 .inner
                 .update_presence(id, crate::call::app::agent_registry::PresenceState::Idle)
                 .await
-                .unwrap();
+                .must();
         }
 
         let mut config = build_sequential_queue_config();
@@ -4839,7 +4915,7 @@ mod tests {
             .assert_cmd(2000, "PlayPrompt", |c| matches!(c, CallCommand::Play { .. }))
             .await;
         stack.custom("dial_next_agent", serde_json::json!({}));
-        let offered_leg = match stack.next_cmd(2000).await.expect("OriginateCall") {
+        let offered_leg = match stack.next_cmd(2000).await.must() {
             CallCommand::LegAdd {
                 target,
                 leg_id: Some(leg),
@@ -4862,20 +4938,20 @@ mod tests {
         // Reconciliation + alert are dispatched synchronously in the handler.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
-            let rejected = !registry.rejects.lock().unwrap().is_empty();
-            let alerted = !registry.assign_alerts.lock().unwrap().is_empty();
+            let rejected = !registry.rejects.lock().must().is_empty();
+            let alerted = !registry.assign_alerts.lock().must().is_empty();
             if (rejected && alerted) || std::time::Instant::now() > deadline {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let rejects = registry.rejects.lock().unwrap().clone();
+        let rejects = registry.rejects.lock().must().clone();
         assert_eq!(
             rejects,
             vec![("agent-001".to_string(), "call-001".to_string(), false)],
             "the 486 must drive note_agent_rejected exactly once"
         );
-        let alerts = registry.assign_alerts.lock().unwrap().clone();
+        let alerts = registry.assign_alerts.lock().must().clone();
         assert_eq!(alerts.len(), 1, "one instant assigned-not-answered alert");
         assert_eq!(alerts[0].agent_id, "agent-001");
         assert_eq!(alerts[0].queue_id, "sequential-queue");
@@ -4928,7 +5004,7 @@ mod tests {
                 registry
                     .register(id.into(), id.into(), uri.into(), vec!["support".into()], 1)
                     .await
-                    .unwrap();
+                    .must();
             }
             let call_id = "late-busy-retry-call";
             registry
@@ -4939,7 +5015,7 @@ mod tests {
                     },
                 )
                 .await
-                .unwrap();
+                .must();
             let mut config = build_sequential_queue_config();
             config.hold = None;
             config.priority = 7;
@@ -4954,21 +5030,21 @@ mod tests {
                 .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
                 .await;
             stack.custom("dial_next_agent", serde_json::json!({}));
-            let first_leg = match stack.next_cmd(2000).await.expect("primary dial") {
+            let first_leg = match stack.next_cmd(2000).await.must() {
                 CallCommand::LegAdd { target, leg_id, .. } => {
                     assert_eq!(target, "sip:agent1@example.com");
-                    leg_id.unwrap().to_string()
+                    leg_id.must().to_string()
                 }
                 other => panic!("expected primary LegAdd, got {other:?}"),
             };
             assert!(
-                registry.retry_resolves.lock().unwrap().is_empty(),
+                registry.retry_resolves.lock().must().is_empty(),
                 "the reserved primary must not be selected twice"
             );
 
             // The original suffix is stale: agent2 is still Idle, but its
             // current definition no longer has the group's required skill.
-            registry.unregister("agent-002").await.unwrap();
+            registry.unregister("agent-002").await.must();
             registry
                 .register(
                     "agent-002".into(),
@@ -4978,7 +5054,7 @@ mod tests {
                     1,
                 )
                 .await
-                .unwrap();
+                .must();
             stack.custom(
                 "agent_busy",
                 serde_json::json!({
@@ -4986,7 +5062,7 @@ mod tests {
                 }),
             );
             let target = loop {
-                match stack.next_cmd(2000).await.expect("retry dial") {
+                match stack.next_cmd(2000).await.must() {
                     CallCommand::LegAdd { target, .. } => break target,
                     CallCommand::InjectAppEvent { .. } => continue,
                     other => panic!("expected retry LegAdd, got {other:?}"),
@@ -4998,7 +5074,7 @@ mod tests {
                     "late skill-group retry must use fresh admission, not its stale suffix"
                 );
                 assert_eq!(
-                    *registry.retry_resolves.lock().unwrap(),
+                    *registry.retry_resolves.lock().must(),
                     vec![(
                         "skill-group:support".into(),
                         call_id.into(),
@@ -5008,7 +5084,7 @@ mod tests {
                     "one retry selection must carry exclusions before reservation/assignment"
                 );
                 assert_eq!(
-                    *registry.resolve_calls.lock().unwrap(),
+                    *registry.resolve_calls.lock().must(),
                     1,
                     "do not advance routing twice for one retry"
                 );
@@ -5018,7 +5094,7 @@ mod tests {
                     target, "sip:agent2@example.com",
                     "static queues keep their configured sequential order"
                 );
-                assert!(registry.retry_resolves.lock().unwrap().is_empty());
+                assert!(registry.retry_resolves.lock().must().is_empty());
             }
             stack.cancel();
             let _ = stack.join().await;
@@ -5041,7 +5117,7 @@ mod tests {
             registry
                 .register(id.into(), id.into(), uri.into(), vec!["support".into()], 1)
                 .await
-                .unwrap();
+                .must();
         }
         let call_id = "late-originate-retry-call";
         registry
@@ -5052,7 +5128,7 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
         let mut config = build_sequential_queue_config();
         config.skill_group = Some("support".into());
         config.hold = None;
@@ -5069,9 +5145,9 @@ mod tests {
         let (_events, events_rx) = tokio::sync::mpsc::unbounded_channel();
         let (mut ctrl, _timers) = crate::call::app::CallController::new(handle, events_rx);
         let ctx = queue_test_context("");
-        queue.on_enter(&mut ctrl, &ctx).await.unwrap();
+        queue.on_enter(&mut ctrl, &ctx).await.must();
         assert!(matches!(
-            command_rx.try_recv().unwrap(),
+            command_rx.try_recv().must(),
             CallCommand::Answer { .. }
         ));
         let result = tokio::time::timeout(
@@ -5086,14 +5162,14 @@ mod tests {
             ),
         )
         .await
-        .expect("failed primary must not synchronously retry forever");
+        .must();
         assert!(
             ctrl.timeout_is_armed("queue_retry"),
             "failed originate must retain the caller instead of burning the stale suffix/fallback: {result:?}"
         );
-        result.unwrap();
+        result.must();
         assert_eq!(
-            *registry.retry_resolves.lock().unwrap(),
+            *registry.retry_resolves.lock().must(),
             vec![(
                 "skill-group:support".into(),
                 call_id.into(),
@@ -5102,14 +5178,14 @@ mod tests {
             )]
         );
         assert_eq!(
-            *registry.resolve_calls.lock().unwrap(),
+            *registry.resolve_calls.lock().must(),
             1,
             "exhausted exclusions wait for a later rotation poll"
         );
         // This core test observes the cleanup request at the registry boundary.
         // The CC adapter tests verify the actual bound Ringing -> Idle transition.
         assert_eq!(
-            registry.release_requests.lock().unwrap().first(),
+            registry.release_requests.lock().must().first(),
             Some(&("agent-001".into(), call_id.into())),
             "the unsent offer must request release of its own reservation"
         );
@@ -5215,7 +5291,7 @@ mod tests {
             })
             .await;
         // discard hold music
-        let _ = stack.next_cmd(2000).await.expect("hold music");
+        let _ = stack.next_cmd(2000).await.must();
 
         // Dialing starts → pre-connect transfer prompt.
         stack.custom("dial_next_agent", serde_json::json!({}));
@@ -5226,7 +5302,7 @@ mod tests {
         let transfer_cmd = stack
             .next_cmd(2000)
             .await
-            .expect("expected transfer-prompt Play command");
+            .must();
         let path = play_path(&transfer_cmd);
         assert!(
             path.ends_with("queue-transfer-zh.wav"),
@@ -5251,7 +5327,7 @@ mod tests {
         let service_cmd = stack
             .next_cmd(2000)
             .await
-            .expect("expected service-prompt Play command");
+            .must();
         let path = play_path(&service_cmd);
         assert!(
             path.ends_with("queue-service-zh.wav"),
@@ -5287,7 +5363,7 @@ mod tests {
             })
             .await;
         // discard hold music
-        let _ = stack.next_cmd(2000).await.expect("hold music");
+        let _ = stack.next_cmd(2000).await.must();
 
         // Every agent is reported busy (offline-equivalent exhaustion path).
         stack.custom("all_agents_busy", serde_json::json!({}));
@@ -5295,7 +5371,7 @@ mod tests {
         let busy_cmd = stack
             .next_cmd(2000)
             .await
-            .expect("expected busy-prompt Play command");
+            .must();
         let path = play_path(&busy_cmd);
         assert!(
             path.ends_with("queue-busy-zh.wav"),
@@ -5328,7 +5404,7 @@ mod tests {
                 matches!(c, CallCommand::Answer { .. })
             })
             .await;
-        let _ = stack.next_cmd(2000).await.expect("hold music");
+        let _ = stack.next_cmd(2000).await.must();
 
         // Sequential no-answer across every agent.
         stack.custom("agent_no_answer", serde_json::json!({}));
@@ -5354,7 +5430,7 @@ mod tests {
         let na_cmd = stack
             .next_cmd(2000)
             .await
-            .expect("expected no-answer-prompt Play command");
+            .must();
         let path = play_path(&na_cmd);
         assert!(
             path.ends_with("queue-no-answer-zh.wav"),
@@ -5393,7 +5469,7 @@ mod tests {
         stack
             .next_cmd(2000)
             .await
-            .expect("expected service-prompt Play command")
+            .must()
     }
 
     #[tokio::test]
@@ -5411,7 +5487,7 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
 
         let config = config_with_service_prompt("sounds/agents/{agent}-service.wav");
         let plan = config.to_plan();
@@ -5437,7 +5513,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("should exit after service prompt");
+            .must();
     }
 
     #[tokio::test]
@@ -5455,7 +5531,7 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
 
         let config = config_with_service_prompt("http://tts.local/say?text={agent}为您服务");
         let plan = config.to_plan();
@@ -5488,7 +5564,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("should exit after service prompt");
+            .must();
     }
 
     #[tokio::test]
@@ -5515,7 +5591,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("should exit after service prompt");
+            .must();
     }
 
     #[tokio::test]
@@ -5548,7 +5624,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("should exit after service prompt");
+            .must();
     }
 
     #[tokio::test]
@@ -5583,7 +5659,7 @@ mod tests {
             })
             .await;
 
-        let transfer_cmd = stack.next_cmd(2000).await.expect("transfer prompt Play");
+        let transfer_cmd = stack.next_cmd(2000).await.must();
         assert!(play_is_side_only(&transfer_cmd));
 
         // No further prompt commands while both agents ring.
@@ -5611,14 +5687,14 @@ mod tests {
                 matches!(c, CallCommand::LegRemove { .. })
             })
             .await;
-        let service_cmd = stack.next_cmd(2000).await.expect("service prompt Play");
+        let service_cmd = stack.next_cmd(2000).await.must();
         assert!(play_is_side_only(&service_cmd));
 
         stack.audio_complete(play_track_id(&service_cmd));
         stack
             .join()
             .await
-            .expect("should exit after service prompt");
+            .must();
     }
 
     // ── Regression: a late ring timeout after the agent answered must not
@@ -5650,18 +5726,19 @@ mod tests {
         // Stale ring-timeout fire must be ignored: no new LegAdd for the
         // next fallback agent, no Hangup, no fallback prompt.
         stack.timeout("agent_ring_timeout");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(
-            stack.drain_cmds().is_empty(),
-            "stale ring timeout after connect must not produce any command"
-        );
+        stack
+            .assert_no_cmd_for(
+                Duration::from_millis(100),
+                "stale ring timeout after connect must not produce any command",
+            )
+            .await;
 
         // The connected call still completes normally.
         stack.audio_complete(service_tid);
         stack
             .join()
             .await
-            .expect("should exit after service prompt");
+            .must();
     }
 
     // ── Regression: stale leg-failure events (e.g. parallel legs cancelled
@@ -5696,17 +5773,18 @@ mod tests {
             "agent_no_answer",
             serde_json::json!({"agent_id": "agent-001", "leg_id": "leg-y"}),
         );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(
-            stack.drain_cmds().is_empty(),
-            "stale agent failure events after connect must not produce any command"
-        );
+        stack
+            .assert_no_cmd_for(
+                Duration::from_millis(100),
+                "stale agent failure events after connect must not produce any command",
+            )
+            .await;
 
         stack.audio_complete(service_tid);
         stack
             .join()
             .await
-            .expect("should exit after service prompt");
+            .must();
     }
 
     // ── Ring timeout CANCEL + stale-signal guards ──────────────────────────
@@ -5735,7 +5813,7 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .inner
             .update_presence(
@@ -5743,7 +5821,7 @@ mod tests {
                 crate::call::app::agent_registry::PresenceState::Idle,
             )
             .await
-            .unwrap();
+            .must();
 
         let mut config = build_sequential_queue_config();
         config.skill_routing_enabled = false;
@@ -5767,7 +5845,7 @@ mod tests {
         stack
             .assert_cmd(2000, "AcceptCall", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let _hold = stack.next_cmd(2000).await.expect("hold music");
+        let _hold = stack.next_cmd(2000).await.must();
 
         // Wait-retention poll resolves Idle agent1 → dial.
         stack.timeout("queue_retry");
@@ -5782,7 +5860,7 @@ mod tests {
                 None => break,
             }
         }
-        let leg = leg.expect("poll must originate the agent leg");
+        let leg = leg.must();
 
         // Ring timeout: the leg is cancelled, the round is exhausted, the
         // call returns to wait retention (hold restarts).
@@ -5809,8 +5887,7 @@ mod tests {
             "agent_no_answer",
             serde_json::json!({"agent_id": "agent-001", "leg_id": leg.to_string()}),
         );
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        let cmds = stack.drain_cmds();
+        let cmds = stack.drain_cmds_for(Duration::from_millis(150)).await;
         assert!(
             cmds.iter().all(|c| !matches!(c, CallCommand::LegAdd { .. })),
             "stale no-answer for a cancelled leg must not dial the next agent, got {cmds:?}"
@@ -5847,7 +5924,7 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .inner
             .update_presence(
@@ -5855,7 +5932,7 @@ mod tests {
                 crate::call::app::agent_registry::PresenceState::Idle,
             )
             .await
-            .unwrap();
+            .must();
 
         let mut config = build_simple_queue_config();
         config.skill_routing_enabled = false;
@@ -5879,7 +5956,7 @@ mod tests {
         stack
             .assert_cmd(2000, "AcceptCall", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let _hold = stack.next_cmd(2000).await.expect("hold music");
+        let _hold = stack.next_cmd(2000).await.must();
 
         // Wait-retention poll resolves Idle agent1 → dial.
         stack.timeout("queue_retry");
@@ -5894,7 +5971,7 @@ mod tests {
                 None => break,
             }
         }
-        let leg = leg.expect("poll must originate the agent leg");
+        let leg = leg.must();
 
         // Ring timeout: the leg is cancelled and the call parks in wait
         // retention (still alive).
@@ -5921,8 +5998,12 @@ mod tests {
             "agent_connected",
             serde_json::json!({"agent_uri": "sip:agent1@example.com", "agent_id": "agent-001", "leg_id": leg.to_string()}),
         );
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        let cmds = stack.drain_cmds();
+        let cmds = stack
+            .drain_cmds_until(Duration::from_secs(2), "stale dialog teardown", |cmds| {
+                cmds.iter()
+                    .any(|c| matches!(c, CallCommand::LegRemove { .. }))
+            })
+            .await;
         assert!(
             cmds.iter().all(|c| !matches!(c, CallCommand::Bridge { .. })),
             "late answer for a timed-out leg must not bridge, got {cmds:?}"
@@ -5957,7 +6038,7 @@ mod tests {
                 None => break,
             }
         }
-        let leg = leg.expect("the first agent must be dialed");
+        let leg = leg.must();
 
         stack.timeout("max_wait_timeout");
         let mut removed = Vec::new();
@@ -5995,7 +6076,7 @@ mod tests {
             registry
                 .register(id.to_string(), id.to_string(), uri.to_string(), vec![], 1)
                 .await
-                .unwrap();
+                .must();
         }
         // agent-002 is busy on another call; the fallback must skip it.
         registry
@@ -6006,7 +6087,7 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         let config = build_sequential_queue_config();
         let plan = config.to_plan();
@@ -6026,7 +6107,7 @@ mod tests {
 
         // Kick off sequential dialing: agent1 is available and gets dialed.
         stack.custom("dial_next_agent", serde_json::json!({}));
-        let first = stack.next_cmd(2000).await.expect("LegAdd agent1");
+        let first = stack.next_cmd(2000).await.must();
         match &first {
             CallCommand::LegAdd { target, .. } => {
                 assert_eq!(target, "sip:agent1@example.com")
@@ -6037,8 +6118,12 @@ mod tests {
         // Agent1 does not answer: the ring timeout advances the fallback,
         // which must skip the busy agent2 and dial agent3 directly.
         stack.timeout("agent_ring_timeout");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let cmds = stack.drain_cmds();
+        let cmds = stack
+            .drain_cmds_until(Duration::from_secs(2), "fallback dial", |cmds| {
+                cmds.iter()
+                    .any(|c| matches!(c, CallCommand::LegAdd { .. }))
+            })
+            .await;
         let dialed: Vec<&String> = cmds
             .iter()
             .filter_map(|c| match c {
@@ -6077,7 +6162,7 @@ mod tests {
             registry
                 .register(id.to_string(), id.to_string(), uri.to_string(), vec![], 1)
                 .await
-                .unwrap();
+                .must();
         }
         // agent-002 is busy on another call; parallel dial must skip it.
         registry
@@ -6088,7 +6173,7 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         let config = build_parallel_queue_config();
         let plan = config.to_plan();
@@ -6107,7 +6192,7 @@ mod tests {
             .await;
 
         // Only the available agent is dialed.
-        let cmd = stack.next_cmd(2000).await.expect("LegAdd agent1");
+        let cmd = stack.next_cmd(2000).await.must();
         match &cmd {
             CallCommand::LegAdd { target, .. } => {
                 assert_eq!(target, "sip:agent1@example.com")
@@ -6167,7 +6252,7 @@ mod tests {
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
         // Wait-retention hold music.
-        stack.next_cmd(2000).await.expect("hold while waiting");
+        stack.next_cmd(2000).await.must();
 
         // The late session kick arrives while already waiting with no agents.
         stack.custom("dial_next_agent", serde_json::json!({}));
@@ -6194,12 +6279,12 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .inner
             .update_presence("agent-001", PresenceState::Idle)
             .await
-            .unwrap();
+            .must();
         let mut dialed = false;
         let mut seen = Vec::new();
         for _ in 0..10 {
@@ -6249,12 +6334,12 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .inner
             .update_presence("agent-001", PresenceState::Idle)
             .await
-            .unwrap();
+            .must();
 
         let mut config = build_simple_queue_config();
         config.skill_routing_enabled = true;
@@ -6284,11 +6369,11 @@ mod tests {
         stack
             .next_cmd(2000)
             .await
-            .expect("hold music while waiting after a refused resolve");
+            .must();
 
         // The adapter route WAS consulted for the skill group (not the
         // legacy listing).
-        let targets = registry.resolve_targets.lock().unwrap().clone();
+        let targets = registry.resolve_targets.lock().must().clone();
         assert!(
             targets.iter().any(|t| t == "skill-group:support"),
             "on_enter re-resolve must consult the adapter skill-group route, saw: {targets:?}"
@@ -6298,8 +6383,7 @@ mod tests {
         // refused this round, and `find_available_agents` is no longer a
         // dial source for skill-group backends.
         stack.custom("dial_next_agent", serde_json::json!({}));
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        for cmd in stack.drain_cmds() {
+        for cmd in stack.drain_cmds_for(Duration::from_millis(150)).await {
             assert!(
                 !matches!(cmd, CallCommand::LegAdd { .. }),
                 "a refused skill-group resolve must not bypass-dial on the late kick, got {cmd:?}"
@@ -6327,7 +6411,7 @@ mod tests {
 
         let mut stack = MockCallStack::run(Box::new(queue), "1001", "1002");
         stack.enter().await;
-        let _ = stack.next_cmd(2000).await.expect("busy prompt Play");
+        let _ = stack.next_cmd(2000).await.must();
 
         // The late session kick arrives while the busy prompt is playing.
         stack.custom("dial_next_agent", serde_json::json!({}));
@@ -6355,7 +6439,7 @@ mod tests {
         let mut config = build_queue_config_with_prompts();
         config.callback.enabled = true;
         config.callback.offer_after_secs = 0;
-        let mut prompts = config.voice_prompts.take().unwrap();
+        let mut prompts = config.voice_prompts.take().must();
         prompts.callback_offer_prompt = Some("sounds/callback-offer.wav".to_string());
         prompts.callback_confirm_prompt = Some("sounds/callback-confirm.wav".to_string());
         prompts.comfort_prompts = Vec::new();
@@ -6381,13 +6465,12 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let hold = stack.next_cmd(2000).await.expect("hold Play");
+        let hold = stack.next_cmd(2000).await.must();
         assert!(is_play(&hold));
         // Nothing armed (offer_after_secs=0 → no timer; feature disabled anyway).
         stack.timeout("callback_offer");
         stack.dtmf("2");
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        for cmd in stack.drain_cmds() {
+        for cmd in stack.drain_cmds_for(Duration::from_millis(120)).await {
             assert!(!is_play(&cmd), "disabled callback must not play prompts, got {cmd:?}");
             assert!(
                 !matches!(cmd, CallCommand::Hangup(_)),
@@ -6428,23 +6511,23 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let hold = stack.next_cmd(2000).await.expect("hold Play");
+        let hold = stack.next_cmd(2000).await.must();
         assert!(is_play(&hold));
 
         // Key accepted → confirm prompt playing.
         stack.dtmf("2");
-        let confirm_cmd = stack.next_cmd(2000).await.expect("confirm Play");
+        let confirm_cmd = stack.next_cmd(2000).await.must();
         assert!(is_play(&confirm_cmd));
 
         // Caller gives up mid-confirmation.
         stack.remote_hangup();
-        stack.join().await.unwrap();
+        stack.join().await.must();
 
         assert!(
-            registry.callbacks.lock().unwrap().is_empty(),
+            registry.callbacks.lock().must().is_empty(),
             "an unconfirmed request must NOT create a task row"
         );
-        let abandoned = registry.abandoned.lock().unwrap();
+        let abandoned = registry.abandoned.lock().must();
         assert_eq!(
             abandoned.len(),
             1,
@@ -6473,23 +6556,22 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let hold = stack.next_cmd(2000).await.expect("hold Play");
+        let hold = stack.next_cmd(2000).await.must();
         assert!(is_play(&hold));
 
         // Threshold fires → the offer prompt replaces hold music (once).
         stack.timeout("callback_offer");
-        let offer_cmd = stack.next_cmd(2000).await.expect("callback offer Play");
+        let offer_cmd = stack.next_cmd(2000).await.must();
         assert!(is_play(&offer_cmd));
 
         // Offer completion returns to hold music.
         stack.audio_complete(play_track_id(&offer_cmd));
-        let resumed = stack.next_cmd(2000).await.expect("hold resume Play");
+        let resumed = stack.next_cmd(2000).await.must();
         assert!(is_play(&resumed));
 
         // One-shot: a second threshold event must NOT replay the offer.
         stack.timeout("callback_offer");
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        for cmd in stack.drain_cmds() {
+        for cmd in stack.drain_cmds_for(Duration::from_millis(120)).await {
             assert!(!is_play(&cmd), "offer must play once, got {cmd:?}");
         }
         stack.cancel();
@@ -6510,12 +6592,12 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let hold = stack.next_cmd(2000).await.expect("hold Play");
+        let hold = stack.next_cmd(2000).await.must();
         assert!(is_play(&hold));
 
         // Threshold elapsed (0s) → key accepted → confirm prompt plays.
         stack.dtmf("2");
-        let confirm_cmd = stack.next_cmd(2000).await.expect("callback confirm Play");
+        let confirm_cmd = stack.next_cmd(2000).await.must();
         assert!(is_play(&confirm_cmd));
 
         // Confirmation completes → finalize: app event, then BySystem hangup.
@@ -6525,7 +6607,7 @@ mod tests {
                 matches!(c, CallCommand::InjectAppEvent { .. })
             })
             .await;
-        let hangup = stack.next_cmd(2000).await.expect("finalize Hangup");
+        let hangup = stack.next_cmd(2000).await.must();
         let reason = match &hangup {
             CallCommand::Hangup(cmd) => cmd.reason.clone(),
             other => panic!("expected Hangup, got {other:?}"),
@@ -6536,7 +6618,7 @@ mod tests {
             "callback finalize must hang up BySystem (avoids the abandon catch-all)"
         );
 
-        stack.join().await.unwrap();
+        stack.join().await.must();
         // The dispatcher was notified inline BEFORE the hangup.
         // (No registry attached here — see the next test for the notify path.)
         let text = logs.text();
@@ -6572,11 +6654,11 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let hold = stack.next_cmd(2000).await.expect("hold Play");
+        let hold = stack.next_cmd(2000).await.must();
         assert!(is_play(&hold));
 
         stack.dtmf("2");
-        let confirm_cmd = stack.next_cmd(2000).await.expect("confirm Play");
+        let confirm_cmd = stack.next_cmd(2000).await.must();
         stack.audio_complete(play_track_id(&confirm_cmd));
         stack
             .assert_cmd(2000, "NotifyEvent-callback", |c| {
@@ -6587,7 +6669,7 @@ mod tests {
             .assert_cmd(2000, "Hangup", |c| matches!(c, CallCommand::Hangup(_)))
             .await;
 
-        let callbacks = registry.callbacks.lock().unwrap();
+        let callbacks = registry.callbacks.lock().must();
         assert_eq!(callbacks.len(), 1, "exactly one notify: {callbacks:?}");
         let (call_id, queue_id, caller, waited, key) = &callbacks[0];
         assert_eq!(call_id, "call-cb-2");
@@ -6607,18 +6689,21 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let hold = stack.next_cmd(2000).await.expect("hold Play");
+        let hold = stack.next_cmd(2000).await.must();
         assert!(is_play(&hold));
 
         stack.dtmf("5");
-        tokio::time::sleep(Duration::from_millis(120)).await;
         assert!(
-            stack.drain_cmds().iter().all(|c| !is_play(c) && !matches!(c, CallCommand::Hangup(_))),
+            stack
+                .drain_cmds_for(Duration::from_millis(120))
+                .await
+                .iter()
+                .all(|c| !is_play(c) && !matches!(c, CallCommand::Hangup(_))),
             "wrong key must be a no-op"
         );
 
         stack.dtmf("2");
-        let confirm_cmd = stack.next_cmd(2000).await.expect("confirm Play after right key");
+        let confirm_cmd = stack.next_cmd(2000).await.must();
         assert!(is_play(&confirm_cmd));
         stack.cancel();
         let _ = stack.join().await;
@@ -6635,12 +6720,11 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let hold = stack.next_cmd(2000).await.expect("hold Play");
+        let hold = stack.next_cmd(2000).await.must();
         assert!(is_play(&hold));
 
         stack.dtmf("2");
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        for cmd in stack.drain_cmds() {
+        for cmd in stack.drain_cmds_for(Duration::from_millis(120)).await {
             assert!(!is_play(&cmd), "key before threshold must not play, got {cmd:?}");
             assert!(
                 !matches!(cmd, CallCommand::Hangup(_)),
@@ -6661,7 +6745,7 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let hold = stack.next_cmd(2000).await.expect("hold Play");
+        let hold = stack.next_cmd(2000).await.must();
         assert!(is_play(&hold));
 
         // Start a dial round: an agent leg rings (transfer prompt plays).
@@ -6669,13 +6753,12 @@ mod tests {
         stack
             .assert_cmd(2000, "LegAdd", |c| matches!(c, CallCommand::LegAdd { .. }))
             .await;
-        let transfer = stack.next_cmd(2000).await.expect("transfer prompt Play");
+        let transfer = stack.next_cmd(2000).await.must();
         assert!(is_play(&transfer));
 
         // While the agent leg is ringing the callback key must NOT be accepted.
         stack.dtmf("2");
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        for cmd in stack.drain_cmds() {
+        for cmd in stack.drain_cmds_for(Duration::from_millis(120)).await {
             assert!(
                 !matches!(cmd, CallCommand::Hangup(_)),
                 "key while ringing must not hang up, got {cmd:?}"
@@ -6703,17 +6786,16 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let hold = stack.next_cmd(2000).await.expect("hold Play");
+        let hold = stack.next_cmd(2000).await.must();
         assert!(is_play(&hold));
 
         // Callback accepted (confirm prompt playing) when max wait fires.
         stack.dtmf("2");
-        let confirm_cmd = stack.next_cmd(2000).await.expect("confirm Play");
+        let confirm_cmd = stack.next_cmd(2000).await.must();
         assert!(is_play(&confirm_cmd));
 
         stack.timeout("max_wait_timeout");
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        for cmd in stack.drain_cmds() {
+        for cmd in stack.drain_cmds_for(Duration::from_millis(150)).await {
             assert!(!is_play(&cmd), "max_wait must not start fallback prompts, got {cmd:?}");
             assert!(
                 !matches!(cmd, CallCommand::Hangup(_)),
@@ -6731,7 +6813,7 @@ mod tests {
         stack
             .assert_cmd(2000, "Hangup", |c| matches!(c, CallCommand::Hangup(_)))
             .await;
-        stack.join().await.unwrap();
+        stack.join().await.must();
         let text = logs.text();
         assert!(
             text.contains("callback request registered"),
@@ -6757,17 +6839,16 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let hold = stack.next_cmd(2000).await.expect("hold Play");
+        let hold = stack.next_cmd(2000).await.must();
         assert!(is_play(&hold));
 
         stack.dtmf("2");
-        let confirm_cmd = stack.next_cmd(2000).await.expect("confirm Play");
+        let confirm_cmd = stack.next_cmd(2000).await.must();
         assert!(is_play(&confirm_cmd));
 
         // A dial round reports busy while the confirm chain runs.
         stack.custom("agent_busy", serde_json::json!({}));
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        for cmd in stack.drain_cmds() {
+        for cmd in stack.drain_cmds_for(Duration::from_millis(150)).await {
             assert!(!is_play(&cmd), "busy fallback prompt must be skipped, got {cmd:?}");
         }
 
@@ -6780,7 +6861,7 @@ mod tests {
         stack
             .assert_cmd(2000, "Hangup", |c| matches!(c, CallCommand::Hangup(_)))
             .await;
-        stack.join().await.unwrap();
+        stack.join().await.must();
         let text = logs.text();
         assert!(
             !text.contains("call abandoned, playing busy prompt"),
@@ -6807,11 +6888,11 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let hold = stack.next_cmd(2000).await.expect("hold Play");
+        let hold = stack.next_cmd(2000).await.must();
         assert!(is_play(&hold));
 
         stack.dtmf("2");
-        let confirm_cmd = stack.next_cmd(2000).await.expect("confirm Play");
+        let confirm_cmd = stack.next_cmd(2000).await.must();
         assert!(is_play(&confirm_cmd));
 
         // The agent answers mid-confirm — the connection overtakes the option.
@@ -6827,9 +6908,9 @@ mod tests {
             .assert_cmd(2000, "Bridge", |c| matches!(c, CallCommand::Bridge { .. }))
             .await;
 
-        stack.join().await.unwrap();
+        stack.join().await.must();
         assert!(
-            registry.callbacks.lock().unwrap().is_empty(),
+            registry.callbacks.lock().must().is_empty(),
             "a served call must NOT create a callback task"
         );
         let text = logs.text();
@@ -6854,7 +6935,7 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let hold = stack.next_cmd(2000).await.expect("hold Play");
+        let hold = stack.next_cmd(2000).await.must();
         assert!(is_play(&hold));
 
         // Agent ringing while the threshold fires → offer parks.
@@ -6862,14 +6943,17 @@ mod tests {
         stack
             .assert_cmd(2000, "LegAdd", |c| matches!(c, CallCommand::LegAdd { .. }))
             .await;
-        let transfer = stack.next_cmd(2000).await.expect("transfer prompt Play");
+        let transfer = stack.next_cmd(2000).await.must();
         let transfer_track = play_track_id(&transfer);
         assert!(is_play(&transfer));
 
         stack.timeout("callback_offer");
-        tokio::time::sleep(Duration::from_millis(120)).await;
         assert!(
-            stack.drain_cmds().iter().all(|c| !is_play(c)),
+            stack
+                .drain_cmds_for(Duration::from_millis(120))
+                .await
+                .iter()
+                .all(|c| !is_play(c)),
             "offer must be deferred while an agent rings"
         );
 
@@ -6879,13 +6963,12 @@ mod tests {
             "agent_no_answer",
             serde_json::json!({"leg_id": "", "agent_uri": "sip:agent1@example.com", "reason": "timeout"}),
         );
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        stack.drain_cmds();
+        stack.drain_cmds_for(Duration::from_millis(120)).await;
         stack.audio_complete(&transfer_track);
         let offer_cmd = stack
             .next_cmd(2000)
             .await
-            .expect("parked offer must play on the next hold return");
+            .must();
         assert!(is_play(&offer_cmd));
         stack.cancel();
         let _ = stack.join().await;
@@ -6907,7 +6990,7 @@ mod tests {
         stack
             .assert_cmd(2000, "Answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        let hold = stack.next_cmd(2000).await.expect("hold Play");
+        let hold = stack.next_cmd(2000).await.must();
         assert!(is_play(&hold));
 
         // No confirm prompt configured → key goes straight to finalize
@@ -6921,7 +7004,7 @@ mod tests {
         stack
             .assert_cmd(2000, "Hangup", |c| matches!(c, CallCommand::Hangup(_)))
             .await;
-        stack.join().await.unwrap();
+        stack.join().await.must();
     }
 
     /// Closed-loop spec parse: the console queue form's JSON shape (producer)
@@ -6935,8 +7018,8 @@ mod tests {
         let legacy: RouteQueueConfig = serde_json::from_value(serde_json::json!({
             "name": "support", "accept_immediately": true
         }))
-        .unwrap();
-        assert!(legacy.to_queue_plan().unwrap().callback.is_none());
+        .must();
+        assert!(legacy.to_queue_plan().must().callback.is_none());
 
         // 2. Explicitly disabled → None.
         let disabled: RouteQueueConfig = serde_json::from_value(serde_json::json!({
@@ -6944,8 +7027,8 @@ mod tests {
             "accept_immediately": true,
             "callback": { "enabled": false, "offer_after_secs": 45 }
         }))
-        .unwrap();
-        assert!(disabled.to_queue_plan().unwrap().callback.is_none());
+        .must();
+        assert!(disabled.to_queue_plan().must().callback.is_none());
 
         // 3. Enabled with explicit fields → carried verbatim.
         let full: RouteQueueConfig = serde_json::from_value(serde_json::json!({
@@ -6953,8 +7036,8 @@ mod tests {
             "accept_immediately": true,
             "callback": { "enabled": true, "offer_after_secs": 45, "dtmf_key": "9" }
         }))
-        .unwrap();
-        let cb = full.to_queue_plan().unwrap().callback.expect("enabled spec carries callback");
+        .must();
+        let cb = full.to_queue_plan().must().callback.must();
         assert!(cb.enabled);
         assert_eq!(cb.offer_after_secs, 45);
         assert_eq!(cb.dtmf_key, "9");
@@ -6965,8 +7048,8 @@ mod tests {
             "accept_immediately": true,
             "callback": { "enabled": true }
         }))
-        .unwrap();
-        let cb = partial.to_queue_plan().unwrap().callback.unwrap();
+        .must();
+        let cb = partial.to_queue_plan().must().callback.must();
         assert_eq!(cb.offer_after_secs, 30, "default offer threshold");
         assert_eq!(cb.dtmf_key, "2", "default DTMF key");
     }

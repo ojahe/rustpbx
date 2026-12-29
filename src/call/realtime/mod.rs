@@ -25,6 +25,7 @@
 //! fallback); dialplans and app params reference a preset by name only.
 
 pub mod bridge;
+pub mod handoff;
 pub mod openai;
 pub mod pcm;
 

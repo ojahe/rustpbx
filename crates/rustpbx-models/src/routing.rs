@@ -1,7 +1,7 @@
 use sea_orm::entity::prelude::*;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::schema::{
-    boolean, integer, json_null, string_len, string_len_null, text_null,
+    big_integer, boolean, integer, json_null, string_len, string_len_null, text_null,
     timestamp_with_time_zone as timestamp, timestamp_with_time_zone_null as timestamp_null,
 };
 use sea_orm_migration::sea_query::{ColumnDef, ForeignKeyAction as MigrationForeignKeyAction};
@@ -60,6 +60,8 @@ impl RoutingSelectionStrategy {
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = true)]
     pub id: i64,
+    /// Owning tenant (`1` = platform).
+    pub tenant_id: i64,
     #[sea_orm(unique)]
     pub name: String,
     pub description: Option<String>,
@@ -107,26 +109,48 @@ impl ActiveModelBehavior for ActiveModel {}
 
 #[cfg(test)]
 mod tests {
+
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
     use super::RoutingSelectionStrategy;
 
     #[test]
     fn selection_strategy_accepts_aliases() {
-        let rr: RoutingSelectionStrategy = serde_json::from_str("\"rr\"").unwrap();
+        let rr: RoutingSelectionStrategy = serde_json::from_str("\"rr\"").must();
         assert!(matches!(rr, RoutingSelectionStrategy::RoundRobin));
 
-        let rr_alt: RoutingSelectionStrategy = serde_json::from_str("\"round_robin\"").unwrap();
+        let rr_alt: RoutingSelectionStrategy = serde_json::from_str("\"round_robin\"").must();
         assert!(matches!(rr_alt, RoutingSelectionStrategy::RoundRobin));
 
-        let weight: RoutingSelectionStrategy = serde_json::from_str("\"weight\"").unwrap();
+        let weight: RoutingSelectionStrategy = serde_json::from_str("\"weight\"").must();
         assert!(matches!(weight, RoutingSelectionStrategy::Weighted));
     }
 
     #[test]
     fn selection_strategy_serializes_with_canonical_names() {
-        let serialized = serde_json::to_string(&RoutingSelectionStrategy::RoundRobin).unwrap();
+        let serialized = serde_json::to_string(&RoutingSelectionStrategy::RoundRobin).must();
         assert_eq!(serialized, "\"roundrobin\"");
 
-        let serialized_weight = serde_json::to_string(&RoutingSelectionStrategy::Weighted).unwrap();
+        let serialized_weight = serde_json::to_string(&RoutingSelectionStrategy::Weighted).must();
         assert_eq!(serialized_weight, "\"weighted\"");
     }
 }
@@ -148,6 +172,7 @@ impl MigrationTrait for Migration {
                             .auto_increment()
                             .primary_key(),
                     )
+                    .col(big_integer(Column::TenantId).not_null().default(1))
                     .col(string_len(Column::Name, 160))
                     .col(text_null(Column::Description))
                     .col(

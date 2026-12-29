@@ -22,6 +22,7 @@ pub mod emergency;
 pub mod error_catalog;
 pub mod locator;
 pub mod locator_db;
+pub mod locator_redis;
 pub mod locator_error_catalog;
 pub mod locator_webhook;
 pub mod nat;
@@ -37,6 +38,7 @@ pub mod sip_contact;
 #[cfg(any(test, feature = "e2e-testing"))]
 pub mod tests;
 pub mod trunk_health;
+pub mod trunk_lease;
 pub mod trunk_registrar;
 pub mod user;
 pub mod user_db;

@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Campaign Ops Dashboard</title>
+<style>
+  :root { color-scheme: light dark; --card:#1e2430; --muted:#8a94a6; --ok:#2ecc71; --warn:#f1c40f; --crit:#e74c3c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#11151c; color:#e6e9ef; }
+  header { padding:16px 24px; border-bottom:1px solid #2a3240; display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
+  header h1 { font-size:18px; margin:0 16px 0 0; }
+  input, button { font:inherit; padding:6px 10px; border-radius:6px; border:1px solid #3a4354; background:#181d26; color:#e6e9ef; }
+  button { cursor:pointer; background:#2563eb; border-color:#2563eb; }
+  button.secondary { background:#181d26; border-color:#3a4354; }
+  main { padding:20px 24px; display:grid; gap:16px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+  section { background:var(--card); border:1px solid #2a3240; border-radius:10px; padding:14px 16px; }
+  section.wide { grid-column: 1 / -1; }
+  h2 { font-size:14px; margin:0 0 10px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .cards { display:flex; flex-wrap:wrap; gap:10px; }
+  .metric { min-width:110px; padding:8px 10px; border:1px solid #2a3240; border-radius:8px; }
+  .metric .label { font-size:11px; color:var(--muted); }
+  .metric .value { font-size:20px; margin-top:2px; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th, td { text-align:left; padding:4px 6px; border-bottom:1px solid #2a3240; vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  .alert { padding:6px 8px; border-radius:6px; margin-bottom:6px; background:#232a36; }
+  .alert.critical { border-left:3px solid var(--crit); }
+  .alert.warning { border-left:3px solid var(--warn); }
+  .alert.info { border-left:3px solid #3b82f6; }
+  #status { color:var(--muted); font-size:12px; }
+  #events { max-height:260px; overflow:auto; }
+  code { font-size:11px; color:#9ecbff; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Campaign Ops Dashboard</h1>
+  <input id="token" type="password" placeholder="Campaign token" autocomplete="off" />
+  <input id="campaign" type="text" placeholder="Campaign ID" size="32" />
+  <button id="connect">Connect</button>
+  <button id="refresh" class="secondary">Refresh</button>
+  <span id="status"></span>
+</header>
+<main>
+  <section>
+    <h2>Campaign</h2>
+    <div id="campaign-meta" class="cards"></div>
+  </section>
+  <section>
+    <h2>Stats</h2>
+    <div id="stats" class="cards"></div>
+  </section>
+  <section>
+    <h2>Pacing</h2>
+    <div id="pacing" class="cards"></div>
+  </section>
+  <section>
+    <h2>Alerts</h2>
+    <div id="alerts"></div>
+  </section>
+  <section class="wide">
+    <h2>Timeseries</h2>
+    <div id="timeseries"></div>
+  </section>
+  <section class="wide">
+    <h2>Live events (SSE)</h2>
+    <div id="events"><table><thead><tr><th>time</th><th>call</th><th>type</th><th>payload</th></tr></thead><tbody id="event-rows"></tbody></table></div>
+  </section>
+</main>
+<script>
+(function () {
+  const base = location.pathname.replace(/\/dashboard\/?$/, '');
+  const $ = (id) => document.getElementById(id);
+  let refreshTimer = null;
+  let streamAbort = null;
+  let lastCursor = null;
+
+  const token = () => $('token').value.trim();
+  const campaignId = () => $('campaign').value.trim();
+
+  function setStatus(text, isError) {
+    const el = $('status');
+    el.textContent = text || '';
+    el.style.color = isError ? '#e74c3c' : '#8a94a6';
+  }
+
+  function metric(label, value) {
+    const div = document.createElement('div');
+    div.className = 'metric';
+    const l = document.createElement('div');
+    l.className = 'label';
+    l.textContent = label;
+    const v = document.createElement('div');
+    v.className = 'value';
+    v.textContent = value === null || value === undefined ? '-' : String(value);
+    div.appendChild(l); div.appendChild(v);
+    return div;
+  }
+
+  function renderMetrics(id, entries) {
+    const box = $(id);
+    box.innerHTML = '';
+    for (const [label, value] of entries) box.appendChild(metric(label, value));
+  }
+
+  function renderTimeseries(rows) {
+    const box = $('timeseries');
+    if (!Array.isArray(rows) || rows.length === 0) {
+      box.textContent = 'No data in range.';
+      return;
+    }
+    const columns = Object.keys(rows[0]);
+    let html = '<table><thead><tr>' + columns.map(c => `<th>${c}</th>`).join('') + '</tr></thead><tbody>';
+    for (const row of rows) {
+      html += '<tr>' + columns.map(c => `<td>${row[c] === null || row[c] === undefined ? '' : String(row[c])}</td>`).join('') + '</tr>';
+    }
+    html += '</tbody></table>';
+    box.innerHTML = html;
+  }
+
+  function renderAlerts(alerts) {
+    const box = $('alerts');
+    box.innerHTML = '';
+    if (!Array.isArray(alerts) || alerts.length === 0) {
+      box.textContent = 'No active alerts.';
+      return;
+    }
+    for (const alert of alerts) {
+      const div = document.createElement('div');
+      div.className = 'alert ' + (alert.severity || 'info');
+      div.textContent = `[${alert.severity || 'info'}] ${alert.code}: ${alert.message || ''}`;
+      box.appendChild(div);
+    }
+  }
+
+  function renderEvents(events) {
+    const tbody = $('event-rows');
+    tbody.innerHTML = '';
+    for (const event of events) {
+      const tr = document.createElement('tr');
+      const cells = [
+        new Date(event.created_at).toLocaleTimeString(),
+        event.campaign_call_id || '',
+        event.event_type || '',
+        event.payload_json || ''
+      ];
+      for (const value of cells) {
+        const td = document.createElement('td');
+        td.textContent = value.length > 200 ? value.slice(0, 200) + '…' : value;
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function fetchJson(path) {
+    const response = await fetch(base + path, { headers: { 'x-campaign-token': token() } });
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+    return response.json();
+  }
+
+  async function refresh() {
+    if (!token() || !campaignId()) { setStatus('Enter token and campaign id', true); return; }
+    try {
+      const overview = await fetchJson(`/campaigns/${encodeURIComponent(campaignId())}/overview`);
+      setStatus('Updated ' + new Date(overview.generated_at || Date.now()).toLocaleTimeString());
+      const c = overview.campaign || {};
+      renderMetrics('campaign-meta', [
+        ['name', c.name], ['status', c.status], ['dial_mode', c.dial_mode],
+        ['max_concurrent', c.max_concurrent], ['recording_retention_days', c.recording_retention_days],
+      ]);
+      const s = overview.stats || {};
+      renderMetrics('stats', [
+        ['total_targets', s.total_targets], ['total_calls', s.total_calls],
+        ['answered_calls', s.answered_calls], ['answer_rate', s.answer_rate],
+        ['abandoned_calls', s.abandoned_calls], ['abandon_rate', s.abandon_rate],
+        ['machine_calls', s.machine_calls], ['list_penetration', s.list_penetration],
+        ['avg_talk_ms', s.avg_talk_ms],
+      ]);
+      const p = overview.pacing || {};
+      renderMetrics('pacing', [
+        ['effective_concurrency', p.effective_concurrency], ['auto_dial', p.auto_dial],
+        ['answer_rate', p.answer_rate], ['abandon_rate', p.abandon_rate],
+        ['abandon_guard_active', p.abandon_guard_active],
+      ]);
+      renderAlerts(overview.alerts || []);
+      renderTimeseries(overview.timeseries || []);
+      if (Array.isArray(overview.recent_events)) {
+        renderEvents(overview.recent_events);
+        const last = overview.recent_events[overview.recent_events.length - 1];
+        if (last) lastCursor = { created_at: last.created_at, seq: last.seq };
+      }
+    } catch (error) {
+      setStatus('Failed: ' + error.message, true);
+    }
+  }
+
+  async function openStream() {
+    if (streamAbort) streamAbort.abort();
+    if (!token() || !campaignId()) return;
+    streamAbort = new AbortController();
+    try {
+      const response = await fetch(
+        `${base}/campaigns/${encodeURIComponent(campaignId())}/events/stream`,
+        { headers: { 'x-campaign-token': token() }, signal: streamAbort.signal }
+      );
+      if (!response.ok || !response.body) throw new Error(`${response.status}`);
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let index;
+        while ((index = buffer.indexOf('\n\n')) >= 0) {
+          const frame = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          const dataLine = frame.split('\n').find(line => line.startsWith('data:'));
+          if (!dataLine) continue;
+          try {
+            const event = JSON.parse(dataLine.slice(5).trim());
+            const rows = $('event-rows');
+            if (rows.children.length > 200) rows.removeChild(rows.firstChild);
+            const tr = document.createElement('tr');
+            for (const value of [
+              new Date(event.created_at || Date.now()).toLocaleTimeString(),
+              event.campaign_call_id || '',
+              event.event_type || '',
+              event.payload_json || ''
+            ]) {
+              const td = document.createElement('td');
+              td.textContent = value.length > 200 ? value.slice(0, 200) + '…' : value;
+              tr.appendChild(td);
+            }
+            rows.appendChild(tr);
+          } catch (_) { /* ignore malformed frame */ }
+        }
+      }
+    } catch (error) {
+      if (error.name !== 'AbortError') setStatus('Event stream closed: ' + error.message, true);
+    }
+  }
+
+  function connect() {
+    if (refreshTimer) clearInterval(refreshTimer);
+    $('token').value = token();
+    sessionStorage.setItem('campaign_dashboard_token', token());
+    sessionStorage.setItem('campaign_dashboard_id', campaignId());
+    refresh();
+    openStream();
+    refreshTimer = setInterval(refresh, 5000);
+  }
+
+  $('connect').addEventListener('click', connect);
+  $('refresh').addEventListener('click', refresh);
+  $('token').value = sessionStorage.getItem('campaign_dashboard_token') || '';
+  $('campaign').value = sessionStorage.getItem('campaign_dashboard_id') || '';
+  if ($('token').value && $('campaign').value) connect();
+})();
+</script>
+</body>
+</html>

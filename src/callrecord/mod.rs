@@ -35,6 +35,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+pub mod billing_hook;
 pub mod database;
 pub mod overflow;
 pub mod recording_artifacts;
@@ -1356,7 +1357,27 @@ impl CallRecordSaver for S3CallRecordSaver {
 
 /// Shared extraction of typed call-record values used by both the
 /// Column order shared by the SeaORM persistence path and raw-SQL savers.
+/// Resolve the owning tenant of a call record: the runtime-reported
+/// `metadata.tenant_id` when present and positive, otherwise the platform
+/// tenant (`1`). The proxy call reporter writes `tenant_id` into the call
+/// metadata so multi-tenant deployments attribute each CDR to its tenant.
+pub(crate) fn call_record_tenant_id(record: &CallRecord) -> i64 {
+    record
+        .details
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("tenant_id"))
+        .and_then(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_str().and_then(|raw| raw.trim().parse::<i64>().ok()))
+        })
+        .filter(|tenant_id| *tenant_id > 0)
+        .unwrap_or(rustpbx_models::tenant_isolation::PLATFORM_TENANT_ID)
+}
+
 pub(crate) struct CallRecordRow {
+    pub tenant_id: i64,
     pub call_id: String,
     pub session_id: Option<String>,
     pub direction: String,
@@ -1442,6 +1463,7 @@ impl CallRecordRow {
         );
 
         Self {
+            tenant_id: crate::callrecord::call_record_tenant_id(record),
             call_id: record.call_id.clone(),
             session_id: record.session_id.clone(),
             direction,
@@ -1620,6 +1642,7 @@ impl RotatingSqliteSaver {
         if !self.skip_create_table {
             create_call_record_table(&new_db, &self.table_name).await?;
         }
+        ensure_session_id_column(&new_db, &self.table_name).await;
         *st = RotateState {
             current_date: today,
             db: new_db.clone(),
@@ -1671,6 +1694,7 @@ fn call_record_columns() -> Vec<Alias> {
         Alias::new("media_loss_pct"),
         Alias::new("media_jitter_ms"),
         Alias::new("media_rtt_ms"),
+        Alias::new("tenant_id"),
     ]
 }
 
@@ -1718,6 +1742,7 @@ fn build_call_record_values(row: &CallRecordRow) -> Vec<sea_orm::sea_query::Simp
         SimpleExpr::from(row.media_loss_pct),
         SimpleExpr::from(row.media_jitter_ms),
         SimpleExpr::from(row.media_rtt_ms),
+        SimpleExpr::from(row.tenant_id),
     ]
 }
 
@@ -1779,6 +1804,11 @@ pub(crate) async fn create_call_record_table(
         .col(double_null(Alias::new("media_loss_pct")))
         .col(double_null(Alias::new("media_jitter_ms")))
         .col(double_null(Alias::new("media_rtt_ms")))
+        .col(
+            big_integer(Alias::new("tenant_id"))
+                .not_null()
+                .default(rustpbx_models::tenant_isolation::PLATFORM_TENANT_ID),
+        )
         .to_owned();
 
     db.execute_raw(db.get_database_backend().build(&create))
@@ -1789,11 +1819,12 @@ pub(crate) async fn create_call_record_table(
     use crate::models::fix_timestamptz_columns as fix;
     fix::fix_timestamptz_columns(db, table_name, fix::CALL_RECORD_COLUMNS).await?;
 
-    // Add unique index on call_id + basic query indexes (must run after CREATE TABLE)
+    // Add tenant-scoped unique index on (tenant_id, call_id) + basic query indexes
     let indexes = [
         Index::create()
             .table(Alias::new(table_name))
             .name(format!("idx_{}_call_id", table_name))
+            .col(Alias::new("tenant_id"))
             .col(Alias::new("call_id"))
             .unique()
             .to_owned(),
@@ -1880,6 +1911,14 @@ pub(crate) async fn ensure_session_id_column(db: &DatabaseConnection, table_name
             ColumnDef::new(Alias::new("media_rtt_ms"))
                 .double()
                 .null()
+                .to_owned(),
+        ),
+        (
+            "tenant_id",
+            ColumnDef::new(Alias::new("tenant_id"))
+                .big_integer()
+                .not_null()
+                .default(rustpbx_models::tenant_isolation::PLATFORM_TENANT_ID)
                 .to_owned(),
         ),
     ];
@@ -2282,7 +2321,8 @@ impl From<rustpbx_models::call_record::Model> for CallRecord {
 }
 
 /// Trunk-facing media quality extracted from a CDR's `media_quality` JSON
-/// (`[{"side":"A","loss_pct":..,"jitter_us":..,"rtt_us":..}, ..]`).
+/// (`[{"side":"A","lossPct":..,"jitterUs":..,"rttUs":..}, ..]`; historical
+/// snake_case `loss_pct`/`jitter_us`/`rtt_us` keys are also accepted).
 ///
 /// The trunk-facing leg is A (caller) for inbound calls and B (callee) for
 /// outbound calls — the carrier side of the conversation. Returns `None`
@@ -2306,15 +2346,14 @@ pub fn extract_trunk_media_quality(
     let leg = pick(preferred).or_else(|| pick(if preferred == "B" { "A" } else { "B" }));
     match leg {
         Some(leg) => {
-            let loss = leg.get("loss_pct").and_then(|v| v.as_f64());
-            let jitter = leg
-                .get("jitter_us")
-                .and_then(|v| v.as_f64())
-                .map(|us| us / 1000.0);
-            let rtt = leg
-                .get("rtt_us")
-                .and_then(|v| v.as_f64())
-                .map(|us| us / 1000.0);
+            let field = |camel: &str, snake: &str| {
+                leg.get(camel)
+                    .or_else(|| leg.get(snake))
+                    .and_then(|v| v.as_f64())
+            };
+            let loss = field("lossPct", "loss_pct");
+            let jitter = field("jitterUs", "jitter_us").map(|us| us / 1000.0);
+            let rtt = field("rttUs", "rtt_us").map(|us| us / 1000.0);
             (loss, jitter, rtt)
         }
         None => (None, None, None),

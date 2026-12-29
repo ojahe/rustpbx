@@ -74,6 +74,91 @@
             <button type="submit"
                 class="w-full rounded-xl bg-sky-600 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-sky-200 transition hover:bg-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-300">{{ "auth.login_button" | t }}</button>
         </form>
+        <div id="passkey-login-section" class="hidden space-y-3">
+            <div class="relative">
+                <div class="absolute inset-0 flex items-center">
+                    <div class="w-full border-t border-slate-200"></div>
+                </div>
+                <div class="relative flex justify-center text-xs uppercase">
+                    <span class="bg-white/80 px-2 text-slate-400">{{ "auth.or" | t }}</span>
+                </div>
+            </div>
+            <button type="button" id="passkey-login-btn"
+                class="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-sky-200">{{ "auth.passkey_login" | t }}</button>
+            <p id="passkey-login-error" class="hidden text-sm text-rose-600"></p>
+        </div>
     </div>
 </section>
+<script>
+    (function () {
+        if (!window.PublicKeyCredential || !navigator.credentials) return;
+        const section = document.getElementById('passkey-login-section');
+        const button = document.getElementById('passkey-login-btn');
+        const errorEl = document.getElementById('passkey-login-error');
+        if (!section || !button) return;
+        section.classList.remove('hidden');
+        const toBuffer = (value) => {
+            const pad = '='.repeat((4 - (value.length % 4)) % 4);
+            const binary = atob((value + pad).replace(/-/g, '+').replace(/_/g, '/'));
+            return Uint8Array.from(binary, (c) => c.charCodeAt(0));
+        };
+        const fromBuffer = (buffer) => {
+            let binary = '';
+            new Uint8Array(buffer).forEach((b) => { binary += String.fromCharCode(b); });
+            return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        };
+        const showError = (message) => {
+            errorEl.textContent = message || '';
+            errorEl.classList.toggle('hidden', !message);
+        };
+        button.addEventListener('click', async () => {
+            showError('');
+            button.disabled = true;
+            try {
+                const identifier = document.querySelector('input[name="identifier"]')?.value || '';
+                const next = document.querySelector('input[name="next"]')?.value || '';
+                const optionsRes = await fetch("{{ url_for('/login/passkey/options') | safe }}", {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                    body: JSON.stringify({ identifier, next }),
+                });
+                const optionsData = await optionsRes.json().catch(() => ({}));
+                if (!optionsRes.ok) throw new Error(optionsData.message || 'Passkey sign-in is unavailable');
+                const publicKey = optionsData.publicKey;
+                publicKey.challenge = toBuffer(publicKey.challenge);
+                publicKey.allowCredentials = (publicKey.allowCredentials || []).map((entry) => ({
+                    ...entry,
+                    id: toBuffer(entry.id),
+                }));
+                const credential = await navigator.credentials.get({ publicKey });
+                const response = credential.response;
+                const payload = {
+                    credential: {
+                        id: credential.id,
+                        rawId: fromBuffer(credential.rawId),
+                        type: credential.type,
+                        response: {
+                            clientDataJSON: fromBuffer(response.clientDataJSON),
+                            authenticatorData: fromBuffer(response.authenticatorData),
+                            signature: fromBuffer(response.signature),
+                            userHandle: response.userHandle ? fromBuffer(response.userHandle) : null,
+                        },
+                    },
+                };
+                const verifyRes = await fetch("{{ url_for('/login/passkey/verify') | safe }}", {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                const verifyData = await verifyRes.json().catch(() => ({}));
+                if (!verifyRes.ok) throw new Error(verifyData.message || 'Passkey sign-in failed');
+                window.location.href = verifyData.redirect || '/';
+            } catch (err) {
+                showError(err && err.message ? err.message : 'Passkey sign-in failed');
+            } finally {
+                button.disabled = false;
+            }
+        });
+    })();
+</script>
 {% endblock %}

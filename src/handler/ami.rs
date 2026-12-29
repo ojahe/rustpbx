@@ -96,6 +96,14 @@ pub fn ami_router(app_state: AppState) -> Router<AppState> {
             get(cluster_session_owner_handler),
         )
         .route("/cluster/list_calls", get(cluster_list_calls_handler))
+        .route(
+            "/cluster/dialog_snapshots",
+            get(cluster_dialog_snapshots_handler),
+        )
+        .route(
+            "/cluster/dialog_snapshots/{call_id}",
+            get(cluster_dialog_snapshot_handler),
+        )
         .route("/cluster/logs/recent", get(cluster_logs_recent_handler))
         .route("/cluster/logs/follow", get(cluster_logs_follow_handler))
         .route("/cluster/logs/search", get(cluster_logs_search_handler));
@@ -518,14 +526,16 @@ async fn reload_trunks_handler(
 }
 
 async fn trunk_registrations_handler(State(state): State<AppState>) -> Response {
-    let statuses = state
+    let registrar = state
         .sip_server()
         .inner
         .data_context
-        .trunk_registrar()
-        .get_statuses();
+        .trunk_registrar();
+    let statuses = registrar.get_statuses();
+    let drift = registrar.drift_snapshot();
     Json(serde_json::json!({
         "registrations": statuses,
+        "drift": drift,
     }))
     .into_response()
 }
@@ -2201,11 +2211,13 @@ async fn cluster_dispatch_command_handler(
         };
 
     let action = payload.action_name();
+    let tenant_scope = req.get("tenant_id").and_then(|v| v.as_i64());
     tracing::info!(
         audit_event = "call_command",
         action = action,
         session_id = %session_id,
         source = "cluster_forward",
+        tenant_id = ?tenant_scope,
         result = "received",
         "Cluster forwarded command received"
     );
@@ -2231,6 +2243,23 @@ async fn cluster_dispatch_command_handler(
         )
             .into_response();
     };
+
+    if !tenant_scope_allows(&registry, &resolved_id, tenant_scope) {
+        tracing::info!(
+            audit_event = "call_command",
+            action = action,
+            session_id = %session_id,
+            source = "cluster_forward",
+            tenant_id = ?tenant_scope,
+            result = "not_found",
+            "Call not found for tenant scope"
+        );
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "message": "Call not found" })),
+        )
+            .into_response();
+    }
 
     use crate::call::runtime::dispatch_console_command;
 
@@ -2507,6 +2536,93 @@ async fn cluster_list_calls_handler(
 
 #[cfg(feature = "commerce")]
 #[derive(Deserialize, Default)]
+struct ClusterDialogSnapshotsQuery {
+    #[serde(default)]
+    node: Option<String>,
+    #[serde(default)]
+    include_expired: Option<bool>,
+}
+
+/// GET /cluster/dialog_snapshots — list published call dialog snapshots
+/// (cross-node failover Stage A observability).  Optional `node` filters by
+/// owner node; expired snapshots are hidden unless `include_expired=true`.
+#[cfg(feature = "commerce")]
+async fn cluster_dialog_snapshots_handler(
+    State(state): State<AppState>,
+    Query(query): Query<ClusterDialogSnapshotsQuery>,
+) -> Response {
+    let inner = state.sip_server().inner.clone();
+    let store = inner.dialog_snapshot_store.clone();
+    let metrics = inner.dialog_snapshot_metrics.clone();
+    let node = query
+        .node
+        .as_deref()
+        .map(str::trim)
+        .filter(|node| !node.is_empty());
+    let result = match node {
+        Some(node_id) => store.list_for_node(node_id).await,
+        None => store.list_all().await,
+    };
+    match result {
+        Ok(mut snapshots) => {
+            let now_ms = crate::call::runtime::now_unix_ms();
+            if !query.include_expired.unwrap_or(false) {
+                snapshots.retain(|snapshot| !snapshot.is_expired(now_ms));
+            }
+            snapshots.sort_by_key(|snapshot| std::cmp::Reverse(snapshot.updated_at_ms));
+            let count = snapshots.len();
+            Json(serde_json::json!({
+                "data": {
+                    "node": inner
+                        .cluster_self_addr
+                        .as_ref()
+                        .map(|addr| addr.to_string())
+                        .unwrap_or_else(|| "local".to_string()),
+                    "count": count,
+                    "snapshots": snapshots,
+                    "metrics": metrics.snapshot(),
+                }
+            }))
+            .into_response()
+        }
+        Err(error) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "message": format!("dialog snapshot store unavailable: {error}")
+            })),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /cluster/dialog_snapshots/{call_id} — one published dialog snapshot.
+#[cfg(feature = "commerce")]
+async fn cluster_dialog_snapshot_handler(
+    State(state): State<AppState>,
+    Path(call_id): Path<String>,
+) -> Response {
+    let store = state.sip_server().inner.dialog_snapshot_store.clone();
+    match store.get(&call_id).await {
+        Ok(Some(snapshot)) => Json(serde_json::json!({ "data": snapshot })).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "message": "No dialog snapshot for call"
+            })),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "message": format!("dialog snapshot store unavailable: {error}")
+            })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(feature = "commerce")]
+#[derive(Deserialize, Default)]
 struct ClusterLogsQuery {
     #[serde(default)]
     file_identity: Option<String>,
@@ -2746,11 +2862,31 @@ pub fn apply_call_var_get_local(
 struct ClusterSetUserDataBody {
     session_id: String,
     data: serde_json::Value,
+    #[serde(default)]
+    tenant_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
 struct ClusterGetUserDataBody {
     session_id: String,
+    #[serde(default)]
+    tenant_id: Option<i64>,
+}
+
+/// Tenant scope guard for owner-routed console ops: `tenant_scope = None`
+/// (platform/unscoped trusted peer) allows everything; `Some(tenant)` only
+/// matches a live-call entry tagged with that tenant.
+fn tenant_scope_allows(
+    registry: &crate::proxy::active_call_registry::ActiveProxyCallRegistry,
+    session_id: &str,
+    tenant_scope: Option<i64>,
+) -> bool {
+    match tenant_scope {
+        None => true,
+        Some(tenant) => {
+            registry.get(session_id).and_then(|entry| entry.tenant_id) == Some(tenant)
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -2775,6 +2911,14 @@ async fn cluster_set_userdata(
     Json(body): Json<ClusterSetUserDataBody>,
 ) -> Response {
     let server = state.sip_server();
+    if !tenant_scope_allows(&server.inner.active_call_registry, &body.session_id, body.tenant_id)
+    {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "message": "Call not found" })),
+        )
+            .into_response();
+    }
     let Some(ref gateway) = server.inner.rwi_gateway else {
         return (
             StatusCode::CONFLICT,
@@ -2792,6 +2936,14 @@ async fn cluster_get_userdata(
     Json(body): Json<ClusterGetUserDataBody>,
 ) -> Response {
     let server = state.sip_server();
+    if !tenant_scope_allows(&server.inner.active_call_registry, &body.session_id, body.tenant_id)
+    {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "message": "Call not found" })),
+        )
+            .into_response();
+    }
     let Some(ref gateway) = server.inner.rwi_gateway else {
         return (
             StatusCode::CONFLICT,
@@ -3005,6 +3157,7 @@ mod calls_query_tests {
             started_at: chrono::Utc::now(),
             answered_at: None,
             status: ActiveProxyCallStatus::Talking,
+            tenant_id: None,
         }
     }
 

@@ -1,5 +1,6 @@
+use crate::console::tenant::user_tenant_id;
 use crate::console::{ConsoleState, middleware::AuthRequired};
-use crate::proxy::active_call_registry::ActiveProxyCallRegistry;
+use crate::proxy::active_call_registry::{ActiveProxyCallEntry, ActiveProxyCallRegistry};
 use crate::proxy::proxy_call::sip_session::SessionSnapshot;
 use crate::rwi::SetUserDataError;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -135,6 +136,32 @@ pub enum ConsoleMediaSource {
     Tone { frequency: u32, duration_ms: u32 },
 }
 
+/// Uniform "not found" for live call lookups/commands — callers outside the
+/// owning tenant must not learn whether a session id exists.
+fn call_not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "message": "Call not found" })),
+    )
+        .into_response()
+}
+
+/// Tenant scope of a console operator: `None` = platform tenant (may see and
+/// operate every live call); `Some(tenant)` = only calls tagged with that
+/// tenant. Untagged calls (config-only route / no tenant attribution) stay
+/// platform-only.
+fn operator_tenant_scope(user: &crate::models::user::Model) -> Option<i64> {
+    let tenant = user_tenant_id(user);
+    (tenant != rustpbx_tenant::PLATFORM_TENANT_ID).then_some(tenant)
+}
+
+fn call_visible(entry: Option<&ActiveProxyCallEntry>, scope: Option<i64>) -> bool {
+    match scope {
+        None => true,
+        Some(tenant) => entry.and_then(|e| e.tenant_id) == Some(tenant),
+    }
+}
+
 pub async fn list_active_calls(
     State(state): State<Arc<ConsoleState>>,
     AuthRequired(user): AuthRequired,
@@ -143,7 +170,8 @@ pub async fn list_active_calls(
     if let Err(resp) = state.require_permission(&user, "callcontrol", "read").await {
         return resp;
     }
-    list_active_calls_inner(&state, &query).await
+    let scope = operator_tenant_scope(&user);
+    list_active_calls_inner(&state, &query, scope).await
 }
 
 pub async fn show_active_call(
@@ -154,7 +182,8 @@ pub async fn show_active_call(
     if let Err(resp) = state.require_permission(&user, "callcontrol", "read").await {
         return resp;
     }
-    show_active_call_inner(&state, &session_id).await
+    let scope = operator_tenant_scope(&user);
+    show_active_call_inner(&state, &session_id, scope).await
 }
 
 pub async fn dispatch_call_command(
@@ -166,6 +195,7 @@ pub async fn dispatch_call_command(
     if let Err(resp) = state.require_permission(&user, "callcontrol", "command").await {
         return resp;
     }
+    let scope = operator_tenant_scope(&user);
     let action = payload.action_name();
     tracing::info!(
         audit_event = "call_command",
@@ -173,15 +203,17 @@ pub async fn dispatch_call_command(
         session_id = %session_id,
         source = "console_api",
         operator = %user.username,
+        tenant_id = user_tenant_id(&user),
         result = "received",
         "Call command received"
     );
-    dispatch_call_command_inner(&state, &session_id, payload, &user.username).await
+    dispatch_call_command_inner(&state, &session_id, payload, &user.username, scope).await
 }
 
 pub async fn list_active_calls_inner(
     state: &Arc<ConsoleState>,
     query: &ActiveCallListQuery,
+    scope: Option<i64>,
 ) -> Response {
     let limit = query
         .limit
@@ -192,7 +224,12 @@ pub async fn list_active_calls_inner(
 
     if let Some(server) = state.sip_server() {
         let registry = server.active_call_registry.clone();
-        let entries = registry.list_recent(limit);
+        let local_limit = if scope.is_some() {
+            MAX_ACTIVE_CALL_LIMIT
+        } else {
+            limit
+        };
+        let entries = registry.list_recent(local_limit);
         for entry in entries {
             let session_id = entry.session_id.clone();
             all_entries.push(json!({
@@ -205,8 +242,17 @@ pub async fn list_active_calls_inner(
 
     #[cfg(feature = "commerce")]
     {
-        let peer_entries = fetch_peer_calls(state, limit).await;
+        let peer_limit = if scope.is_some() {
+            MAX_ACTIVE_CALL_LIMIT
+        } else {
+            limit
+        };
+        let peer_entries = fetch_peer_calls(state, peer_limit).await;
         all_entries.extend(peer_entries);
+    }
+
+    if let Some(tenant) = scope {
+        all_entries.retain(|item| item["meta"]["tenant_id"].as_i64() == Some(tenant));
     }
 
     all_entries.sort_by(|a, b| {
@@ -227,15 +273,23 @@ pub async fn list_active_calls_inner(
     Json(json!({ "data": all_entries })).into_response()
 }
 
-pub async fn show_active_call_inner(state: &Arc<ConsoleState>, session_id: &str) -> Response {
+pub async fn show_active_call_inner(
+    state: &Arc<ConsoleState>,
+    session_id: &str,
+    scope: Option<i64>,
+) -> Response {
     if let Some(server) = state.sip_server() {
         let registry = server.active_call_registry.clone();
 
         if let Some(handle) = registry.get_handle(session_id) {
+            let entry = registry.get(session_id);
+            if !call_visible(entry.as_ref(), scope) {
+                return call_not_found();
+            }
             return Json(json!({ "data": json!({
                 "node": server.cluster_self_addr.as_ref().map(|addr| addr.to_string())
                     .unwrap_or_else(|| "local".to_string()),
-                "meta": registry.get(session_id),
+                "meta": entry,
                 "state": handle.snapshot(),
             }) }))
             .into_response();
@@ -244,16 +298,12 @@ pub async fn show_active_call_inner(state: &Arc<ConsoleState>, session_id: &str)
 
     #[cfg(feature = "commerce")]
     {
-        if let Some(resp) = query_session_from_peers(state, session_id).await {
+        if let Some(resp) = query_session_from_peers(state, session_id, scope).await {
             return resp;
         }
     }
 
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "message": "Call not found" })),
-    )
-        .into_response()
+    call_not_found()
 }
 
 pub async fn dispatch_call_command_inner(
@@ -261,6 +311,7 @@ pub async fn dispatch_call_command_inner(
     session_id: &str,
     payload: CallCommandPayload,
     operator: &str,
+    scope: Option<i64>,
 ) -> Response {
     let action = payload.action_name();
 
@@ -268,6 +319,18 @@ pub async fn dispatch_call_command_inner(
         let registry = server.active_call_registry.clone();
 
         if registry.get_handle(session_id).is_some() {
+            if !call_visible(registry.get(session_id).as_ref(), scope) {
+                tracing::info!(
+                    audit_event = "call_command",
+                    action = action,
+                    session_id = %session_id,
+                    source = "console_api",
+                    operator = %operator,
+                    result = "not_found",
+                    "Command rejected: call not found or outside tenant scope"
+                );
+                return call_not_found();
+            }
             use crate::call::runtime::dispatch_console_command;
 
             return match dispatch_console_command(&registry, session_id, payload) {
@@ -346,8 +409,9 @@ pub async fn dispatch_call_command_inner(
                         .into_response();
                 }
             };
-            let op = crate::proxy::cluster_forward::ConsoleCommandOp {
+            let op = crate::proxy::cluster_forward::ScopedConsoleCommandOp {
                 payload: payload_value,
+                tenant_id: scope,
             };
             match crate::proxy::cluster_forward::routed_op_on_owner(
                 &server.session_registry,
@@ -471,6 +535,7 @@ async fn route_userdata_to_owner(
     session_id: &str,
     payload: &serde_json::Value,
     read: bool,
+    scope: Option<i64>,
 ) -> UserdataRoute {
     let Some(peers) = get_cluster_peers(state).filter(|p| !p.is_empty()) else {
         return UserdataRoute::Local;
@@ -485,10 +550,13 @@ async fn route_userdata_to_owner(
     let ami_path = get_ami_path(state);
     let client = state.http_client().clone();
     let self_node_id = server.cluster_self_addr.as_ref().map(|a| a.to_string());
-    let op = if read {
-        crate::proxy::cluster_forward::UserdataOp::Get
-    } else {
-        crate::proxy::cluster_forward::UserdataOp::Set(payload.clone())
+    let op = crate::proxy::cluster_forward::ScopedUserdataOp {
+        op: if read {
+            crate::proxy::cluster_forward::UserdataOp::Get
+        } else {
+            crate::proxy::cluster_forward::UserdataOp::Set(payload.clone())
+        },
+        tenant_id: scope,
     };
     let outcome = crate::proxy::cluster_forward::routed_op_on_owner(
         &server.session_registry,
@@ -554,9 +622,12 @@ pub async fn set_call_userdata(
     if let Err(resp) = state.require_permission(&user, "callcontrol", "command").await {
         return resp;
     }
-    match route_userdata_to_owner(&state, &session_id, &payload, false).await {
+    let scope = operator_tenant_scope(&user);
+    match route_userdata_to_owner(&state, &session_id, &payload, false, scope).await {
         UserdataRoute::Forwarded(resp) | UserdataRoute::RemoteError(resp) => resp,
-        UserdataRoute::Local => set_call_userdata_inner(&state, &session_id, payload, &user.username),
+        UserdataRoute::Local => {
+            set_call_userdata_inner(&state, &session_id, payload, &user.username, scope)
+        }
     }
 }
 
@@ -565,6 +636,7 @@ pub fn set_call_userdata_inner(
     session_id: &str,
     payload: serde_json::Value,
     operator: &str,
+    scope: Option<i64>,
 ) -> Response {
     let data = match payload {
         serde_json::Value::Object(map) => map,
@@ -592,7 +664,9 @@ pub fn set_call_userdata_inner(
         )
             .into_response();
     };
-    if server.active_call_registry.get_handle(session_id).is_none() {
+    if server.active_call_registry.get_handle(session_id).is_none()
+        || !call_visible(server.active_call_registry.get(session_id).as_ref(), scope)
+    {
         tracing::info!(
             audit_event = "call_userdata_update",
             session_id = %session_id,
@@ -601,11 +675,7 @@ pub fn set_call_userdata_inner(
             result = "not_found",
             "User data update: call not found"
         );
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "message": "Call not found" })),
-        )
-            .into_response();
+        return call_not_found();
     }
 
     let Some(ref gateway) = server.rwi_gateway else {
@@ -669,32 +739,34 @@ pub async fn get_call_userdata(
     if let Err(resp) = state.require_permission(&user, "callcontrol", "read").await {
         return resp;
     }
-    match route_userdata_to_owner(&state, &session_id, &serde_json::Value::Null, true).await {
+    let scope = operator_tenant_scope(&user);
+    match route_userdata_to_owner(&state, &session_id, &serde_json::Value::Null, true, scope).await
+    {
         UserdataRoute::Forwarded(resp) | UserdataRoute::RemoteError(resp) => resp,
-        UserdataRoute::Local => get_call_userdata_local(&state, &session_id),
+        UserdataRoute::Local => get_call_userdata_local(&state, &session_id, scope),
     }
 }
 
 /// Local read path — the session is hosted on this node (or clustering is
 /// disabled).
-fn get_call_userdata_local(state: &Arc<ConsoleState>, session_id: &str) -> Response {
+fn get_call_userdata_local(
+    state: &Arc<ConsoleState>,
+    session_id: &str,
+    scope: Option<i64>,
+) -> Response {
     let Some(server) = state.sip_server() else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "message": "Call not found" })),
-        )
-            .into_response();
+        return call_not_found();
     };
     if server
         .active_call_registry
         .get_handle(session_id)
         .is_none()
-    {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "message": "Call not found" })),
+        || !call_visible(
+            server.active_call_registry.get(session_id).as_ref(),
+            scope,
         )
-            .into_response();
+    {
+        return call_not_found();
     }
 
     let Some(ref gateway) = server.rwi_gateway else {
@@ -733,7 +805,11 @@ fn get_ami_path(state: &ConsoleState) -> String {
 }
 
 #[cfg(feature = "commerce")]
-async fn query_session_from_peers(state: &ConsoleState, session_id: &str) -> Option<Response> {
+async fn query_session_from_peers(
+    state: &ConsoleState,
+    session_id: &str,
+    scope: Option<i64>,
+) -> Option<Response> {
     let peers = get_cluster_peers(state)?;
     if peers.is_empty() {
         return None;
@@ -758,6 +834,11 @@ async fn query_session_from_peers(state: &ConsoleState, session_id: &str) -> Opt
     .await
     {
         crate::proxy::cluster_forward::OwnerOpOutcome::Applied(status, body) => {
+            if let Some(tenant) = scope
+                && body["data"]["meta"]["tenant_id"].as_i64() != Some(tenant)
+            {
+                return None;
+            }
             Some((status, Json(body)).into_response())
         }
         _ => None,
@@ -827,31 +908,227 @@ async fn fetch_peer_calls(state: &ConsoleState, limit: usize) -> Vec<serde_json:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::console::handlers::test_helpers::{superuser, unprivileged_user, user_in_tenant};
     use crate::proxy::active_call_registry::{ActiveProxyCallEntry, ActiveProxyCallStatus};
     use crate::proxy::proxy_call::sip_session::SipSessionHandle;
     use axum::body::to_bytes;
 
+    /// `AppStateBuilder` writes the shared `config/trunks/trunks.generated.toml`
+    /// file; serialize app builds across tests instead of racing on it.
+    static APP_BUILD_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn json_body(response: Response) -> serde_json::Value {
+        let bytes = match to_bytes(response.into_body(), 1024 * 1024).await {
+            Ok(bytes) => bytes,
+            Err(e) => panic!("read body failed: {e}"),
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(value) => value,
+            Err(e) => panic!("parse body failed: {e}"),
+        }
+    }
+
+    async fn build_test_state() -> (
+        crate::app::AppState,
+        Arc<ConsoleState>,
+    ) {
+        let app = match crate::app::AppStateBuilder::new()
+            .with_config(crate::config::Config {
+                database_url: "sqlite::memory:".into(),
+                ..Default::default()
+            })
+            .with_skip_sip_bind()
+            .build()
+            .await
+        {
+            Ok(app) => app,
+            Err(e) => panic!("app build failed: {e}"),
+        };
+        let state = match ConsoleState::initialize(
+            app.db().clone(),
+            crate::config::ConsoleConfig::default(),
+            None,
+        )
+        .await
+        {
+            Ok(state) => state,
+            Err(e) => panic!("console state init failed: {e}"),
+        };
+        state.set_sip_server(Some(app.sip_server().inner.clone()));
+        (app, state)
+    }
+
+    fn data_items(body: &serde_json::Value) -> &Vec<serde_json::Value> {
+        match body["data"].as_array() {
+            Some(items) => items,
+            None => panic!("data array missing"),
+        }
+    }
+
+    fn entry(session_id: &str, tenant_id: Option<i64>) -> ActiveProxyCallEntry {
+        ActiveProxyCallEntry {
+            session_id: session_id.to_string(),
+            caller: None,
+            callee: None,
+            direction: "inbound".into(),
+            started_at: chrono::Utc::now(),
+            answered_at: None,
+            status: ActiveProxyCallStatus::Talking,
+            tenant_id,
+        }
+    }
+
     #[tokio::test]
     async fn active_call_read_identifies_the_node_that_holds_the_call() {
-        let app = crate::app::AppStateBuilder::new().with_config(crate::config::Config {
-            database_url: "sqlite::memory:".into(), ..Default::default()
-        }).with_skip_sip_bind().build().await.unwrap();
-        let state = ConsoleState::initialize(app.db().clone(), crate::config::ConsoleConfig::default(), None)
-            .await.unwrap();
-        state.set_sip_server(Some(app.sip_server().inner.clone()));
+        let _guard = APP_BUILD_LOCK.lock().await;
+        let (app, state) = build_test_state().await;
         let registry = &app.sip_server().inner.active_call_registry;
         let (tx, _rx) = tokio::sync::mpsc::channel(4);
-        registry.upsert(ActiveProxyCallEntry {
-            session_id: "owner-call".into(), caller: None, callee: None,
-            direction: "inbound".into(), started_at: chrono::Utc::now(), answered_at: None,
-            status: ActiveProxyCallStatus::Talking,
-        }, SipSessionHandle::new_for_test("owner-call", tx));
-        let response = show_active_call_inner(&state, "owner-call").await;
+        registry.upsert(entry("owner-call", None), SipSessionHandle::new_for_test("owner-call", tx));
+        let response = show_active_call_inner(&state, "owner-call", None).await;
         assert_eq!(response.status(), StatusCode::OK);
-        let body: serde_json::Value = serde_json::from_slice(
-            &to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+        let body = json_body(response).await;
         assert_eq!(body["data"]["meta"]["session_id"], "owner-call");
         assert_eq!(body["data"]["node"], "local", "single-node owner must be explicit");
+        app.token().cancel();
+    }
+
+    /// Live calls carry a tenant tag; console call control scopes list/show/
+    /// command/userdata by the operator's tenant (platform sees all, a tenant
+    /// operator only its own calls, cross-tenant lookups answer 404).
+    #[tokio::test]
+    async fn active_call_tenant_isolation_scopes_list_show_command_and_userdata() {
+        let _guard = APP_BUILD_LOCK.lock().await;
+        let (app, state) = build_test_state().await;
+        let registry = &app.sip_server().inner.active_call_registry;
+        let mut receivers = Vec::new();
+        for (session_id, tenant_id) in [
+            ("platform-call", None),
+            ("tenant-2-call", Some(2)),
+            ("tenant-3-call", Some(3)),
+        ] {
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            registry.upsert(
+                entry(session_id, tenant_id),
+                SipSessionHandle::new_for_test(session_id, tx),
+            );
+            receivers.push(rx);
+        }
+
+        let list_ids = |body: &serde_json::Value| -> Vec<String> {
+            let mut ids: Vec<String> = data_items(body)
+                .iter()
+                .filter_map(|item| item["meta"]["session_id"].as_str().map(str::to_string))
+                .collect();
+            ids.sort();
+            ids
+        };
+
+        // Platform tenant sees every tagged and untagged call.
+        let response = list_active_calls(
+            State(state.clone()),
+            AuthRequired(superuser()),
+            Query(ActiveCallListQuery::default()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = json_body(response).await;
+        assert_eq!(list_ids(&body), vec!["platform-call", "tenant-2-call", "tenant-3-call"]);
+        let platform_meta = match data_items(&body)
+            .iter()
+            .find(|item| item["meta"]["session_id"] == "tenant-2-call")
+        {
+            Some(item) => item,
+            None => panic!("tenant-2-call missing from platform list"),
+        };
+        assert_eq!(platform_meta["meta"]["tenant_id"], 2, "tenant label is exposed in the meta");
+
+        // Tenant 2 operator only lists its own call (superuser in tenant 2 so
+        // the RBAC permission check passes and the tenant filter is what bites).
+        let tenant2 = user_in_tenant(21, 2, true);
+        let response = list_active_calls(
+            State(state.clone()),
+            AuthRequired(tenant2.clone()),
+            Query(ActiveCallListQuery::default()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(list_ids(&json_body(response).await), vec!["tenant-2-call"]);
+
+        // Own call is readable; other-tenant and untagged platform calls are
+        // indistinguishable from a missing call (404).
+        let response = show_active_call(
+            State(state.clone()),
+            AuthRequired(tenant2.clone()),
+            AxumPath("tenant-2-call".into()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json_body(response).await["data"]["meta"]["tenant_id"], 2);
+        for hidden in ["tenant-3-call", "platform-call", "missing-call"] {
+            let response = show_active_call(
+                State(state.clone()),
+                AuthRequired(tenant2.clone()),
+                AxumPath(hidden.into()),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{hidden} must be hidden");
+        }
+
+        // Commands: cross-tenant rejected with 404, own call accepted.
+        let hangup = CallCommandPayload::Hangup { reason: None, code: None, initiator: None };
+        let response = dispatch_call_command(
+            State(state.clone()),
+            AuthRequired(tenant2.clone()),
+            AxumPath("tenant-3-call".into()),
+            Json(hangup.clone()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let response = dispatch_call_command(
+            State(state.clone()),
+            AuthRequired(tenant2.clone()),
+            AxumPath("tenant-2-call".into()),
+            Json(hangup),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // Userdata: cross-tenant 404 before the RWI gateway is consulted; own
+        // call reaches the gateway check (409 when no gateway is configured).
+        let response = get_call_userdata(
+            State(state.clone()),
+            AuthRequired(tenant2.clone()),
+            AxumPath("tenant-3-call".into()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let response = set_call_userdata(
+            State(state.clone()),
+            AuthRequired(tenant2.clone()),
+            AxumPath("tenant-3-call".into()),
+            Json(json!({"tenant": "other"})),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let response = get_call_userdata(
+            State(state.clone()),
+            AuthRequired(tenant2),
+            AxumPath("tenant-2-call".into()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        // RBAC still gates operators without callcontrol permissions.
+        let response = list_active_calls(
+            State(state.clone()),
+            AuthRequired(unprivileged_user()),
+            Query(ActiveCallListQuery::default()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        drop(receivers);
         app.token().cancel();
     }
 }

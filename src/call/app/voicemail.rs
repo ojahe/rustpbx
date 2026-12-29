@@ -1,8 +1,10 @@
 use crate::call::app::{
-    AppAction, ApplicationContext, CallApp, CallAppType, CallController, RecordingInfo,
+    AppAction, ApplicationContext, CallApp, CallAppType, CallController, CallInfo, RecordingInfo,
 };
 use crate::callrecord::CallRecordHangupReason;
+use crate::mail::{MailAttachment, OutboundMail};
 use async_trait::async_trait;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use std::time::Duration;
 use tracing::{info, warn};
 
@@ -12,6 +14,7 @@ pub struct VoicemailApp {
     greeting_path: String,
     state: VoicemailState,
     recording_path: Option<String>,
+    email_notified: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,12 +31,110 @@ impl VoicemailApp {
             greeting_path: DEFAULT_VOICEMAIL_GREETING.to_string(),
             state: VoicemailState::Greeting,
             recording_path: None,
+            email_notified: false,
         }
     }
 
     pub fn with_greeting_path(mut self, path: impl Into<String>) -> Self {
         self.greeting_path = path.into();
         self
+    }
+}
+
+/// Build the email delivered to a mailbox owner when a voicemail is recorded.
+fn build_voicemail_mail(
+    extension: &str,
+    email: &str,
+    display_name: Option<&str>,
+    call_info: &CallInfo,
+    info: &RecordingInfo,
+    audio: Vec<u8>,
+) -> OutboundMail {
+    let filename = std::path::Path::new(&info.path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("voicemail.wav")
+        .to_string();
+    let subject = format!("New voicemail for extension {extension}");
+    let body = format!(
+        "You have a new voicemail message.\n\nExtension: {extension}\nFrom: {}\nReceived: {}\nDuration: {}s\nSession: {}\n",
+        call_info.caller,
+        call_info.started_at.to_rfc3339(),
+        info.duration.as_secs(),
+        call_info.session_id,
+    );
+    OutboundMail {
+        to: vec![email.to_string()],
+        subject,
+        body,
+        from_name: display_name.map(str::to_string),
+        footer: None,
+        attachments: vec![MailAttachment {
+            filename,
+            content_type: "audio/wav".to_string(),
+            data: audio,
+        }],
+    }
+}
+
+/// Deliver the recorded voicemail to the extension owner's email when
+/// `[mail]` is enabled. Failures are logged and never fail the call.
+async fn deliver_voicemail_email(
+    ctx: &ApplicationContext,
+    extension: &str,
+    info: &RecordingInfo,
+) {
+    let Some(transport) =
+        crate::mail::delivery_transport_from_config(ctx.config.mail.as_ref())
+    else {
+        return;
+    };
+    let model = match crate::models::extension::Entity::find()
+        .filter(crate::models::extension::Column::Extension.eq(extension))
+        .one(&ctx.db)
+        .await
+    {
+        Ok(Some(model)) => model,
+        Ok(None) => {
+            warn!(extension, "voicemail email skipped: extension not found");
+            return;
+        }
+        Err(error) => {
+            warn!(extension, error = %error, "voicemail email skipped: extension lookup failed");
+            return;
+        }
+    };
+    let Some(email) = model
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|email| !email.is_empty())
+    else {
+        return;
+    };
+    let audio = match tokio::fs::read(&info.path).await {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        Ok(_) => {
+            warn!(extension, path = %info.path, "voicemail email skipped: recording file is empty");
+            return;
+        }
+        Err(error) => {
+            warn!(extension, path = %info.path, error = %error, "voicemail email skipped: recording file unreadable");
+            return;
+        }
+    };
+    let mail = build_voicemail_mail(
+        extension,
+        email,
+        model.display_name.as_deref(),
+        &ctx.call_info,
+        info,
+        audio,
+    );
+    let recipient = email.to_string();
+    match transport.send(&mail).await {
+        Ok(()) => info!(extension, recipient = %recipient, path = %info.path, "voicemail email delivered"),
+        Err(error) => warn!(extension, recipient = %recipient, error = %error, "voicemail email delivery failed"),
     }
 }
 
@@ -134,9 +235,13 @@ impl CallApp for VoicemailApp {
         &mut self,
         info: RecordingInfo,
         ctrl: &mut CallController,
-        _ctx: &ApplicationContext,
+        ctx: &ApplicationContext,
     ) -> anyhow::Result<AppAction> {
         self.recording_path = Some(info.path.clone());
+        if !self.email_notified {
+            self.email_notified = true;
+            deliver_voicemail_email(ctx, &self.extension, &info).await;
+        }
         info!(
             path = %info.path,
             duration = ?info.duration,
@@ -185,7 +290,45 @@ impl CallApp for VoicemailApp {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_greeting_path;
+    use super::{build_voicemail_mail, resolve_greeting_path};
+    use crate::call::app::{CallInfo, RecordingInfo};
+    use chrono::Utc;
+    use std::time::Duration;
+
+    #[test]
+    fn voicemail_mail_attaches_recording_and_identifies_caller() {
+        let call_info = CallInfo {
+            session_id: "session-123".into(),
+            caller: "sip:alice@example.com".into(),
+            callee: "sip:1001@example.com".into(),
+            direction: "Inbound".into(),
+            started_at: Utc::now(),
+            sip_headers: Default::default(),
+            route_name: None,
+        };
+        let info = RecordingInfo {
+            path: "/var/recordings/1001_01_voicemail.wav".into(),
+            duration: Duration::from_secs(12),
+            size_bytes: 4,
+        };
+        let mail = build_voicemail_mail(
+            "1001",
+            "owner@example.com",
+            Some("Front Desk"),
+            &call_info,
+            &info,
+            vec![1, 2, 3, 4],
+        );
+        assert_eq!(mail.to, vec!["owner@example.com".to_string()]);
+        assert_eq!(mail.from_name.as_deref(), Some("Front Desk"));
+        assert!(mail.subject.contains("1001"));
+        assert!(mail.body.contains("sip:alice@example.com"));
+        assert!(mail.body.contains("session-123"));
+        assert_eq!(mail.attachments.len(), 1);
+        assert_eq!(mail.attachments[0].filename, "1001_01_voicemail.wav");
+        assert_eq!(mail.attachments[0].content_type, "audio/wav");
+        assert_eq!(mail.attachments[0].data, vec![1, 2, 3, 4]);
+    }
 
     #[test]
     fn greeting_param_wins_over_global() {

@@ -315,8 +315,12 @@ mod commerce {
 
     async fn verify_license(
         State(state): State<Arc<ConsoleState>>,
+        crate::console::middleware::AuthRequired(user): crate::console::middleware::AuthRequired,
         AxJson(payload): AxJson<VerifyLicensePayload>,
     ) -> Response {
+        if let Err(resp) = state.require_permission(&user, "system", "write").await {
+            return resp;
+        }
         super::verify_license_key(state, payload.license_key).await
     }
 

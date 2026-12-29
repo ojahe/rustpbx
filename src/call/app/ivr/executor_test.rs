@@ -27,6 +27,29 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
 /// A mock provider that returns pre-defined nodes in sequence
 struct MockProvider {
     nodes: Vec<ActionNode>,
@@ -57,9 +80,9 @@ struct MockProviderHandle(Arc<MockProvider>);
 #[async_trait]
 impl ActionProvider for MockProvider {
     async fn next_action(&self, ctx: ProviderContext) -> anyhow::Result<ActionNode> {
-        self.events.lock().unwrap().push(ctx.event.clone());
-        self.contexts.lock().unwrap().push(ctx);
-        let mut idx = self.idx.lock().unwrap();
+        self.events.lock().must().push(ctx.event.clone());
+        self.contexts.lock().must().push(ctx);
+        let mut idx = self.idx.lock().must();
         if *idx < self.nodes.len() {
             let node = self.nodes[*idx].clone();
             *idx += 1;
@@ -70,8 +93,8 @@ impl ActionProvider for MockProvider {
     }
 
     async fn on_session_start(&self, ctx: &SessionContext) -> anyhow::Result<()> {
-        *self.start_called.lock().unwrap() = true;
-        *self.start_context.lock().unwrap() = Some(ctx.clone());
+        *self.start_called.lock().must() = true;
+        *self.start_context.lock().must() = Some(ctx.clone());
         Ok(())
     }
 
@@ -80,7 +103,7 @@ impl ActionProvider for MockProvider {
         _reason: &SessionEndReason,
         _session_id: &str,
     ) -> anyhow::Result<()> {
-        *self.end_called.lock().unwrap() = true;
+        *self.end_called.lock().must() = true;
         Ok(())
     }
 }
@@ -120,10 +143,10 @@ fn make_test_context() -> ApplicationContext {
 fn assert_trace_duration_matches_stamps(payload: &serde_json::Value) -> u64 {
     let start = payload["step_start_time"]
         .as_str()
-        .expect("step_start_time must be present");
+        .must();
     let end = payload["step_end_time"]
         .as_str()
-        .expect("step_end_time must be present");
+        .must();
     let expected = crate::call::app::ivr::trace::duration_ms_between(Some(start), end);
     let duration = payload["duration_ms"]
         .as_u64()
@@ -141,7 +164,7 @@ fn parse_stamp(payload: &serde_json::Value, field: &str) -> chrono::DateTime<chr
         .as_str()
         .unwrap_or_else(|| panic!("{field} must be present"))
         .parse::<chrono::DateTime<chrono::Utc>>()
-        .expect("trace stamps must be RFC3339")
+        .must()
 }
 
 #[tokio::test]
@@ -188,18 +211,18 @@ async fn ivr_exec_step_provider_uses_invocation_identity_and_variables() {
         )
         .await;
 
-    let start = provider.start_context.lock().unwrap().clone().unwrap();
+    let start = provider.start_context.lock().must().clone().must();
     assert_eq!(start.session_id, "test-session");
     assert_eq!(start.app_execution_id, 2);
     assert_eq!(start.callee, "39230");
-    assert_eq!(start.sip_headers.as_ref().unwrap()["X-Business-Type"], "34");
+    assert_eq!(start.sip_headers.as_ref().must()["X-Business-Type"], "34");
     assert_eq!(start.variables["session_id"], "business-value");
     assert_eq!(start.variables["ivr_name"], "routed-menu");
     assert_eq!(start.variables["workflow_id"], "workflow-test");
     assert_eq!(start.variables["subject_id"], "subject-test");
     assert_eq!(start.variables["operation"], "confirm");
     assert_eq!(start.variables["source"], "source-test");
-    let contexts = provider.contexts.lock().unwrap();
+    let contexts = provider.contexts.lock().must();
     assert_eq!(contexts[0].session_id, "test-session");
     assert_eq!(contexts[0].app_execution_id, 2);
     assert_eq!(contexts[0].variables["session_id"], "business-value");
@@ -241,12 +264,12 @@ async fn ivr_exec_returns_exit_result_variables() {
             matches!(command, CallCommand::Answer { .. })
         })
         .await;
-    stack.join().await.expect("exit flow must complete");
+    stack.join().await.must();
 
     let guard = extensions.read();
     let result = guard
         .get::<crate::proxy::proxy_call::ivr_exec_hook::IvrExecResult>()
-        .expect("IVR result must be available for the completion hook");
+        .must();
     assert_eq!(result.status, "completed");
     assert_eq!(result.reason, "normal");
     assert_eq!(result.collected["decision"], "accepted");
@@ -346,7 +369,7 @@ async fn non_await_transfer_rejects_headers_instead_of_silently_dropping_them() 
         })
         .await;
     stack.cancel();
-    stack.join().await.expect("cancel should stop app");
+    stack.join().await.must();
 }
 
 #[tokio::test]
@@ -391,14 +414,14 @@ async fn transfer_result_finalizes_pending_trace_with_original_trigger() {
         .send(ControllerEvent::TransferResult(
             TransferOutcome::NotConnected,
         ))
-        .unwrap();
+        .must();
     stack
         .assert_cmd(2000, "hangup", |c| matches!(c, CallCommand::Hangup { .. }))
         .await;
 
     // Single finalized trace: original trigger, end time filled, no
     // wait_finalized duplicate.
-    let finalized = events.try_recv().expect("transfer trace must be enqueued");
+    let finalized = events.try_recv().must();
     assert_eq!(finalized.event.payload["step_id"], "transfer-step");
     assert_eq!(finalized.event.payload["trigger"]["type"], "session_start");
     assert!(finalized.event.payload["step_end_time"].is_string());
@@ -514,8 +537,8 @@ async fn test_prompt_then_provider() {
         )
         .await;
 
-    let prompt_trace = events.try_recv().expect("prompt trace must be enqueued");
-    let transfer_trace = events.try_recv().expect("transfer trace must be enqueued");
+    let prompt_trace = events.try_recv().must();
+    let transfer_trace = events.try_recv().must();
     assert_eq!(prompt_trace.event.payload["step_id"], "prompt-step");
     assert_eq!(
         prompt_trace.event.payload["trigger"]["type"],
@@ -591,7 +614,7 @@ async fn test_prompt_wait_duration_matches_stamps() {
         )
         .await;
 
-    let prompt_trace = events.try_recv().expect("prompt trace must be enqueued");
+    let prompt_trace = events.try_recv().must();
     let payload = &prompt_trace.event.payload;
     assert_eq!(payload["step_id"], "prompt-step");
     let duration = assert_trace_duration_matches_stamps(payload);
@@ -669,7 +692,7 @@ async fn test_menu_key_wait_duration_matches_stamps() {
         )
         .await;
 
-    let menu_trace = events.try_recv().expect("menu trace must be enqueued");
+    let menu_trace = events.try_recv().must();
     let payload = &menu_trace.event.payload;
     assert_eq!(payload["step_id"], "menu-step");
     assert_eq!(payload["trigger"]["type"], "dtmf");
@@ -771,11 +794,11 @@ async fn test_chained_node_gets_fresh_step_start() {
         )
         .await;
 
-    let trace_a = events.try_recv().expect("step A trace must be enqueued");
+    let trace_a = events.try_recv().must();
     let trace_b = events
         .try_recv()
-        .expect("chained step B trace must be enqueued");
-    let _transfer_trace = events.try_recv().expect("transfer trace must be enqueued");
+        .must();
+    let _transfer_trace = events.try_recv().must();
 
     assert_eq!(trace_a.event.payload["step_id"], "step-a");
     assert_eq!(trace_b.event.payload["step_id"], "step-b");
@@ -811,7 +834,7 @@ async fn test_empty_prompt_completes_without_audio() {
         "step_id": "empty-prompt-step",
         "extra": { "nodetype": "dynamic_prompt" }
     }))
-    .expect("provider-shaped empty Prompt must deserialize");
+    .must();
     let mut transfer = ActionNode::new(EntryAction::Transfer {
         target: "2001".into(),
         headers: HashMap::new(),
@@ -839,8 +862,8 @@ async fn test_empty_prompt_completes_without_audio() {
 
     let prompt_trace = events
         .try_recv()
-        .expect("empty prompt trace must be enqueued");
-    let transfer_trace = events.try_recv().expect("next step trace must be enqueued");
+        .must();
+    let transfer_trace = events.try_recv().must();
     assert_eq!(prompt_trace.event.payload["step_id"], "empty-prompt-step");
     assert_eq!(prompt_trace.event.payload["action_type"], "Prompt");
     assert_eq!(
@@ -860,7 +883,7 @@ async fn test_missing_prompt_audio_reports_provider_error() {
         "type": "prompt",
         "step_id": "missing-audio-step"
     }))
-    .expect("provider-shaped Prompt without media must deserialize");
+    .must();
     let mut transfer = ActionNode::new(EntryAction::Transfer {
         target: "2001".into(),
         headers: HashMap::new(),
@@ -884,7 +907,7 @@ async fn test_missing_prompt_audio_reports_provider_error() {
         )
         .await;
 
-    assert!(provider.events.lock().unwrap().iter().any(|event| {
+    assert!(provider.events.lock().must().iter().any(|event| {
         matches!(
             event,
             Some(ProviderEvent::Error { reason }) if reason == "TTS service not available"
@@ -1063,7 +1086,7 @@ where
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             == 0;
         if self.capture_first || !first {
-            self.captured_events.lock().unwrap().push(ctx.event.clone());
+            self.captured_events.lock().must().push(ctx.event.clone());
         }
         (self.respond)(&ctx, first)
     }
@@ -1110,7 +1133,7 @@ async fn test_provider_driven_menu_dtmf_forwards_digit() {
 
     let events: Vec<String> = events_handle
         .lock()
-        .unwrap()
+        .must()
         .iter()
         .filter_map(|e| match e {
             Some(ProviderEvent::Dtmf { digit }) => Some(format!("dtmf:{digit}")),
@@ -1174,7 +1197,7 @@ async fn test_provider_driven_menu_tts_dtmf_forwards_digit() {
 
     let events: Vec<String> = captured
         .lock()
-        .unwrap()
+        .must()
         .iter()
         .filter_map(|e| match e {
             Some(ProviderEvent::Dtmf { digit }) => Some(format!("dtmf:{digit}")),
@@ -1237,7 +1260,7 @@ async fn test_menu_tts_dtmf_during_greeting_forwards_digit() {
 
     let events: Vec<String> = captured
         .lock()
-        .unwrap()
+        .must()
         .iter()
         .filter_map(|e| match e {
             Some(ProviderEvent::Dtmf { digit }) => Some(format!("dtmf:{digit}")),
@@ -1324,7 +1347,7 @@ async fn test_buffered_dtmf_flushed_after_menu_greeting() {
 
     let events: Vec<String> = captured
         .lock()
-        .unwrap()
+        .must()
         .iter()
         .filter_map(|e| match e {
             Some(ProviderEvent::Dtmf { digit }) => Some(format!("dtmf:{digit}")),
@@ -1423,7 +1446,7 @@ async fn test_local_menu_dtmf_trace_trigger() {
             .map(|e| (&e.action_type, e.trigger.type_name()))
             .collect::<Vec<_>>()
     );
-    let menu_entry = menu_entry.unwrap();
+    let menu_entry = menu_entry.must();
     assert_eq!(
         menu_entry.trigger.type_name(), "dtmf",
         "local DtmfMenu step trigger should be 'dtmf' (unified), got: {:?}",
@@ -1496,7 +1519,7 @@ async fn test_provider_driven_menu_dtmf_trace_trigger() {
             .map(|e| (&e.action_type, e.trigger.type_name()))
             .collect::<Vec<_>>()
     );
-    let menu_entry = menu_entry.unwrap();
+    let menu_entry = menu_entry.must();
     assert_eq!(
         menu_entry.trigger.type_name(), "dtmf",
         "provider-driven DtmfMenu step trigger should be 'dtmf' (after fix), got: {:?}",
@@ -1511,7 +1534,7 @@ async fn test_provider_driven_menu_dtmf_trace_trigger() {
     let next_entry = entries
         .iter()
         .find(|e| e.action_type == "Transfer")
-        .expect("expected a Transfer trace entry");
+        .must();
     assert_eq!(
         next_entry.trigger.type_name(), "dtmf",
         "Transfer step (after provider-driven menu) should have trigger 'dtmf', got: {:?}",
@@ -1579,7 +1602,7 @@ async fn test_local_menu_unmatched_dtmf_invalid_trace() {
     let invalid = entries
         .iter()
         .find(|e| e.trigger.type_name() == "dtmf_menu_invalid")
-        .expect("unmatched key must produce a dtmf_menu_invalid trace entry");
+        .must();
     assert_eq!(
         invalid
             .trigger.digit(),
@@ -1595,7 +1618,7 @@ async fn test_local_menu_unmatched_dtmf_invalid_trace() {
         invalid
             .step_end_time
             .as_deref()
-            .expect("invalid trace must carry step_end_time"),
+            .must(),
     );
     assert_eq!(
         invalid.duration_ms, invalid_duration,
@@ -1668,7 +1691,7 @@ async fn test_provider_driven_menu_timeout_trace_trigger() {
     let menu_entry = entries
         .iter()
         .find(|e| e.action_type == "DtmfMenu")
-        .expect("expected a DtmfMenu trace entry");
+        .must();
     assert_eq!(
         menu_entry.trigger.type_name(), "dtmf_menu_timeout",
         "menu step ended by timeout must carry trigger 'dtmf_menu_timeout' (symmetric with key presses), got: {:?}",
@@ -1729,7 +1752,7 @@ async fn test_input_phone_completion_keeps_original_trigger() {
     let finalized = entries
         .iter()
         .find(|e| e.trigger.type_name() == "phone_collected")
-        .expect("InputPhone completion must emit a phone_collected entry");
+        .must();
     assert_eq!(
         finalized.action_type, "InputPhone",
         "the finalized entry must describe the step that finished"
@@ -1791,7 +1814,7 @@ async fn test_menu_tts_dtmf_during_greeting_trace() {
     // reported as a natural playback completion).
     let events: Vec<String> = events_handle
         .lock()
-        .unwrap()
+        .must()
         .iter()
         .filter_map(|e| match e {
             Some(ProviderEvent::Dtmf { digit }) => Some(format!("dtmf:{digit}")),
@@ -1802,7 +1825,7 @@ async fn test_menu_tts_dtmf_during_greeting_trace() {
     let dtmf_pos = events
         .iter()
         .position(|e| e == "dtmf:2")
-        .expect("DTMF must be forwarded");
+        .must();
     assert!(
         !events[dtmf_pos + 1..].iter().any(|e| e == "audio_complete"),
         "no AudioComplete may be forwarded to the provider after barge-in DTMF, got: {:?}",
@@ -1815,7 +1838,7 @@ async fn test_menu_tts_dtmf_during_greeting_trace() {
     let menu_entry = entries
         .iter()
         .find(|e| e.action_type == "DtmfMenu")
-        .expect("expected a DtmfMenu trace entry");
+        .must();
     assert_eq!(
         menu_entry.trigger.type_name(), "dtmf",
         "barge-in DtmfMenu step trigger should be 'dtmf', got: {:?}",
@@ -1849,8 +1872,8 @@ async fn test_menu_tts_api_greeting_fetch_and_trace() {
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let addr = listener.local_addr().must();
     crate::utils::spawn(async move {
         axum::serve(listener, tts_app).await.ok();
     });
@@ -1958,7 +1981,7 @@ async fn test_menu_tts_api_greeting_fetch_and_trace() {
     let menu_entry = entries
         .iter()
         .find(|e| e.action_type == "DtmfMenu")
-        .expect("expected a DtmfMenu trace entry");
+        .must();
     assert_eq!(
         menu_entry.trigger.type_name(), "dtmf",
         "menu_tts_api menu step trigger should be 'dtmf', got: {:?}",
@@ -1994,7 +2017,7 @@ fn first_events(provider: &MockProvider, n: usize) -> Vec<String> {
     provider
         .events
         .lock()
-        .unwrap()
+        .must()
         .iter()
         .take(n)
         .map(|e| match e {
@@ -2054,7 +2077,7 @@ async fn test_bridge_return_replays_first_digit_as_dtmf_trigger() {
     let traced = entries
         .iter()
         .find(|e| e.trigger.type_name() == "dtmf")
-        .expect("expected a trace entry triggered by dtmf");
+        .must();
     assert_eq!(
         traced
             .trigger.digit(),
@@ -2120,8 +2143,8 @@ async fn test_bridge_return_no_digits_sends_resume_event_with_step_id() {
     // The provider request must self-describe the resume even for a
     // stateless consumer: suspension point as a variable, status
     // `resuming` (not `starting`), and the step id on the wire event.
-    let contexts = provider.contexts.lock().unwrap();
-    let first_ctx = contexts.first().expect("provider must have been called");
+    let contexts = provider.contexts.lock().must();
+    let first_ctx = contexts.first().must();
     assert_eq!(
         first_ctx
             .variables
@@ -2153,7 +2176,7 @@ async fn test_bridge_return_no_digits_sends_resume_event_with_step_id() {
     let traced = entries
         .iter()
         .find(|e| e.trigger.type_name() == "resume")
-        .expect("expected a trace entry triggered by resume");
+        .must();
     assert_eq!(
         traced
             .trigger.resume_step_id(),
@@ -2214,7 +2237,7 @@ async fn test_bridge_return_reports_step_with_next_node_id() {
     let bridge_entry = entries
         .iter()
         .find(|e| e.action_type == "Bridge")
-        .expect("the suppressed bridge step must be reported by the resumed executor");
+        .must();
     assert_eq!(bridge_entry.step_id.as_deref(), Some("1000141102024500020003"));
     assert_eq!(bridge_entry.step_index, 2);
     assert_eq!(bridge_entry.trigger.type_name(), "dtmf");
@@ -2248,7 +2271,7 @@ async fn test_bridge_return_reports_step_with_next_node_id() {
     let successor_entry = entries
         .iter()
         .find(|e| e.step_id.as_deref() == Some("1000141102024500020012"))
-        .expect("the successor node must be traced");
+        .must();
     assert_eq!(successor_entry.trigger.type_name(), "dtmf");
     assert!(successor_entry.next_node_id.is_none());
 }
@@ -2622,7 +2645,7 @@ async fn test_on_exit_suppresses_session_end_on_bridge_handoff() {
     let bridge = entries
         .iter()
         .find(|e| e.action_type == "Bridge")
-        .expect("the Bridge node's execution trace must remain");
+        .must();
     assert_eq!(
         bridge.end_reason,
         Some(crate::call::app::ivr::provider::SessionEndTag::Transfer),
@@ -2713,7 +2736,7 @@ async fn test_on_exit_suppresses_session_end_on_jumpivr() {
     let jump = entries
         .iter()
         .find(|e| e.action_type == "JumpIvr")
-        .expect("JumpIvr node trace must exist");
+        .must();
     assert_eq!(
         jump.end_reason,
         Some(crate::call::app::ivr::provider::SessionEndTag::TransferToIvr),
@@ -2780,7 +2803,7 @@ async fn ivr_exec_terminal_transfer_reports_transferred_and_session_end() {
     let session_end = entries
         .iter()
         .find(|e| e.trigger.type_name() == "session_end")
-        .expect("terminal transfer must still record session_end");
+        .must();
     assert_eq!(sess.status, "transfer");
     assert_eq!(
         session_end.end_reason,
@@ -2791,13 +2814,13 @@ async fn ivr_exec_terminal_transfer_reports_transferred_and_session_end() {
     let node_entry = entries
         .iter()
         .find(|e| e.trigger.type_name() != "session_end")
-        .expect("transfer node trace must exist");
+        .must();
     assert_eq!(node_entry.end_reason, None);
     assert_eq!(node_entry.end_detail, None);
     let guard = extensions.read();
     let result = guard
         .get::<crate::proxy::proxy_call::ivr_exec_hook::IvrExecResult>()
-        .expect("terminal transfer must produce an ivr.exec result");
+        .must();
     assert_eq!(result.status, "transferred");
     assert_eq!(result.reason, "transfer");
 }
@@ -2944,7 +2967,7 @@ async fn test_trace_integration() {
     let session_end = entries
         .iter()
         .find(|e| e.trigger.type_name() == "session_end")
-        .expect("expected a session_end trace entry");
+        .must();
     assert_eq!(
         session_end.end_reason,
         Some(crate::call::app::ivr::provider::SessionEndTag::Transfer)
@@ -3051,9 +3074,9 @@ async fn spawn_mock_provider_with_fail(
         .route(
             "/ivr/step",
             post(move |Json(_body): Json<serde_json::Value>| {
-                paths_step.lock().unwrap().push("step".into());
+                paths_step.lock().must().push("step".into());
                 let resp = {
-                    let mut it = step_q.lock().unwrap();
+                    let mut it = step_q.lock().must();
                     it.next().unwrap_or(serde_json::json!({"type": "hangup"}))
                 };
                 async move { Json(resp) }
@@ -3062,9 +3085,9 @@ async fn spawn_mock_provider_with_fail(
         .route(
             "/ivr/step/fail",
             post(move |Json(_body): Json<serde_json::Value>| {
-                paths_fail.lock().unwrap().push("fail".into());
+                paths_fail.lock().must().push("fail".into());
                 let next = {
-                    let mut it = fail_q.lock().unwrap();
+                    let mut it = fail_q.lock().must();
                     it.next()
                 };
                 async move {
@@ -3087,8 +3110,8 @@ async fn spawn_mock_provider_with_fail(
             post(|| async { Json(serde_json::json!({"ok": true})) }),
         );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let addr = listener.local_addr().must();
     crate::utils::spawn(async move {
         axum::serve(listener, app).await.ok();
     });
@@ -3131,7 +3154,7 @@ async fn test_http_e2e_fail_recovers_with_transfer() {
         )
         .await;
 
-    let seen = paths.lock().unwrap().clone();
+    let seen = paths.lock().must().clone();
     assert!(
         seen.iter().any(|p| p == "fail"),
         "expected /fail hit, paths={seen:?}"
@@ -3198,7 +3221,7 @@ async fn test_http_e2e_fail_down_jumps_ivr_fallback() {
         })
         .await;
 
-    let seen = paths.lock().unwrap().clone();
+    let seen = paths.lock().must().clone();
     assert!(
         seen.iter().any(|p| p == "fail"),
         "expected /fail before fallback, paths={seen:?}"
@@ -3215,8 +3238,8 @@ async fn test_http_e2e_step_down_jumps_default_fallback() {
             post(|| async { StatusCode::SERVICE_UNAVAILABLE.into_response() }),
         )
         .route("/ivr/step/start", post(|| async { StatusCode::OK }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let addr = listener.local_addr().must();
     crate::utils::spawn(async move {
         axum::serve(listener, app).await.ok();
     });
@@ -3282,7 +3305,7 @@ async fn test_step_provider_session_start_mode_never_sends_resume() {
             async move {
                 let parsed: serde_json::Value =
                     serde_json::from_str(&body).unwrap_or_default();
-                hits.lock().unwrap().push(parsed);
+                hits.lock().must().push(parsed);
                 axum::Json(serde_json::json!({
                     "type": "transfer",
                     "target": "2001"
@@ -3291,8 +3314,8 @@ async fn test_step_provider_session_start_mode_never_sends_resume() {
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let addr = listener.local_addr().must();
     crate::utils::spawn(async move {
         axum::serve(listener, app).await.ok();
     });
@@ -3321,13 +3344,13 @@ async fn test_step_provider_session_start_mode_never_sends_resume() {
         step_index: Some(0),
         transferred_from: None,
     };
-    let node = provider.next_action(ctx).await.unwrap();
+    let node = provider.next_action(ctx).await.must();
     assert!(
         matches!(node.action, EntryAction::Transfer { .. }),
         "session_start wire mode must still serve the flow"
     );
 
-    let bodies = hits.lock().unwrap().clone();
+    let bodies = hits.lock().must().clone();
     assert_eq!(bodies.len(), 1, "exactly one request, bodies={bodies:?}");
     assert_eq!(
         bodies[0]["event"]["type"], "session_start",
@@ -3372,7 +3395,7 @@ async fn test_step_provider_downgrades_rejected_resume_event() {
             async move {
                 let parsed: serde_json::Value =
                     serde_json::from_str(&body).unwrap_or_default();
-                hits.lock().unwrap().push(parsed.clone());
+                hits.lock().must().push(parsed.clone());
                 if parsed["event"]["type"] == "resume" {
                     StatusCode::BAD_REQUEST.into_response()
                 } else {
@@ -3386,8 +3409,8 @@ async fn test_step_provider_downgrades_rejected_resume_event() {
         }),
     )
     .route("/ivr/step/start", post(|| async { StatusCode::OK }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let addr = listener.local_addr().must();
     crate::utils::spawn(async move {
         axum::serve(listener, app).await.ok();
     });
@@ -3419,7 +3442,7 @@ async fn test_step_provider_downgrades_rejected_resume_event() {
         )
         .await;
 
-    let bodies = hits.lock().unwrap().clone();
+    let bodies = hits.lock().must().clone();
     assert!(
         bodies.iter().any(|b| b["event"]["type"] == "resume"),
         "the resume event must be attempted first, bodies={bodies:?}"
@@ -3453,13 +3476,13 @@ async fn test_step_provider_downgrades_rejected_resume_event() {
         step_index: Some(0),
         transferred_from: None,
     };
-    let node = probe_provider.next_action(ctx).await.unwrap();
+    let node = probe_provider.next_action(ctx).await.must();
     assert!(
         matches!(node.action, EntryAction::Transfer { .. }),
         "downgraded endpoint must still serve the flow"
     );
-    let bodies = hits.lock().unwrap().clone();
-    let last = bodies.last().expect("probe must have hit the endpoint");
+    let bodies = hits.lock().must().clone();
+    let last = bodies.last().must();
     assert_eq!(
         last["event"]["type"], "session_start",
         "downgraded endpoint must not be probed with resume again"
@@ -3497,7 +3520,7 @@ async fn test_http_provider_full_flow() {
             return_target: None,
         }),
     );
-    let resp = serde_json::to_value(&entry).unwrap();
+    let resp = serde_json::to_value(&entry).must();
 
     let url = spawn_mock_provider(vec![resp]).await;
     let app = StepIvrApp::new(&url, reqwest::Client::new());
@@ -3557,7 +3580,7 @@ async fn test_http_provider_dtmf_flow() {
         greeting_api_url: None,
     });
 
-    let url = spawn_mock_provider(vec![serde_json::to_value(&menu_resp).unwrap()]).await;
+    let url = spawn_mock_provider(vec![serde_json::to_value(&menu_resp).must()]).await;
 
     let app = StepIvrApp::new(&url, reqwest::Client::new());
 
@@ -3622,8 +3645,8 @@ async fn test_http_provider_provider_called_after_menu() {
     });
 
     let url = spawn_mock_provider(vec![
-        serde_json::to_value(&menu_resp).unwrap(),
-        serde_json::to_value(&transfer_resp).unwrap(),
+        serde_json::to_value(&menu_resp).must(),
+        serde_json::to_value(&transfer_resp).must(),
     ])
     .await;
 
@@ -4449,10 +4472,10 @@ async fn test_non_interruptible_prompt_play_cmd_has_flag_false() {
         .await;
 
     // Grab the Play command and inspect its options.
-    let play_cmd = stack.next_cmd(2000).await.expect("expected a Play command");
+    let play_cmd = stack.next_cmd(2000).await.must();
     match &play_cmd {
         CallCommand::Play { options, .. } => {
-            let opts = options.as_ref().expect("PlayOptions must be set");
+            let opts = options.as_ref().must();
             assert!(
                 !opts.interrupt_on_dtmf,
                 "non-interruptible Prompt must have interrupt_on_dtmf=false, got true"
@@ -4483,10 +4506,10 @@ async fn test_interruptible_prompt_play_cmd_has_flag_true() {
         .assert_cmd(2000, "accept", |c| matches!(c, CallCommand::Answer { .. }))
         .await;
 
-    let play_cmd = stack.next_cmd(2000).await.expect("expected a Play command");
+    let play_cmd = stack.next_cmd(2000).await.must();
     match &play_cmd {
         CallCommand::Play { options, .. } => {
-            let opts = options.as_ref().expect("PlayOptions must be set");
+            let opts = options.as_ref().must();
             assert!(
                 opts.interrupt_on_dtmf,
                 "interruptible Prompt must have interrupt_on_dtmf=true, got false"
@@ -4643,7 +4666,7 @@ async fn test_multiple_dtmf_during_non_interruptible_all_ignored() {
 #[test]
 fn test_prompt_json_without_interruptible_defaults_false() {
     let json = r#"{"type":"prompt","file":"hello.wav"}"#;
-    let node: ActionNode = serde_json::from_str(json).expect("parse JSON");
+    let node: ActionNode = serde_json::from_str(json).must();
     match node.action {
         EntryAction::Prompt { interruptible, .. } => {
             assert!(
@@ -4659,7 +4682,7 @@ fn test_prompt_json_without_interruptible_defaults_false() {
 #[test]
 fn test_prompt_json_with_interruptible_true() {
     let json = r#"{"type":"prompt","file":"hello.wav","interruptible":true}"#;
-    let node: ActionNode = serde_json::from_str(json).expect("parse JSON");
+    let node: ActionNode = serde_json::from_str(json).must();
     match node.action {
         EntryAction::Prompt { interruptible, .. } => {
             assert!(interruptible, "interruptible=true must parse");
@@ -4711,16 +4734,16 @@ async fn ivr_exec_remote_hangup_reports_failed_and_notifies_provider() {
 
     app.on_exit(crate::call::app::ExitReason::RemoteHangup(None))
         .await
-        .expect("remote hangup exit should succeed");
+        .must();
 
     assert!(
-        *provider.end_called.lock().unwrap(),
+        *provider.end_called.lock().must(),
         "caller hangup is a session end — the provider must receive /end (user_hangup)"
     );
     let guard = extensions.read();
     let result = guard
         .get::<crate::proxy::proxy_call::ivr_exec_hook::IvrExecResult>()
-        .expect("caller hangup must produce an ivr.exec result");
+        .must();
     assert_eq!(result.status, "failed");
     assert_eq!(result.reason, "remote_hangup");
 }
@@ -4765,7 +4788,7 @@ async fn test_session_end_trace_recorded_on_remote_hangup() {
 
     app.on_exit(crate::call::app::ExitReason::RemoteHangup(None))
         .await
-        .expect("remote hangup exit should succeed");
+        .must();
 
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
@@ -4773,7 +4796,7 @@ async fn test_session_end_trace_recorded_on_remote_hangup() {
     let session_end = entries
         .iter()
         .find(|e| e.trigger.type_name() == "session_end")
-        .expect("remote hangup must record a session_end trace entry");
+        .must();
     assert_eq!(
         session_end.step_start_time.as_deref(),
         Some("2026-01-01T00:00:00+00:00"),
@@ -4786,7 +4809,7 @@ async fn test_session_end_trace_recorded_on_remote_hangup() {
         session_end
             .step_end_time
             .as_deref()
-            .expect("session_end must carry step_end_time"),
+            .must(),
     );
     assert_eq!(
         session_end.duration_ms, expected,
@@ -4821,7 +4844,7 @@ async fn test_session_end_trace_recorded_on_remote_hangup() {
         "session_end trace must carry the end marker"
     );
     assert!(
-        *provider.end_called.lock().unwrap(),
+        *provider.end_called.lock().must(),
         "caller hangup is a session end — the provider must receive /end (user_hangup)"
     );
 }
@@ -4894,7 +4917,7 @@ async fn test_step_traces_carry_next_pointer_and_end_marker() {
     let menu_exit = entries
         .iter()
         .find(|e| e.trigger.type_name() == "dtmf")
-        .expect("menu step trace must be recorded");
+        .must();
     assert_eq!(
         menu_exit.next_step_id.as_deref(),
         Some("step-transfer"),
@@ -4914,7 +4937,7 @@ async fn test_step_traces_carry_next_pointer_and_end_marker() {
     let transfer_exit = entries
         .iter()
         .find(|e| e.step_id.as_deref() == Some("step-transfer"))
-        .expect("terminal transfer step trace must be recorded");
+        .must();
     assert_eq!(
         transfer_exit.end,
         Some(true),
@@ -4924,7 +4947,7 @@ async fn test_step_traces_carry_next_pointer_and_end_marker() {
     let session_end = entries
         .iter()
         .find(|e| e.trigger.type_name() == "session_end")
-        .expect("session_end trace must be recorded");
+        .must();
     assert_eq!(
         session_end.end,
         Some(true),
@@ -5080,10 +5103,10 @@ async fn test_step_trace_events_are_enqueued_in_record_order() {
         crate::rwi::TriggerInfo::SessionEnd,
     ));
 
-    let first = events.try_recv().expect("ordinary trace must be enqueued");
+    let first = events.try_recv().must();
     let second = events
         .try_recv()
-        .expect("session end trace must be enqueued");
+        .must();
     assert_eq!(first.event.payload["step_id"], "step-normal");
     assert_eq!(second.event.payload["step_id"], "step-end");
 }
@@ -5132,16 +5155,16 @@ async fn test_record_trace_backfills_missing_completion_stamps() {
         end: None,
     });
 
-    let ev = events.try_recv().expect("trace must be enqueued");
+    let ev = events.try_recv().must();
     let payload = ev.event.payload;
     let start = payload["step_start_time"]
         .as_str()
-        .expect("step_start_time must be backfilled");
+        .must();
     let end = payload["step_end_time"]
         .as_str()
-        .expect("step_end_time must be backfilled");
-    let start_t = chrono::DateTime::parse_from_rfc3339(start).expect("start RFC3339");
-    let end_t = chrono::DateTime::parse_from_rfc3339(end).expect("end RFC3339");
+        .must();
+    let start_t = chrono::DateTime::parse_from_rfc3339(start).must();
+    let end_t = chrono::DateTime::parse_from_rfc3339(end).must();
     assert!(
         end_t >= start_t,
         "backfilled start/end must satisfy end >= start: {payload}"
@@ -5196,7 +5219,7 @@ async fn test_record_trace_stamps_app_execution_id() {
     let mut events = gateway.subscribe_events();
     app.rwi_gateway = Some(Arc::new(parking_lot::RwLock::new(gateway)));
     app.record_trace(mk_entry());
-    let ev = events.try_recv().expect("trace must be enqueued");
+    let ev = events.try_recv().must();
     assert_eq!(
         ev.event.payload["app_execution_id"], 4,
         "executor-emitted trace must carry the owning execution's identity"
@@ -5211,7 +5234,7 @@ async fn test_record_trace_stamps_app_execution_id() {
     let mut events = gateway.subscribe_events();
     app.rwi_gateway = Some(Arc::new(parking_lot::RwLock::new(gateway)));
     app.record_trace(mk_entry());
-    let ev = events.try_recv().expect("trace must be enqueued");
+    let ev = events.try_recv().must();
     assert!(
         ev.event.payload.get("app_execution_id").is_none(),
         "unknown identity must be omitted from the payload entirely, got: {}",
@@ -5546,7 +5569,7 @@ async fn test_fallback_trace_carries_step_start_time() {
     let fallback = entries
         .iter()
         .find(|e| e.action_type == "ivr_fallback")
-        .expect("fallback decision must be traced");
+        .must();
     assert_eq!(
         fallback.step_start_time.as_deref(),
         Some("2026-01-01T00:00:00+00:00"),
@@ -5562,7 +5585,7 @@ async fn test_fallback_trace_carries_step_start_time() {
         fallback
             .step_end_time
             .as_deref()
-            .expect("fallback must carry step_end_time"),
+            .must(),
     );
     assert_eq!(
         fallback.duration_ms, expected,
@@ -5613,7 +5636,7 @@ async fn test_menu_hangup_overwrites_pending_trigger() {
     let menu_entry = entries
         .iter()
         .find(|e| e.action_type == "DtmfMenu")
-        .expect("expected a DtmfMenu trace entry");
+        .must();
     assert_eq!(
         menu_entry.trigger.type_name(), "user_hangup",
         "menu step terminated by caller hangup must carry trigger 'user_hangup', got: {:?}",
@@ -5623,7 +5646,7 @@ async fn test_menu_hangup_overwrites_pending_trigger() {
     let session_end = entries
         .iter()
         .find(|e| e.trigger.type_name() == "session_end")
-        .expect("expected a session_end entry");
+        .must();
     assert_eq!(
         session_end.end_reason,
         Some(crate::call::app::ivr::provider::SessionEndTag::UserHangup)
@@ -5664,7 +5687,7 @@ async fn test_menu_cancel_overwrites_pending_trigger() {
     let menu_entry = entries
         .iter()
         .find(|e| e.action_type == "DtmfMenu")
-        .expect("expected a DtmfMenu trace entry");
+        .must();
     assert_eq!(
         menu_entry.trigger.type_name(), "cancelled",
         "menu step terminated by cancellation must carry trigger 'cancelled', got: {:?}",
@@ -5708,7 +5731,7 @@ async fn test_remote_hangup_emits_step_trace_event() {
 
     app.on_exit(crate::call::app::ExitReason::Cancelled)
         .await
-        .expect("cancel exit should succeed");
+        .must();
 
     let mut saw_trace = false;
     let mut saw_end_reason = false;
@@ -5736,7 +5759,7 @@ async fn test_remote_hangup_emits_step_trace_event() {
         "cancel-emitted step trace must carry end_reason"
     );
     assert!(
-        !*provider.end_called.lock().unwrap(),
+        !*provider.end_called.lock().must(),
         "cancel must skip provider session end"
     );
 }
@@ -5764,10 +5787,10 @@ async fn test_cancel_during_provider_next_skips_session_end() {
 
     tokio::time::timeout(Duration::from_secs(1), entered_next.notified())
         .await
-        .expect("provider next_action should start");
+        .must();
 
     stack.cancel();
-    stack.join().await.expect("cancel should stop app");
+    stack.join().await.must();
 
     assert!(!end_called.load(Ordering::SeqCst), "cancel must skip /end");
     assert_eq!(ctx.get_var(IVR_STATUS_KEY).as_deref(), Some("cancelled"));
@@ -5817,7 +5840,7 @@ async fn test_startup_failure_sets_runtime_status() {
     stack
         .join()
         .await
-        .expect("fallback path should exit cleanly");
+        .must();
 
     assert_eq!(ctx.get_var(IVR_STATUS_KEY).as_deref(), Some("hangup"));
     assert_eq!(ctx.get_var(IVR_NAME_KEY).as_deref(), Some("failing-ivr"));
@@ -5860,7 +5883,7 @@ async fn test_http_provider_remote_hangup_reports_one_end_webhook() {
                 return_app: None,
                 return_target: None,
             }))
-            .unwrap(),
+            .must(),
         )
     }
 
@@ -5878,8 +5901,8 @@ async fn test_http_provider_remote_hangup_reports_one_end_webhook() {
         .route("/ivr/step", post(step_handler))
         .route("/ivr/step/end", post(end_handler))
         .with_state(state.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let addr = listener.local_addr().must();
     crate::utils::spawn(async move {
         axum::serve(listener, app).await.ok();
     });
@@ -5903,7 +5926,7 @@ async fn test_http_provider_remote_hangup_reports_one_end_webhook() {
 
     tokio::time::timeout(Duration::from_secs(2), state.step_entered.notified())
         .await
-        .expect("step provider should receive first /step request");
+        .must();
 
     // The step handler blocks until released below. A queued remote hangup
     // must terminate the application with one user_hangup /end notification;
@@ -5912,7 +5935,7 @@ async fn test_http_provider_remote_hangup_reports_one_end_webhook() {
     stack
         .join()
         .await
-        .expect("timeout fallback should stop app");
+        .must();
 
     assert_eq!(state.start_calls.lock().await.len(), 1);
     assert_eq!(state.step_calls.lock().await.len(), 1);
@@ -6029,7 +6052,7 @@ async fn input_phone_emits_completion_before_followup() {
     // filled, no wait_finalized duplicate.
     let finalized = events
         .try_recv()
-        .expect("input phone trace must be enqueued");
+        .must();
     assert_eq!(finalized.event.payload["step_id"], "input-phone-step");
     assert_eq!(
         finalized.event.payload["trigger"]["type"],
@@ -6061,11 +6084,11 @@ async fn typed_result_discards_stale_buffered_dtmf() {
         number: "10000000000".to_string(),
     }))
     .await
-    .unwrap();
+    .must();
 
     assert!(app.pending_dtmf.is_empty());
     assert!(matches!(
-        events.lock().unwrap().as_slice(),
+        events.lock().must().as_slice(),
         [Some(ProviderEvent::PhoneCollected { number })] if number == "10000000000"
     ));
 }
@@ -6299,12 +6322,12 @@ fn start_mock_step_provider_with_start_failures(
     let failures = Arc::new(std::sync::Mutex::new(
         std::collections::VecDeque::from(failures),
     ));
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock step provider");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").must();
     let url = format!(
         "http://{}/ivr/step",
-        listener.local_addr().expect("mock provider addr")
+        listener.local_addr().must()
     );
-    let accept_listener = listener.try_clone().expect("clone mock provider listener");
+    let accept_listener = listener.try_clone().must();
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorded_requests = requests.clone();
     std::thread::spawn(move || {
@@ -6363,10 +6386,10 @@ fn serve_connection(
         let mut body = vec![0u8; content_length];
         reader.read_exact(&mut body)?;
         if let Ok(value) = serde_json::from_slice(&body) {
-            requests.lock().unwrap().push((path.clone(), value));
+            requests.lock().must().push((path.clone(), value));
         }
         if path == "/ivr/step/start" {
-            let failure = failures.lock().unwrap().pop_front();
+            let failure = failures.lock().must().pop_front();
             match failure {
                 Some(StartFailure::Disconnect) => return Ok(()),
                 Some(StartFailure::Reject(status)) => {
@@ -6427,7 +6450,7 @@ async fn finish_startup_fallback(mut stack: MockCallStack) {
     stack
         .join()
         .await
-        .expect("startup fallback must finish cleanly");
+        .must();
 }
 
 #[tokio::test]
@@ -6452,8 +6475,8 @@ async fn test_step_provider_start_failure_never_requests_step() {
     );
     tokio::time::timeout(Duration::from_secs(2), finish_startup_fallback(stack))
         .await
-        .expect("startup rejection must finish within the request budget");
-    let requests = server.requests.lock().unwrap();
+        .must();
+    let requests = server.requests.lock().must();
     assert!(
         requests.iter().all(|(path, _)| path != "/ivr/step"),
         "uninitialized session must never request a step: {requests:?}"
@@ -6466,9 +6489,9 @@ async fn test_step_provider_start_failure_never_requests_step() {
         1,
         "terminal 410 must fail immediately"
     );
-    assert_eq!(requests.last().unwrap().0, "/ivr/step/end");
+    assert_eq!(requests.last().must().0, "/ivr/step/end");
     assert_eq!(context.get_var(IVR_STATUS_KEY).as_deref(), Some("hangup"));
-    assert!(context.get_var(IVR_LAST_ERROR_KEY).unwrap().contains("410"));
+    assert!(context.get_var(IVR_LAST_ERROR_KEY).must().contains("410"));
 }
 
 #[tokio::test]
@@ -6497,9 +6520,9 @@ async fn test_step_provider_start_transport_recovers_before_first_step() {
     );
     tokio::time::timeout(Duration::from_secs(2), stack.join())
         .await
-        .expect("startup recovery must be bounded")
-        .unwrap();
-    let requests = server.requests.lock().unwrap();
+        .must()
+        .must();
+    let requests = server.requests.lock().must();
     let paths: Vec<_> = requests.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(
         paths,
@@ -6545,9 +6568,9 @@ async fn test_step_provider_start_transport_budget_never_requests_step() {
     );
     tokio::time::timeout(Duration::from_secs(2), finish_startup_fallback(stack))
         .await
-        .expect("startup attempts must be bounded");
+        .must();
     assert_eq!(context.get_var(IVR_STATUS_KEY).as_deref(), Some("hangup"));
-    let requests = server.requests.lock().unwrap();
+    let requests = server.requests.lock().must();
     let starts: Vec<_> = requests
         .iter()
         .filter(|(path, _)| path == "/ivr/step/start")
@@ -6559,7 +6582,7 @@ async fn test_step_provider_start_transport_budget_never_requests_step() {
     );
     assert!(starts.iter().all(|(_, body)| body == &starts[0].1));
     assert!(!requests.iter().any(|(path, _)| path == "/ivr/step"));
-    assert_eq!(requests.last().unwrap().0, "/ivr/step/end");
+    assert_eq!(requests.last().must().0, "/ivr/step/end");
 }
 
 #[tokio::test]
@@ -6581,9 +6604,9 @@ async fn test_step_provider_start_keeps_existing_initialization_budget() {
     // Initialization has always had a 10s budget, independent of /step's timeout.
     tokio::time::timeout(Duration::from_secs(2), stack.join())
         .await
-        .expect("slow initialization must still complete")
-        .unwrap();
-    let requests = server.requests.lock().unwrap();
+        .must()
+        .must();
+    let requests = server.requests.lock().must();
     assert_eq!(requests[0].0, "/ivr/step/start");
     assert_eq!(requests[1].0, "/ivr/step");
 }
@@ -6605,19 +6628,19 @@ async fn test_step_provider_start_total_deadline_stops_without_step() {
                 let entered = handler_entered.clone();
                 let requests = handler_requests.clone();
                 async move {
-                    requests.lock().unwrap().push("/ivr/step/start".to_string());
+                    requests.lock().must().push("/ivr/step/start".to_string());
                     entered.notify_one();
                     std::future::pending::<axum::http::StatusCode>().await
                 }
             }),
         )
         .fallback(axum::routing::post(move |uri: axum::http::Uri| {
-            other_requests.lock().unwrap().push(uri.path().to_string());
+            other_requests.lock().must().push(uri.path().to_string());
             async { axum::Json(serde_json::json!({"type": "hangup"})) }
         }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/ivr/step", listener.local_addr().unwrap());
-    let server = crate::utils::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let url = format!("http://{}/ivr/step", listener.local_addr().must());
+    let server = crate::utils::spawn(async move { axum::serve(listener, app).await.must() });
     let provider = StepProvider::new(url, reqwest::Client::new()).with_retry(RetryConfig {
         retry_delay_ms: 1,
         ..RetryConfig::default()
@@ -6631,7 +6654,7 @@ async fn test_step_provider_start_total_deadline_stops_without_step() {
     // （3700+ 测试）2s 真实窗口会被 CPU 争用击穿（实测 0.05s 即超时）。
     tokio::time::timeout(Duration::from_secs(30), entered.notified())
         .await
-        .unwrap();
+        .must();
     // Pause only after real network admission; advancing before it would race I/O.
     tokio::time::pause();
     let paused_at = tokio::time::Instant::now();
@@ -6642,13 +6665,13 @@ async fn test_step_provider_start_total_deadline_stops_without_step() {
         context.get_var(IVR_LAST_ERROR_KEY)
     })
     .await
-    .expect("IVR should process the elapsed startup deadline");
+    .must();
     assert!(error.contains("timed out"), "unexpected startup error: {error}");
     assert!(tokio::time::Instant::now() - paused_at <= Duration::from_millis(10_100));
     tokio::time::resume();
     finish_startup_fallback(stack).await;
     assert_eq!(
-        requests.lock().unwrap().as_slice(),
+        requests.lock().must().as_slice(),
         ["/ivr/step/start", "/ivr/step/end"]
     );
     server.abort();
@@ -6681,7 +6704,7 @@ async fn test_step_provider_http_contract() {
         custom_data: None,
         transferred_from: None,
     };
-    step_provider.on_session_start(&session).await.unwrap();
+    step_provider.on_session_start(&session).await.must();
 
     let ctx = ProviderContext {
         session_id: session.session_id.clone(),
@@ -6702,7 +6725,7 @@ async fn test_step_provider_http_contract() {
         step_index: None,
         transferred_from: None,
     };
-    let prompt = step_provider.next_action(ctx).await.unwrap();
+    let prompt = step_provider.next_action(ctx).await.must();
     assert!(
         matches!(prompt.action, EntryAction::Prompt { ref tts_text, interruptible: false, .. }
             if tts_text.as_deref().is_some_and(|text| text.contains("IVR step")))
@@ -6733,7 +6756,7 @@ async fn test_step_provider_http_contract() {
             transferred_from: None,
         }
     };
-    let action = step_provider.next_action(ctx).await.unwrap();
+    let action = step_provider.next_action(ctx).await.must();
     // The mock maps DTMF "2" → queue "sales", matching the documented
     // step-provider menu flow (see examples/unified_ivr_provider.py).
     assert!(
@@ -6749,14 +6772,14 @@ async fn test_step_provider_http_contract() {
             &session,
         )
         .await
-        .unwrap();
+        .must();
 
-    let requests = provider.requests.lock().unwrap();
+    let requests = provider.requests.lock().must();
     let start = requests
         .iter()
         .find(|(path, _)| path == "/ivr/step/start")
         .map(|(_, body)| body)
-        .expect("start request");
+        .must();
     assert_eq!(start["session_id"], "test-session");
     assert_eq!(start["app_execution_id"], 2);
     assert_eq!(start["variables"]["order_id"], "order-001");
@@ -6778,7 +6801,7 @@ async fn test_step_provider_http_contract() {
         .iter()
         .find(|(path, _)| path == "/ivr/step/end")
         .map(|(_, body)| body)
-        .expect("end request");
+        .must();
     assert_eq!(end["session_id"], "test-session");
     assert_eq!(end["app_execution_id"], 2);
 }
@@ -6823,14 +6846,14 @@ async fn runtime_stop_preserves_provider_hangup_notification() {
             context: Arc::new(make_test_context()),
         })
         .with_factory(Arc::new(Factory(server.url.clone())));
-        runtime.start_app("ivr", None, false).await.unwrap();
+        runtime.start_app("ivr", None, false).await.must();
         // Immediate cancellation exercises startup before the spawned app is polled.
         // Ready scenarios retain the real provider-start/play boundary.
         while ready {
             let command = tokio::time::timeout(Duration::from_secs(5), rx.recv())
                 .await
-                .expect("IVR must become ready")
-                .expect("command channel must remain open");
+                .must()
+                .must();
             if matches!(command, CallCommand::FromApplication { ref command }
                 if matches!(command.as_ref(), CallCommand::Play { .. }))
             {
@@ -6849,20 +6872,20 @@ async fn runtime_stop_preserves_provider_hangup_notification() {
                     crate::call::app::ExitReason::RemoteHangup(None),
                 )
                 .await
-                .unwrap();
+                .must();
         } else {
-            runtime.stop_app(Some(stop_reason.into())).await.unwrap();
+            runtime.stop_app(Some(stop_reason.into())).await.must();
         }
         loop {
             let command = tokio::time::timeout(Duration::from_secs(5), rx.recv())
                 .await
-                .expect("IVR must exit")
-                .expect("command channel must remain open");
+                .must()
+                .must();
             if matches!(command, CallCommand::AppExited { .. }) {
                 break;
             }
         }
-        let requests = server.requests.lock().unwrap();
+        let requests = server.requests.lock().must();
         let ends: Vec<_> = requests
             .iter()
             .filter(|(path, _)| path == "/ivr/step/end")
@@ -6924,7 +6947,7 @@ struct ScriptedProvider {
 #[async_trait]
 impl ActionProvider for ScriptedProvider {
     async fn next_action(&self, ctx: ProviderContext) -> anyhow::Result<ActionNode> {
-        self.log.lock().unwrap().push(event_label(&ctx.event));
+        self.log.lock().must().push(event_label(&ctx.event));
         match &ctx.event {
             Some(ProviderEvent::SessionStart) => Ok(ActionNode::new(EntryAction::Prompt {
                 file: Some("welcome.wav".into()),
@@ -7017,7 +7040,7 @@ async fn test_step_provider_buffers_dtmf_by_default_during_non_interruptible_pro
         )
         .await;
 
-    let log = log.lock().unwrap();
+    let log = log.lock().must();
     assert_eq!(
         log.as_slice(),
         ["session_start", "audio_complete", "dtmf:2"]
@@ -7059,7 +7082,7 @@ async fn test_step_provider_ignores_dtmf_during_non_interruptible_prompt() {
         })
         .await;
 
-    let log = log.lock().unwrap();
+    let log = log.lock().must();
     assert_eq!(
         log.as_slice(),
         ["session_start", "audio_complete", "audio_complete"]
@@ -7097,7 +7120,7 @@ async fn test_step_provider_barges_in_interruptible_prompt() {
         )
         .await;
 
-    let log = log.lock().unwrap();
+    let log = log.lock().must();
     assert!(
         log.iter().any(|e| e == "dtmf:2"),
         "provider never received dtmf:2 — got {log:?}"
@@ -7195,7 +7218,7 @@ impl ActionProvider for FailRecoveryProvider {
     }
 
     async fn fail_action(&self, ctx: ProviderContext) -> anyhow::Result<ActionNode> {
-        *self.fail_called.lock().unwrap() += 1;
+        *self.fail_called.lock().must() += 1;
         assert!(
             matches!(ctx.event, Some(ProviderEvent::Fail { .. })),
             "fail_action must receive Fail event"
@@ -7224,8 +7247,8 @@ async fn test_execute_failure_calls_fail_then_continues() {
     let node = app
         .recover_from_execute_failure(anyhow::anyhow!("transfer start failed"))
         .await
-        .expect("fail recovery");
-    assert_eq!(*fail_called.lock().unwrap(), 1);
+        .must();
+    assert_eq!(*fail_called.lock().must(), 1);
     match node.action {
         EntryAction::Hangup {
             prompt: Some(p), ..
@@ -7270,7 +7293,7 @@ async fn test_step_fail_with_ivr_fallback_jumps_to_target() {
     let node = app
         .request_next(Some(ProviderEvent::SessionStart))
         .await
-        .expect("fallback node");
+        .must();
     match node.action {
         EntryAction::Transfer { target, params, .. } => {
             assert_eq!(target, "ivr:builtin_vip");
@@ -7348,7 +7371,7 @@ async fn test_step_ivr_reentry_guard_triggers_after_threshold() {
     }
     let node = app
         .check_reentry_loop(&ctx, false)
-        .expect("entry beyond the threshold must trigger the guard");
+        .must();
     // No ivr_fallback configured → error-tone + hangup chain.
     match node.action {
         EntryAction::Prompt { file: Some(f), .. } => assert_eq!(f, "sounds/error.wav"),
@@ -7445,7 +7468,7 @@ async fn test_step_ivr_reentry_guard_diverts_to_ivr_fallback_once() {
     assert!(app.check_reentry_loop(&ctx, false).is_none());
     let node = app
         .check_reentry_loop(&ctx, false)
-        .expect("entry beyond the threshold must trigger the guard");
+        .must();
     match node.action {
         EntryAction::Transfer { target, .. } => assert_eq!(target, "ivr:default_ivr"),
         other => panic!("expected direct IVR fallback transfer, got {other:?}"),
@@ -7460,7 +7483,7 @@ async fn test_step_ivr_reentry_guard_diverts_to_ivr_fallback_once() {
     restart.runtime_vars = Some(ctx.session_vars.clone());
     let node = restart
         .check_reentry_loop(&ctx, false)
-        .expect("guard must trigger again after the restart");
+        .must();
     match node.action {
         EntryAction::Prompt { file: Some(f), .. } => assert_eq!(f, "sounds/error.wav"),
         other => {
@@ -7483,7 +7506,7 @@ async fn test_step_ivr_reentry_state_not_forwarded_to_provider() {
         stack
             .assert_cmd(2000, "answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        stack.join().await.unwrap();
+        stack.join().await.must();
     }
     assert!(
         ctx.session_vars.contains_key(IVR_REENTRY_STATE_KEY),
@@ -7499,9 +7522,9 @@ async fn test_step_ivr_reentry_state_not_forwarded_to_provider() {
     stack
         .assert_cmd(2000, "answer", |c| matches!(c, CallCommand::Answer { .. }))
         .await;
-    stack.join().await.unwrap();
+    stack.join().await.must();
 
-    let contexts = provider.contexts.lock().unwrap();
+    let contexts = provider.contexts.lock().must();
     assert!(!contexts.is_empty(), "cycle 2 must have called /step");
     for ctx in contexts.iter() {
         assert!(
@@ -7530,9 +7553,9 @@ async fn test_step_ivr_reentry_loop_hangs_up_without_provider_start() {
         stack
             .assert_cmd(2000, "answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        stack.join().await.expect("cycle must complete cleanly");
+        stack.join().await.must();
         assert!(
-            *provider.start_called.lock().unwrap(),
+            *provider.start_called.lock().must(),
             "cycle {cycle} must reach /start"
         );
     }
@@ -7553,13 +7576,13 @@ async fn test_step_ivr_reentry_loop_hangs_up_without_provider_start() {
     stack
         .assert_cmd(2000, "hangup", |c| matches!(c, CallCommand::Hangup { .. }))
         .await;
-    stack.join().await.unwrap();
+    stack.join().await.must();
     assert!(
-        !*provider.start_called.lock().unwrap(),
+        !*provider.start_called.lock().must(),
         "guard must block the provider /start on the looping entry"
     );
     assert!(
-        provider.contexts.lock().unwrap().is_empty(),
+        provider.contexts.lock().must().is_empty(),
         "guard must also block the first /step"
     );
 }
@@ -7599,9 +7622,9 @@ async fn test_step_ivr_reentry_guard_allows_resumed_node_progression() {
         stack
             .assert_cmd(2000, "answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        stack.join().await.expect("cycle must complete cleanly");
+        stack.join().await.must();
         assert!(
-            *provider.start_called.lock().unwrap(),
+            *provider.start_called.lock().must(),
             "node {step_id} (cycle {}) must reach /start — node progress must never trip the guard",
             i + 1
         );
@@ -7630,7 +7653,7 @@ async fn test_step_ivr_reentry_guard_blocks_resumed_same_node_loop() {
         stack
             .assert_cmd(2000, "answer", |c| matches!(c, CallCommand::Answer { .. }))
             .await;
-        stack.join().await.unwrap();
+        stack.join().await.must();
     }
 
     // Cycles 2-4 (resumed entries): the provider serves "q" again.
@@ -7650,7 +7673,7 @@ async fn test_step_ivr_reentry_guard_blocks_resumed_same_node_loop() {
             stack
                 .join()
                 .await
-                .expect("repeated-node cycle within the threshold must complete");
+                .must();
         } else {
             // Repeated-node count passes the threshold → divert: error
             // tone + hangup, the looping node is never executed.
@@ -7661,9 +7684,9 @@ async fn test_step_ivr_reentry_guard_blocks_resumed_same_node_loop() {
             stack
                 .assert_cmd(2000, "hangup", |c| matches!(c, CallCommand::Hangup { .. }))
                 .await;
-            stack.join().await.unwrap();
+            stack.join().await.must();
             assert!(
-                *provider.start_called.lock().unwrap(),
+                *provider.start_called.lock().must(),
                 "the post-`/step` phase diverts after the provider round-trip"
             );
         }
@@ -7698,9 +7721,9 @@ async fn test_step_ivr_reentry_guard_cleared_by_buffered_bridge_digits() {
     stack
         .join()
         .await
-        .expect("real caller input must clear the guard — the resume must run");
+        .must();
     assert!(
-        *provider.start_called.lock().unwrap(),
+        *provider.start_called.lock().must(),
         "must reach /start — buffered digits prove progress"
     );
 }

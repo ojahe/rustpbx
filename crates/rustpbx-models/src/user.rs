@@ -9,7 +9,7 @@ use sea_orm::ActiveValue::Set;
 use sea_orm::entity::prelude::*;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::schema::{
-    big_integer, boolean, string_len, string_len_null, string_len_uniq,
+    big_integer, boolean, string_len, string_len_null,
     timestamp_with_time_zone as timestamp, timestamp_with_time_zone_null as timestamp_null,
 };
 use sea_orm_migration::sea_query::ColumnDef;
@@ -20,9 +20,9 @@ use serde::Serialize;
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = true)]
     pub id: i64,
-    #[sea_orm(unique)]
+    /// Owning tenant; platform tenant (`1`) for legacy/platform accounts.
+    pub tenant_id: i64,
     pub email: String,
-    #[sea_orm(unique)]
     pub username: String,
     #[serde(skip_serializing)]
     pub password_hash: String,
@@ -141,6 +141,44 @@ impl Model {
                 .context("failed to create super user")
         }
     }
+
+    /// Create a super user only when no account with the username or email
+    /// exists yet. Unlike [`Self::upsert_super_user`], an existing row is
+    /// returned untouched, so credentials changed later in the console (or
+    /// via the CLI) are not reset on every restart.
+    ///
+    /// Returns `(model, created)`.
+    pub async fn ensure_super_user(
+        db: &DatabaseConnection,
+        username: &str,
+        email: &str,
+        password: &str,
+    ) -> Result<(Model, bool)> {
+        let username = username.trim();
+        let email = email.trim().to_lowercase();
+        ensure!(!username.is_empty(), "username is required");
+        ensure!(!email.is_empty(), "email is required");
+        ensure!(!password.is_empty(), "password is required");
+
+        if let Some(existing) = Entity::find()
+            .filter(Column::Username.eq(username))
+            .one(db)
+            .await
+            .with_context(|| format!("failed to lookup user by username: {}", username))?
+        {
+            return Ok((existing, false));
+        }
+        if let Some(existing) = Entity::find()
+            .filter(Column::Email.eq(email.as_str()))
+            .one(db)
+            .await
+            .with_context(|| format!("failed to lookup user by email: {}", email))?
+        {
+            return Ok((existing, false));
+        }
+        let model = Self::upsert_super_user(db, username, &email, password).await?;
+        Ok((model, true))
+    }
 }
 
 #[derive(DeriveMigrationName)]
@@ -160,8 +198,9 @@ impl MigrationTrait for Migration {
                             .auto_increment()
                             .primary_key(),
                     )
-                    .col(string_len_uniq(Column::Email, 255))
-                    .col(string_len_uniq(Column::Username, 100))
+                    .col(big_integer(Column::TenantId).not_null().default(1))
+                    .col(string_len(Column::Email, 255))
+                    .col(string_len(Column::Username, 100))
                     .col(string_len(Column::PasswordHash, 255))
                     .col(string_len_null(Column::ResetToken, 128))
                     .col(timestamp_null(Column::ResetTokenExpires))

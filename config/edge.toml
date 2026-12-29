@@ -1,0 +1,60 @@
+# Default rustpbx-edge configuration (minimal guard proxy, not a full SBC).
+# Non-goals: B2BUA, registrar, transcoding, ICE/TURN server (use coturn),
+# general SDP offer/answer engine (only an opt-in address/port rewrite is
+# provided via [sdp_rewrite] below). See docs/open-source-integration-plan_zh.md §3.4.
+
+# Public SIP UDP listener and the private RustPBX upstream.
+sip_listen = "0.0.0.0:15060"
+sip_upstream = "127.0.0.1:5060"
+
+# Hostname rewritten into Contact/Record-Route/Path/Via for topology hiding.
+public_host = "sip.example.com"
+
+# Optional SIP TCP listener pair.
+# tcp_listen = "0.0.0.0:15061"
+# tcp_upstream = "127.0.0.1:5061"
+
+# Plain HTTP listener: /healthz, /metrics (policy.prometheus_path) and /webrtc/*.
+http_listen = "0.0.0.0:9090"
+
+# Optional TLS termination: configure [tls] first, then enable any of:
+# https_listen = "0.0.0.0:9443"
+# tls_listen = "0.0.0.0:5061"     # SIP over TLS
+# tls_upstream = "127.0.0.1:5061" # plain TCP upstream after TLS termination
+#
+# [tls]
+# cert_path = "/etc/rustpbx-edge/fullchain.pem"
+# key_path = "/etc/rustpbx-edge/privkey.pem"
+
+# Optional WebRTC HTTP/WS reverse proxy base URL.
+# webrtc_upstream = "http://127.0.0.1:18080"
+
+# Optional opaque RTP/SRTP relays.
+# [[rtp_relays]]
+# listen = "0.0.0.0:10000"
+# target = "127.0.0.1:10000"
+
+[policy]
+topology_hide = true
+scan_block_enabled = true
+srtp_required = true
+webrtc_public_entry = true
+prometheus_path = "/metrics"
+register_burst_limit = 10
+register_window_secs = 60
+
+# Optional opt-in SDP address/port rewrite (disabled by default; fail-open:
+# malformed/unsupported SDP is forwarded unchanged and counted in
+# edge_sdp_rewrite_failed_total). Rewrites only o=/c=/m=/a=rtcp:/a=candidate:
+# lines; codecs, unknown attributes and a=crypto keys are preserved verbatim.
+# Not an SBC and not an SDP answer engine.
+#
+# [sdp_rewrite]
+# enabled = true
+# external_ip = "203.0.113.10"   # public address advertised in SDP
+# rewrite_candidates = true      # rewrite a=candidate address/port (default true)
+#
+# [sdp_rewrite.port_map]
+# internal_start = 40000
+# internal_end = 40099
+# external_start = 50000

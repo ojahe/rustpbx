@@ -822,6 +822,10 @@ pub struct RouteRule {
     /// Max ring/setup time in seconds for calls routed by this rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_ring_time: Option<u32>,
+    /// Owning tenant for DB-backed rules (used for tenant compliance policy
+    /// enforcement); `None` for config-file rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<i64>,
     #[serde(skip)]
     pub origin: ConfigOrigin,
 }
@@ -843,6 +847,7 @@ impl Default for RouteRule {
             disabled: None,
             policy: None,
             max_ring_time: None,
+            tenant_id: None,
             origin: ConfigOrigin::embedded(),
         }
     }

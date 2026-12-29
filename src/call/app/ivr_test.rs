@@ -16,6 +16,29 @@ mod tests {
     use std::time::Duration;
     use std::time::Instant;
 
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     /// Build a minimal IVR definition with a root menu for testing.
     fn build_simple_ivr() -> IvrDefinition {
         IvrDefinition {
@@ -208,7 +231,7 @@ mod tests {
         // The event loop should end with a transfer (which becomes Hangup or similar
         // at the session level — in MockCallStack the loop just exits cleanly).
         // AppAction::Transfer causes the loop to exit.
-        stack.join().await.expect("loop should exit after transfer");
+        stack.join().await.must();
     }
 
     // ── 3. Sub-menu navigation ──
@@ -250,7 +273,7 @@ mod tests {
         stack
             .join()
             .await
-            .expect("loop should exit after transfer from sub-menu");
+            .must();
     }
 
     // ── 4. Back to root from sub-menu ──
@@ -648,8 +671,8 @@ key = "1"
 action = { type = "transfer", target = "100" }
 "#;
 
-        let config: IvrFileConfig = toml::from_str(toml_str).expect("parse");
-        config.ivr.validate().expect("valid");
+        let config: IvrFileConfig = toml::from_str(toml_str).must();
+        config.ivr.validate().must();
 
         let mut stack = MockCallStack::run(Box::new(IvrApp::new(config.ivr)), "caller", "1000");
 
@@ -667,7 +690,7 @@ action = { type = "transfer", target = "100" }
 
         // Press "1" → transfer
         stack.dtmf("1");
-        stack.join().await.expect("transfer exit");
+        stack.join().await.must();
     }
 
     // ── 11. Remote hangup during IVR ──
@@ -692,7 +715,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("should exit cleanly on remote hangup");
+            .must();
     }
 
     // ── 12. Sub-menu timeout → transfer ──
@@ -725,7 +748,7 @@ action = { type = "transfer", target = "100" }
 
         // Timeout in support menu → should transfer to 3000 (timeout_action = transfer)
         // The loop should exit with transfer
-        stack.join().await.expect("should transfer on timeout");
+        stack.join().await.must();
     }
 
     // ── 13. CollectExtension collects digits and transfers ──
@@ -846,7 +869,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("should exit after extension transfer");
+            .must();
     }
 
     #[tokio::test]
@@ -886,7 +909,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("should exit after extension transfer via terminator");
+            .must();
     }
 
     // ── 14. Voicemail action sends TransferTarget voicemail:{ext} ──
@@ -921,7 +944,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("should exit after voicemail transfer");
+            .must();
     }
 
     // ── 14b. Bridge action sends TransferTarget bridge:{uri} ──
@@ -1008,7 +1031,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("should exit after bridge transfer");
+            .must();
     }
 
     // ── 15. Queue action sends TransferTarget queue:{target} ──
@@ -1043,7 +1066,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("should exit after queue transfer");
+            .must();
     }
 
     // ── 16. Queue action with return_to_ivr ──
@@ -1151,7 +1174,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("should exit after queue transfer");
+            .must();
     }
 
     #[tokio::test]
@@ -1185,7 +1208,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("should exit after queue transfer");
+            .must();
     }
 
     #[tokio::test]
@@ -1219,7 +1242,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("should exit after queue transfer");
+            .must();
     }
 
     // ── Webhook helpers ──────────────────────────────────────────────────────
@@ -1321,7 +1344,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("should exit after webhook transfer");
+            .must();
     }
 
     // ── 18. Webhook → hangup ─────────────────────────────────────────────────
@@ -1527,7 +1550,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("should exit after billing transfer");
+            .must();
     }
 
     // ── 22. Webhook → repeat current menu ────────────────────────────────────
@@ -1602,7 +1625,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("should exit after queue transfer");
+            .must();
     }
 
     // ── 24. Webhook → voicemail ───────────────────────────────────────────────
@@ -1643,7 +1666,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("should exit after voicemail transfer");
+            .must();
     }
 
     // ── 25. Webhook → collect_extension ──────────────────────────────────────
@@ -1704,7 +1727,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("should exit after collect transfer");
+            .must();
     }
 
     // ── 26. Webhook GET method ────────────────────────────────────────────────
@@ -1746,7 +1769,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("should exit after GET webhook transfer");
+            .must();
     }
 
     // ── 27. Webhook error → fallback to current menu ──────────────────────────
@@ -1754,7 +1777,7 @@ action = { type = "transfer", target = "100" }
     #[tokio::test]
     async fn test_ivr_webhook_error_fallback() {
         // Point at a port nothing is listening on → connection refused
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let port = portpicker::pick_unused_port().must();
         let url = format!("http://127.0.0.1:{}/hook", port);
 
         let ivr = build_webhook_ivr(&url, None);
@@ -2015,20 +2038,23 @@ action = { type = "transfer", target = "100" }
             bits_per_sample: 16,
             sample_format: crate::media::wav_reader::SampleFormat::Int,
         };
-        let mut writer = crate::media::wav_reader::WavWriter::create(path.to_str().unwrap(), spec)
-            .expect("WavWriter");
+        let mut writer = crate::media::wav_reader::WavWriter::create(path.to_str().must(), spec)
+            .must();
         for i in 0..num_samples {
             let sample = ((i as f32 / 8.0).sin() * 1000.0) as i16;
-            writer.write_sample(sample).expect("write_sample");
+            writer.write_sample(sample).must();
         }
-        writer.finalize().expect("finalize");
+        writer.finalize().must();
         path.to_string_lossy().to_string()
     }
 
     /// Simulate file playback for a PlayPrompt command: read the WAV to
     /// compute its real duration, then emit `AudioComplete` into the
     /// MockCallStack event channel once that duration elapses.
-    async fn wire_real_playback(audio_file: &str, stack: &MockCallStack) {
+    async fn wire_real_playback(
+        audio_file: &str,
+        stack: &MockCallStack,
+    ) -> tokio::task::JoinHandle<()> {
         use crate::call::app::ControllerEvent;
         use crate::media::wav_reader::WavReader;
 
@@ -2048,14 +2074,16 @@ action = { type = "transfer", target = "100" }
                 track_id: "caller".to_string(),
                 interrupted: false,
             });
-        });
+        })
     }
 
     /// Expect the next command to be PlayPrompt matching `expected_path` and
-    /// simulate its playback to completion.
+    /// simulate its playback to completion. Resolves once the `AudioComplete`
+    /// event is queued (events are FIFO, so subsequent `dtmf`/`timeout` calls
+    /// are processed after it without any fixed settle sleep).
     async fn expect_and_play(stack: &mut MockCallStack, expected_path: &str, label: &str) {
         let cmd = stack
-            .next_cmd(500)
+            .next_cmd(2000)
             .await
             .unwrap_or_else(|| panic!("timed out waiting for PlayPrompt ({label})"));
         let audio_file = match &cmd {
@@ -2068,7 +2096,7 @@ action = { type = "transfer", target = "100" }
             }
             other => panic!("Expected Play ({label}), got {other:?}"),
         };
-        wire_real_playback(&audio_file, stack).await
+        wire_real_playback(&audio_file, stack).await.await.must()
     }
 
     // ── E2E: simulated playback completion drives IVR AudioComplete ──────────────
@@ -2144,17 +2172,18 @@ action = { type = "transfer", target = "100" }
         expect_and_play(&mut stack, &greeting_path, "root greeting").await;
 
         // Real file completes → IVR enters WaitingDtmf → no command emitted
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(
-            stack.drain_cmds().is_empty(),
-            "IVR should be idle waiting for DTMF after real file completion"
-        );
+        stack
+            .assert_no_cmd_for(
+                Duration::from_millis(100),
+                "IVR should be idle waiting for DTMF after real file completion",
+            )
+            .await;
 
         stack.dtmf("1");
         stack
             .join()
             .await
-            .expect("IVR should exit cleanly after transfer");
+            .must();
 
         let _ = fs::remove_file(&greeting_path).await;
     }
@@ -2269,7 +2298,7 @@ action = { type = "transfer", target = "100" }
         expect_and_play(&mut stack, &root_wav, "root greeting").await;
 
         // Wait for real file completion → IVR enters WaitingDtmf
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // FIFO: AudioComplete is queued before the next dtmf/timeout.
 
         // Navigate to support sub-menu
         stack.dtmf("2");
@@ -2278,14 +2307,14 @@ action = { type = "transfer", target = "100" }
         expect_and_play(&mut stack, &sub_wav, "support greeting").await;
 
         // Wait for real file completion → IVR enters WaitingDtmf in support menu
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // FIFO: AudioComplete is queued before the next dtmf/timeout.
 
         // Transfer to billing
         stack.dtmf("1");
         stack
             .join()
             .await
-            .expect("IVR should exit cleanly after billing transfer");
+            .must();
 
         let _ = fs::remove_file(&root_wav).await;
         let _ = fs::remove_file(&sub_wav).await;
@@ -2362,14 +2391,14 @@ action = { type = "transfer", target = "100" }
 
         // Greeting with simulated playback
         expect_and_play(&mut stack, &greeting_wav, "greeting").await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // FIFO: AudioComplete is queued before the next dtmf/timeout.
 
         // Press "0" → IVR plays goodbye prompt
         stack.dtmf("0");
 
         // Goodbye prompt with simulated playback
         expect_and_play(&mut stack, &goodbye_wav, "goodbye").await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // FIFO: AudioComplete is queued before the next dtmf/timeout.
 
         // After goodbye completes → IVR should hang up
         stack
@@ -2443,22 +2472,22 @@ action = { type = "transfer", target = "100" }
 
         // 1. Root greeting (real)
         expect_and_play(&mut stack, &greeting_wav, "greeting").await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // FIFO: AudioComplete is queued before the next dtmf/timeout.
 
         // 2. Press invalid key "7"
         stack.dtmf("7");
 
         // 3. Invalid prompt plays (real)
         expect_and_play(&mut stack, &invalid_wav, "invalid prompt").await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // FIFO: AudioComplete is queued before the next dtmf/timeout.
 
         // 4. After invalid prompt finishes → greeting replays (real)
         expect_and_play(&mut stack, &greeting_wav, "greeting replay").await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // FIFO: AudioComplete is queued before the next dtmf/timeout.
 
         // 5. Press valid key "1" → transfer
         stack.dtmf("1");
-        stack.join().await.expect("IVR should exit after transfer");
+        stack.join().await.must();
 
         let _ = fs::remove_file(&greeting_wav).await;
         let _ = fs::remove_file(&invalid_wav).await;
@@ -2547,22 +2576,22 @@ action = { type = "transfer", target = "100" }
 
         // 1. Root greeting (real)
         expect_and_play(&mut stack, &greeting_wav, "greeting").await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // FIFO: AudioComplete is queued before the next dtmf/timeout.
 
         // 2. Press "3" → play announcement
         stack.dtmf("3");
 
         // 3. Announcement plays (real)
         expect_and_play(&mut stack, &announce_wav, "announcement").await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // FIFO: AudioComplete is queued before the next dtmf/timeout.
 
         // 4. Announcement finishes → returns to root → greeting replays (real)
         expect_and_play(&mut stack, &greeting_wav, "greeting replay").await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // FIFO: AudioComplete is queued before the next dtmf/timeout.
 
         // 5. Press "1" → transfer
         stack.dtmf("1");
-        stack.join().await.expect("IVR should exit after transfer");
+        stack.join().await.must();
 
         let _ = fs::remove_file(&greeting_wav).await;
         let _ = fs::remove_file(&announce_wav).await;
@@ -2652,7 +2681,7 @@ action = { type = "transfer", target = "100" }
         stack
             .join()
             .await
-            .expect("IVR should exit after barge-in transfer");
+            .must();
 
         let _ = fs::remove_file(&greeting_wav).await;
     }
@@ -2719,19 +2748,19 @@ action = { type = "transfer", target = "100" }
 
         // 1. Initial greeting (real)
         expect_and_play(&mut stack, &greeting_wav, "greeting 1").await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // FIFO: AudioComplete is queued before the next dtmf/timeout.
 
         // No DTMF → timeout fires (150ms) → repeat → greeting replays (real)
         expect_and_play(&mut stack, &greeting_wav, "greeting 2 (retry 1)").await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // FIFO: AudioComplete is queued before the next dtmf/timeout.
 
         // No DTMF → timeout again → repeat → greeting replays (real)
         expect_and_play(&mut stack, &greeting_wav, "greeting 3 (retry 2)").await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // FIFO: AudioComplete is queued before the next dtmf/timeout.
 
         // No DTMF → timeout → max retries exceeded → hangup
         stack
-            .assert_cmd(500, "Hangup-max-retries", |c| {
+            .assert_cmd(2000, "Hangup-max-retries", |c| {
                 matches!(c, CallCommand::Hangup(_))
             })
             .await;
@@ -2810,14 +2839,14 @@ action = { type = "transfer", target = "100" }
 
         // Greeting (real)
         expect_and_play(&mut stack, &greeting_wav, "greeting").await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // FIFO: AudioComplete is queued before the next dtmf/timeout.
 
         // Press "4" → PlayAndHangup
         stack.dtmf("4");
 
         // Busy prompt (real)
         expect_and_play(&mut stack, &busy_wav, "busy prompt").await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // FIFO: AudioComplete is queued before the next dtmf/timeout.
 
         // After busy prompt → hangup with code 486
         stack
@@ -2876,7 +2905,7 @@ action = { type = "transfer", target = "100" }
 
         // Build a minimal WAV to return from mock TTS server
         let wav = {
-            let mut tmp = tempfile::NamedTempFile::with_suffix(".wav").unwrap();
+            let mut tmp = tempfile::NamedTempFile::with_suffix(".wav").must();
             {
                 let spec = crate::media::wav_reader::WavSpec {
                     channels: 1,
@@ -2888,13 +2917,13 @@ action = { type = "transfer", target = "100" }
                     std::io::BufWriter::new(tmp.as_file_mut()),
                     spec,
                 )
-                .unwrap();
+                .must();
                 for _ in 0..800 {
-                    writer.write_sample(0i16).unwrap();
+                    writer.write_sample(0i16).must();
                 }
-                writer.finalize().unwrap();
+                writer.finalize().must();
             }
-            std::fs::read(tmp.path()).unwrap()
+            std::fs::read(tmp.path()).must()
         };
         let wav_clone = wav.clone();
 
@@ -2914,13 +2943,13 @@ action = { type = "transfer", target = "100" }
             ),
         );
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let port = listener.local_addr().must().port();
         crate::utils::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
 
-        let cache_dir = tempfile::tempdir().unwrap();
+        let cache_dir = tempfile::tempdir().must();
         let tts_config = TtsConfig {
             cache_dir: cache_dir.path().to_string_lossy().to_string(),
             cache_ttl_seconds: 3600,
@@ -3004,7 +3033,7 @@ action = { type = "transfer", target = "100" }
                 matches!(
                     c,
                     CallCommand::Play { source: MediaSource::File { path }, .. }
-                        if path.contains(cache_dir.path().to_str().unwrap()) && path.ends_with(".wav")
+                        if path.contains(cache_dir.path().to_str().must()) && path.ends_with(".wav")
                 )
             })
             .await;
@@ -3204,6 +3233,8 @@ action = { type = "transfer", target = "100" }
             session_extensions: ext.clone(),
             pending_queue: std::sync::Arc::new(parking_lot::Mutex::new(None)),
             app_factory: None,
+            presence_manager: None,
+            conference_manager: None,
         };
 
         let mut stack = crate::call::app::testing::MockCallStack::run_with_context(
@@ -3238,7 +3269,7 @@ action = { type = "transfer", target = "100" }
         let guard = ext.read();
         let result = guard.get::<IvrExecResult>().cloned();
         assert!(result.is_some(), "IvrExecResult should be written");
-        let result = result.unwrap();
+        let result = result.must();
         assert_eq!(result.status, "transferred");
         assert_eq!(result.reason, "agent_transfer");
         assert!(

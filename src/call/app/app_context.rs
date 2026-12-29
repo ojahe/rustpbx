@@ -87,6 +87,12 @@ pub struct ApplicationContext {
 
     /// Factory for creating chained sub-apps from IVR `start_app` actions.
     pub app_factory: Option<Arc<dyn crate::call::runtime::AppFactory>>,
+
+    /// Shared presence manager (DND / status updates from feature-code apps).
+    pub presence_manager: Option<Arc<crate::proxy::presence::PresenceManager>>,
+
+    /// Shared conference manager (park/pickup slot occupancy checks).
+    pub conference_manager: Option<Arc<crate::call::runtime::ConferenceManager>>,
 }
 
 /// Per-call overflow overrides carried via queue transfer URI query params
@@ -208,6 +214,8 @@ impl ApplicationContext {
             session_extensions: crate::proxy::proxy_call::session_hooks::SessionExtensions::new(),
             pending_queue: Arc::new(Mutex::new(None)),
             app_factory: None,
+            presence_manager: None,
+            conference_manager: None,
         }
     }
 

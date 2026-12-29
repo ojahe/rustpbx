@@ -72,6 +72,14 @@ pub struct SessionSnapshot {
     pub answer_sdp: Option<String>,
     #[serde(skip)]
     pub callee_dialogs: Vec<DialogId>,
+    /// Caller (A-leg) dialog identity; `#[serde(skip)]` so the console API
+    /// shape is unchanged. Used by cluster dialog snapshots.
+    #[serde(skip)]
+    pub caller_dialog: Option<DialogId>,
+    /// Recoverable rsipstack dialog state of every leg, captured for cluster
+    /// dialog snapshots (cross-node failover takeover).
+    #[serde(skip)]
+    pub dialog_states: Vec<crate::call::runtime::RecoverableDialogState>,
 }
 pub(crate) enum TimerAction {
     Refresh,
@@ -710,6 +718,13 @@ impl SipSessionHandle {
         self.snapshot_cache.read().clone()
     }
 
+    /// Replace the cached snapshot.  Used by restored (taken-over) calls so
+    /// the cluster snapshot publisher keeps publishing recoverable dialog
+    /// state for them from the new owning node.
+    pub fn set_snapshot_cache(&self, snapshot: SessionSnapshot) {
+        *self.snapshot_cache.write() = Some(snapshot);
+    }
+
     pub fn send_app_event(&self, event: crate::call::app::ControllerEvent) -> bool {
         self.app_event_bridge.send_app_event(event)
     }
@@ -1117,6 +1132,7 @@ impl SipSession {
                 leg_role: None,
                 call_id: self.context.session_id.clone(),
             });
+            self.maybe_start_siprec();
         }
     }
 
@@ -1828,6 +1844,7 @@ impl SipSession {
             Arc::new(crate::config::Config {
                 proxy: (*server.proxy_config.load_full()).clone(),
                 realtime: server.realtime_presets.load().as_ref().clone(),
+                mail: server.mail.clone(),
                 ..Default::default()
             }),
             server.http_client.clone(),
@@ -1835,6 +1852,8 @@ impl SipSession {
         app_ctx.rwi_gateway = server.rwi_gateway.clone();
         app_ctx.ivr_trace = server.ivr_trace.clone();
         app_ctx.session_extensions = session_extensions.clone();
+        app_ctx.presence_manager = Some(server.presence_manager.clone());
+        app_ctx.conference_manager = Some(server.conference_manager.clone());
 
         let app_factory = Arc::new(BuiltinAppFactory::new(
             server.addon_registry.clone(),
@@ -2065,6 +2084,7 @@ impl SipSession {
         // full parameter block is persisted separately as
         // `metadata["dialplan"]` when the CDR snapshot is built.
         let mut session = session;
+        session.apply_inbound_stir_shaken();
         session.record_trace(
             crate::call_errors::TraceEvent::new(
                 crate::call_errors::TraceKind::Dialplan,
@@ -2456,9 +2476,13 @@ impl SipSession {
             session.stamp_caller_agent_identity().await;
         }
 
+        let session_tenant_id = crate::call::cookie::context_tenant_id(
+            &session.context.cookie,
+            &session.context.dialplan.extensions,
+        );
         server
             .active_call_registry
-            .register_handle(session_id.clone(), handle.clone());
+            .register_handle_with_tenant(session_id.clone(), handle.clone(), session_tenant_id);
 
         server
             .active_call_registry
@@ -5878,6 +5902,7 @@ impl SipSession {
         // Worker mode: the destination's connection may live in ANOTHER
         // generation (shared locator finds the registration; the delivery
         // needs the cross-gen virtual relay connection). Must run BEFORE the
+        self.stamp_stir_shaken_identity(&mut headers, &caller, &callee_uri);
         let option = rsipstack::dialog::invitation::InviteOption {
             caller_display_name: self.context.dialplan.caller_display_name.clone(),
             callee: callee_uri.clone(),
@@ -5925,6 +5950,26 @@ impl SipSession {
             .map(|entry| entry.key().clone())
             .collect();
 
+        let mut dialog_states = Vec::new();
+        if let Some(caller) = self.caller_dialog.as_ref() {
+            dialog_states.push(
+                crate::call::runtime::RecoverableDialogState::from_dialog_snapshot(
+                    &caller.snapshot(),
+                ),
+            );
+        }
+        for dialog_id in &callee_dialogs {
+            if let Some(rsipstack::dialog::dialog::Dialog::Invite(dialog)) =
+                self.server.dialog_layer.get_dialog(dialog_id)
+            {
+                dialog_states.push(
+                    crate::call::runtime::RecoverableDialogState::from_dialog_snapshot(
+                        &dialog.snapshot(),
+                    ),
+                );
+            }
+        }
+
         let snapshot = SessionSnapshot {
             id: self.id.clone(),
             state: self.state,
@@ -5933,6 +5978,8 @@ impl SipSession {
             media_path: self.media_profile.path,
             answer_sdp: self.media.answer.clone(),
             callee_dialogs,
+            caller_dialog: self.caller_dialog.as_ref().map(|dialog| dialog.id()),
+            dialog_states,
         };
 
         *self.snapshot_cache.write() = Some(snapshot);
@@ -7069,6 +7116,13 @@ impl SipSession {
                 if self.leg_prev_state(&caller) != Some(LegState::Hold) {
                     self.update_leg_state(&caller, LegState::Connected);
                 }
+                // The server dialog leaves WaitAck when the peer's ACK lands.
+                // `update_leg_state` only refreshes the snapshot cache when the
+                // session state itself changes, so a call that went Active at
+                // answer time kept the stale `wait_ack` dialog state in the
+                // cluster snapshot (takeover then rejected the leg as
+                // "dialog state is not restorable: wait_ack").
+                self.update_snapshot_cache();
             }
             DialogState::Updated(dialog_id, request, tx_handle) => {
                 self.handle_updated_dialog(DialogSide::Caller, dialog_id, request, tx_handle)
@@ -8784,6 +8838,7 @@ if self.meta.transferred
                     session_id = %self.context.session_id,
                     "Callee dialog confirmed"
                 );
+                self.update_snapshot_cache();
             }
             DialogState::Updated(dialog_id, request, tx_handle) => {
                 self.handle_updated_dialog(DialogSide::Callee, dialog_id, request, tx_handle)
@@ -11784,6 +11839,7 @@ if self.meta.transferred
         // answer's SDP was still landing left the pair deferred forever (the
         // negotiation handler's `is_bridged()` gate blocked the retry).
         self.retry_deferred_media_bridge().await;
+        self.maybe_start_siprec();
 
         Ok(())
     }
@@ -12273,6 +12329,7 @@ if self.meta.transferred
                 warn!(session_id = %self.id, error = %e, "Failed to finalize recording on cleanup");
             }
         }
+        self.stop_siprec().await;
 
         // Hold this session's own handle on the RWI cleanup guard across the
         // final event emission.  `report_with_rwi_guard` moves the sibling
@@ -17359,6 +17416,124 @@ impl SipSession {
         }
     }
 
+    /// Verify an inbound `Identity` header (STIR/SHAKEN) when configured and
+    /// record the outcome into the session metadata (`stir_*` keys), which
+    /// flows into the CDR `metadata` column.
+    fn apply_inbound_stir_shaken(&mut self) {
+        let Some(cfg) = self.server.proxy_config.load().stir_shaken.clone() else {
+            return;
+        };
+        if !cfg.enabled || !cfg.verify_inbound {
+            return;
+        }
+        let Some(dialog) = self.caller_dialog.as_ref() else {
+            return;
+        };
+        let request = dialog.initial_request();
+        let Some(header) = request.headers.iter().find_map(|header| {
+            if header
+                .name()
+                .eq_ignore_ascii_case(crate::call::stir_shaken::IDENTITY_HEADER)
+            {
+                Some(header.value().to_string())
+            } else {
+                None
+            }
+        }) else {
+            return;
+        };
+        let expected_dest = request
+            .to_header()
+            .ok()
+            .and_then(|to| to.uri().ok())
+            .and_then(|uri| uri.user().map(|user| user.to_string()));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let outcome = crate::call::stir_shaken::verify_identity_header(
+            &cfg,
+            &header,
+            expected_dest.as_deref(),
+            now,
+        );
+        match outcome {
+            Ok(verified) => {
+                let mut ext = self.extensions.write();
+                let map = ext.get_or_insert_default::<std::collections::HashMap<String, String>>();
+                map.insert(
+                    "stir_attestation".to_string(),
+                    verified.attestation.clone(),
+                );
+                map.insert("stir_verified".to_string(), "true".to_string());
+                map.insert("stir_origid".to_string(), verified.origid.clone());
+                map.insert("stir_orig_tn".to_string(), verified.orig_tn.clone());
+                info!(
+                    session_id = %self.context.session_id,
+                    attestation = %verified.attestation,
+                    origid = %verified.origid,
+                    "STIR/SHAKEN inbound Identity verified"
+                );
+            }
+            Err(error) => {
+                warn!(
+                    session_id = %self.context.session_id,
+                    %error,
+                    "STIR/SHAKEN inbound Identity verification failed"
+                );
+                let mut ext = self.extensions.write();
+                let map = ext.get_or_insert_default::<std::collections::HashMap<String, String>>();
+                map.insert("stir_verified".to_string(), "false".to_string());
+                map.insert("stir_error".to_string(), error);
+            }
+        }
+    }
+
+    /// Stamp an outbound INVITE with a STIR/SHAKEN `Identity` header when
+    /// signing is configured and both parties look like phone numbers.
+    fn stamp_stir_shaken_identity(
+        &self,
+        headers: &mut Vec<rsipstack::sip::Header>,
+        caller: &rsipstack::sip::Uri,
+        callee: &rsipstack::sip::Uri,
+    ) {
+        let Some(cfg) = self.server.proxy_config.load().stir_shaken.clone() else {
+            return;
+        };
+        if !cfg.enabled {
+            return;
+        }
+        if headers.iter().any(|header| {
+            header
+                .name()
+                .eq_ignore_ascii_case(crate::call::stir_shaken::IDENTITY_HEADER)
+        }) {
+            return;
+        }
+        let caller_tn = caller.user().unwrap_or_default();
+        let callee_tn = callee.user().unwrap_or_default();
+        if !crate::call::stir_shaken::is_phone_number(caller_tn)
+            || !crate::call::stir_shaken::is_phone_number(callee_tn)
+        {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        match crate::call::stir_shaken::create_identity_header(&cfg, caller_tn, callee_tn, now) {
+            Ok(value) => headers.push(rsipstack::sip::Header::Other(
+                crate::call::stir_shaken::IDENTITY_HEADER.to_string(),
+                value,
+            )),
+            Err(error) => warn!(
+                session_id = %self.context.session_id,
+                %error,
+                "STIR/SHAKEN outbound Identity signing failed; sending INVITE without Identity"
+            ),
+        }
+    }
+
     /// Filter `Location::headers` before copying onto an outbound INVITE.
     /// Registered-extension locations carry the phone's `REGISTER` headers
     /// (including its own `Contact`, `Via`, `Call-ID`, `CSeq`, `Expires`, etc.),
@@ -17671,6 +17846,7 @@ impl SipSession {
         if self.resolve_support_prack(&location) {
             headers.push(rsipstack::sip::Header::Supported(PRACK_TAG.into()));
         }
+        self.stamp_stir_shaken_identity(&mut headers, &caller, &callee_uri);
         let invite_option = rsipstack::dialog::invitation::InviteOption {
             callee: callee_uri.clone(),
             caller: caller.clone(),

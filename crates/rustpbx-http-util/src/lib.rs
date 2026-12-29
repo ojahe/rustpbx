@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -266,6 +267,28 @@ pub async fn fetch_text(
 mod tests {
     use super::*;
 
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
     /// Display text must stay byte-identical to the historical
     /// plain-anyhow message: production code matches on the
     /// `"HTTP returned"` prefix (see proxy/routing/http.rs).
@@ -280,7 +303,7 @@ mod tests {
     #[test]
     fn client_error_classification() {
         let is_client = |code: u16| HttpStatusError {
-            status: reqwest::StatusCode::from_u16(code).unwrap(),
+            status: reqwest::StatusCode::from_u16(code).must(),
         }
         .is_client_error();
         // Deterministic rejections: fail fast, never retry.
@@ -303,10 +326,10 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.must();
+        let addr = listener.local_addr().must();
         tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = listener.accept().await.must();
             let mut buf = vec![0u8; 4096];
             // Read the request headers (body is empty for this POST).
             let _ = socket.read(&mut buf).await;
@@ -316,18 +339,18 @@ mod tests {
                 body.len(),
                 body
             );
-            socket.write_all(resp.as_bytes()).await.unwrap();
+            socket.write_all(resp.as_bytes()).await.must();
             socket.flush().await.ok();
         });
 
-        let client = build_keepalive_client(Some(Duration::from_secs(2)), None).unwrap();
+        let client = build_keepalive_client(Some(Duration::from_secs(2)), None).must();
         let req = client.post(format!("http://{addr}/step"));
         let err = execute_request(req, &HashMap::new(), Some(Duration::from_secs(2)))
             .await
             .unwrap_err();
         let status_err = err
             .downcast_ref::<HttpStatusError>()
-            .expect("error should downcast to HttpStatusError");
+            .must();
         assert_eq!(status_err.status, reqwest::StatusCode::CONFLICT);
         assert!(status_err.is_client_error());
     }

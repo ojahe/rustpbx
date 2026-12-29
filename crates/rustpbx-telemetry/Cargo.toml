@@ -1,0 +1,12 @@
+[package]
+name = "rustpbx-telemetry"
+version = "0.5.2"
+edition = "2024"
+description = "Community telemetry metrics and RTP quality inputs for RustPBX"
+license = "MIT"
+repository = "https://github.com/restsend/rustpbx"
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = "1"

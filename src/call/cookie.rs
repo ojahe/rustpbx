@@ -118,6 +118,11 @@ impl TransactionCookie {
         self.with_extensions(|ext| ext.get::<T>().cloned())
             .flatten()
     }
+
+    /// Owning tenant recorded on the cookie extensions, if any.
+    pub fn tenant_id(&self) -> Option<i64> {
+        self.with_extensions(hint_tenant_id).flatten()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +160,27 @@ pub struct OutboundTrunkContext {
 pub struct MatchedRoute {
     pub id: Option<i64>,
     pub name: String,
+    /// Tenant owning the matched route rule (`RouteRule.tenant_id`, set for
+    /// database routes; `None` for config-only rules).
+    pub tenant_id: Option<i64>,
+}
+
+/// Tenant id carried by call-context extensions: the matched route rule's
+/// owning tenant wins, then a tenant-tagged outbound trunk context. `None`
+/// means a platform/shared call with no tenant attribution.
+pub fn hint_tenant_id(ext: &http::Extensions) -> Option<i64> {
+    ext.get::<MatchedRoute>()
+        .and_then(|route| route.tenant_id)
+        .or_else(|| ext.get::<OutboundTrunkContext>().and_then(|trunk| trunk.tenant_id))
+}
+
+/// Resolve the owning tenant of a call from its cookie and dialplan hint
+/// extensions (used to tag the live-call registry entry at session registration).
+pub fn context_tenant_id(
+    cookie: &TransactionCookie,
+    dialplan_ext: &http::Extensions,
+) -> Option<i64> {
+    cookie.tenant_id().or_else(|| hint_tenant_id(dialplan_ext))
 }
 
 /// A-leg (caller side) SIP peer address `ip:port`, captured from the inbound
@@ -186,4 +212,47 @@ pub struct ReferReplacesContext {
     /// gate consumes it and runs the local takeover) instead of the usual
     /// direct-to-registration routing.
     pub delegate_via_home_proxy: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tenant_id_prefers_matched_route_then_trunk_context() {
+        let mut ext = http::Extensions::new();
+        ext.insert(OutboundTrunkContext {
+            id: None,
+            name: "trunk".into(),
+            dest: None,
+            tenant_id: Some(9),
+        });
+        assert_eq!(hint_tenant_id(&ext), Some(9));
+        ext.insert(MatchedRoute {
+            id: Some(1),
+            name: "route".into(),
+            tenant_id: Some(4),
+        });
+        assert_eq!(hint_tenant_id(&ext), Some(4), "route tenant wins over trunk context");
+
+        let cookie = TransactionCookie::default();
+        cookie.insert_extension(MatchedRoute {
+            id: None,
+            name: "cookie-route".into(),
+            tenant_id: Some(12),
+        });
+        let dialplan_ext = http::Extensions::new();
+        assert_eq!(context_tenant_id(&cookie, &dialplan_ext), Some(12));
+        assert_eq!(cookie.tenant_id(), Some(12));
+
+        let empty_cookie = TransactionCookie::default();
+        let mut dialplan_ext = http::Extensions::new();
+        dialplan_ext.insert(MatchedRoute {
+            id: None,
+            name: "dialplan-route".into(),
+            tenant_id: Some(5),
+        });
+        assert_eq!(context_tenant_id(&empty_cookie, &dialplan_ext), Some(5));
+        assert_eq!(context_tenant_id(&empty_cookie, &http::Extensions::new()), None);
+    }
 }

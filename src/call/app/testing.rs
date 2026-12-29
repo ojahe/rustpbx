@@ -383,6 +383,60 @@ impl MockCallStack {
         out
     }
 
+    /// Assert no actionable command is emitted during a quiet observation
+    /// window (polls every 10ms; for "must not react" assertions).
+    pub async fn assert_no_cmd_for(&mut self, window: Duration, label: &str) {
+        let deadline = tokio::time::Instant::now() + window;
+        loop {
+            let cmds = self.drain_cmds();
+            assert!(cmds.is_empty(), "{label}: unexpected commands {cmds:?}");
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Drain actionable commands emitted during an observation `window`
+    /// (polls every 10ms; for "must not emit X" assertions).
+    pub async fn drain_cmds_for(&mut self, window: Duration) -> Vec<CallCommand> {
+        let deadline = tokio::time::Instant::now() + window;
+        let mut collected = Vec::new();
+        loop {
+            collected.extend(self.drain_cmds());
+            if tokio::time::Instant::now() >= deadline {
+                return collected;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Drain actionable commands until `predicate` holds for the accumulated
+    /// list, or `timeout` elapses (panics with the last list on timeout).
+    pub async fn drain_cmds_until<F>(
+        &mut self,
+        timeout: Duration,
+        label: &str,
+        predicate: F,
+    ) -> Vec<CallCommand>
+    where
+        F: Fn(&[CallCommand]) -> bool,
+    {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut collected = Vec::new();
+        loop {
+            collected.extend(self.drain_cmds());
+            if predicate(&collected) {
+                return collected;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {label}; saw {collected:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     // ── Lifecycle ─────────────────────────────────────────────────────────────
 
     /// Cancel the running event loop (simulate system shutdown).

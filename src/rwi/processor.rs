@@ -1149,6 +1149,40 @@ impl RwiCommandProcessor {
                 }
             };
 
+        // CDR trunk attribution: explicit-trunk originates bypass the route
+        // matcher, so build the same OutboundTrunkContext the session reporter
+        // stamps (`outbound_trunk_name` / `outbound_trunk_dest` / `tenant_id`).
+        // Billing's PBX hook resolves the trunk name from this metadata.
+        let mut originate_trunk_context = routed_hints.as_ref().and_then(|hints| {
+            hints
+                .extensions
+                .get::<crate::call::OutboundTrunkContext>()
+                .cloned()
+        });
+        if originate_trunk_context.is_none()
+            && let Some(name) = originate_trunk_name.as_deref()
+        {
+            let trunk = Self::resolve_originate_trunk(&server, name).ok();
+            originate_trunk_context = Some(crate::call::OutboundTrunkContext {
+                id: trunk.as_ref().and_then(|t| t.id),
+                name: name.to_string(),
+                dest: invite_option
+                    .destination
+                    .as_ref()
+                    .map(|destination| destination.addr.to_string())
+                    .or_else(|| trunk.as_ref().map(|t| t.dest.clone())),
+                tenant_id: None,
+            });
+        }
+
+        // Live-call registry tenant label: the routed rule's owning tenant
+        // (database route) or a tenant-tagged trunk context. Explicit-trunk
+        // originates bypass the route table and stay platform/shared (`None`).
+        let originate_tenant_id = routed_hints
+            .as_ref()
+            .and_then(|hints| crate::call::cookie::hint_tenant_id(&hints.extensions))
+            .or_else(|| originate_trunk_context.as_ref().and_then(|ctx| ctx.tenant_id));
+
         // Resolve NetworkProfile: trunk profile -> else default profile.
         let profile = originate_trunk_name
             .as_deref()
@@ -1269,6 +1303,7 @@ impl RwiCommandProcessor {
         let cancel_token = tokio_util::sync::CancellationToken::new();
 
         let cdr_gateway = self.gateway.clone();
+        let cdr_trunk_context = originate_trunk_context;
 
         crate::utils::spawn(async move {
             use crate::call::cookie::TransactionCookie;
@@ -1474,6 +1509,25 @@ impl RwiCommandProcessor {
                                 to_number: Some(cdr_callee.clone()),
                                 metadata: {
                                     let mut meta = user_data_meta;
+                                    if let Some(ctx) = &cdr_trunk_context {
+                                        let meta_map = meta.get_or_insert_with(Default::default);
+                                        meta_map.insert(
+                                            "outbound_trunk_name".to_string(),
+                                            serde_json::Value::String(ctx.name.clone()),
+                                        );
+                                        if let Some(dest) = &ctx.dest {
+                                            meta_map.insert(
+                                                "outbound_trunk_dest".to_string(),
+                                                serde_json::Value::String(dest.clone()),
+                                            );
+                                        }
+                                        if let Some(tenant_id) = ctx.tenant_id {
+                                            meta_map.insert(
+                                                "tenant_id".to_string(),
+                                                serde_json::Value::from(tenant_id),
+                                            );
+                                        }
+                                    }
                                     if let Some(initiator) = hangup_by {
                                         meta.get_or_insert_with(Default::default).insert(
                                             "hangup_by".to_string(),
@@ -1670,6 +1724,7 @@ impl RwiCommandProcessor {
                 started_at: chrono::Utc::now(),
                 answered_at: None,
                 status: ActiveProxyCallStatus::Ringing,
+                tenant_id: originate_tenant_id,
             };
             registry.upsert(entry, handle.clone());
 

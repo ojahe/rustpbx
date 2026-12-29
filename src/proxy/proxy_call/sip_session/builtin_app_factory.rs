@@ -148,6 +148,30 @@ impl BuiltinAppFactory {
                 {
                     crate::call::app::ivr::exec::remember_ivr_start_file(context, file);
                 }
+                // Inline tree definition (e.g. compiled from a campaign
+                // `flow.v1` by the campaign runtime compiler). Runs on the
+                // existing tree IVR executor — no file/config-store lookup.
+                if let Some(definition) = params
+                    .as_ref()
+                    .and_then(|p| p.get("definition"))
+                    .filter(|value| !value.is_null())
+                {
+                    let definition =
+                        match serde_json::from_value::<crate::call::app::ivr::IvrDefinition>(
+                            definition.clone(),
+                        ) {
+                            Ok(definition) => definition,
+                            Err(e) => {
+                                *diagnostic = Some(format!("inline IVR definition: {e}"));
+                                return None;
+                            }
+                        };
+                    if let Err(e) = definition.validate() {
+                        *diagnostic = Some(format!("inline IVR definition: {e}"));
+                        return None;
+                    }
+                    return Some(Self::build_tree_ivr_app(definition, params.as_ref()));
+                }
                 // First check if params has inline step mode config (legacy/debug routes)
                 let mode = params
                     .as_ref()
@@ -402,6 +426,39 @@ impl BuiltinAppFactory {
                         Some(Self::build_tree_ivr_app(file_config.ivr, params.as_ref()))
                     }
                 }
+            }
+            "feature_code" => {
+                let action = params
+                    .as_ref()
+                    .and_then(|p| p.get("action"))
+                    .and_then(|v| v.as_str())?;
+                if !crate::call::app::feature_code::FeatureCodeApp::is_supported_action(action) {
+                    *diagnostic = Some(format!("unsupported feature code action: {action}"));
+                    return None;
+                }
+                let slot = params
+                    .as_ref()
+                    .and_then(|p| p.get("slot"))
+                    .and_then(|v| v.as_u64())
+                    .and_then(|slot| u8::try_from(slot).ok());
+                if crate::call::app::feature_code::FeatureCodeApp::requires_slot(action)
+                    && slot.is_none()
+                {
+                    *diagnostic = Some(format!(
+                        "feature code action '{action}' requires a park slot"
+                    ));
+                    return None;
+                }
+                let extension = params
+                    .as_ref()
+                    .and_then(|p| p.get("extension"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                Some(Box::new(
+                    crate::call::app::feature_code::FeatureCodeApp::new(action)
+                        .with_extension(extension)
+                        .with_slot(slot),
+                ) as Box<dyn crate::call::app::CallApp>)
             }
             "voicemail" => {
                 let extension = params.as_ref()?.get("extension")?.as_str()?.to_string();
@@ -926,5 +983,142 @@ model = "test-model"
         assert!(err.to_string().contains("not found"), "got: {err}");
 
         app.token().cancel();
+    }
+
+    /// Conference dial-in (`app = "conference"`): the factory builds the app
+    /// for the requested room id and the app answers then stays until `#`.
+    #[tokio::test]
+    async fn conference_factory_builds_app_and_answers_until_hash() {
+        let ctx = crate::call::app::testing::test_context_for("1001", "conference");
+        let app = BuiltinAppFactory::new(None, None)
+            .create_app(
+                "conference",
+                Some(serde_json::json!({ "id": "room-42" })),
+                &ctx,
+            )
+            .await
+            .expect("conference app must build")
+            .expect("conference app is Some");
+        assert_eq!(app.name(), "conference");
+        assert_eq!(
+            app.app_type(),
+            crate::call::app::CallAppType::Conference
+        );
+
+        let mut stack = MockCallStack::run_with_context(app, ctx);
+        stack
+            .assert_cmd(2000, "Accept", |cmd| {
+                matches!(cmd, CallCommand::Answer { .. })
+            })
+            .await;
+        stack.dtmf("#");
+        stack
+            .assert_cmd(2000, "Hangup", |cmd| {
+                matches!(cmd, CallCommand::Hangup { .. })
+            })
+            .await;
+        stack.cancel();
+        let _ = stack.join().await;
+    }
+
+    #[tokio::test]
+    async fn feature_code_factory_requires_slot_for_park_and_pickup() {
+        let ctx = crate::call::app::testing::test_context_for("1001", "*801");
+        let err = BuiltinAppFactory::new(None, None)
+            .create_app("feature_code", Some(serde_json::json!({ "action": "park" })), &ctx)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("requires a park slot"), "{err}");
+
+        let app = BuiltinAppFactory::new(None, None)
+            .create_app(
+                "feature_code",
+                Some(serde_json::json!({ "action": "park", "extension": "1001", "slot": 1 })),
+                &ctx,
+            )
+            .await
+            .expect("park app with slot must build")
+            .expect("park app is Some");
+        assert_eq!(app.name(), "feature_code");
+    }
+
+    /// Campaign `flow.v1` telephony nodes compile to an inline tree IVR
+    /// definition (`app_params.definition`). The factory must build it via the
+    /// existing tree executor without any file/config-store lookup, run its
+    /// DTMF menu through the real backend (queue transfer), and reject invalid
+    /// definitions with a diagnostic instead of panicking.
+    #[tokio::test]
+    async fn inline_flow_ivr_definition_executes_dtmf_menu_and_rejects_invalid() {
+        let config: crate::config::Config = toml::from_str("[proxy]\naddr = \"0.0.0.0\"").unwrap();
+        let make_ctx = || {
+            ApplicationContext::new(
+                sea_orm::DatabaseConnection::default(),
+                CallInfo {
+                    session_id: "flow-ivr-inline".into(),
+                    caller: "1001".into(),
+                    callee: "campaign".into(),
+                    direction: "outbound".into(),
+                    started_at: chrono::Utc::now(),
+                    sip_headers: Default::default(),
+                    route_name: None,
+                },
+                Arc::new(config.clone()),
+                reqwest::Client::new(),
+            )
+        };
+        let definition = serde_json::json!({
+            "name": "campaign-flow",
+            "root": {
+                "greeting_text": "按1销售",
+                "timeout_ms": 3000,
+                "max_retries": 1,
+                "entries": [
+                    {"key": "1", "action": {"type": "queue", "target": "sales", "params": {"priority": "3"}}}
+                ],
+                "timeout_action": {"type": "hangup"}
+            }
+        });
+        let app = BuiltinAppFactory::new(None, None)
+            .create_app(
+                "ivr",
+                Some(serde_json::json!({ "definition": definition.clone() })),
+                &make_ctx(),
+            )
+            .await
+            .expect("inline definition must build")
+            .expect("inline definition produces an app");
+        assert_eq!(app.name(), "campaign-flow");
+
+        let mut stack = MockCallStack::run_with_context(app, make_ctx());
+        stack
+            .assert_cmd(2000, "answer", |c| matches!(c, CallCommand::Answer { .. }))
+            .await;
+        stack.dtmf("1");
+        stack
+            .assert_cmd(2000, "queue transfer", |c| {
+                matches!(c, CallCommand::Transfer { target, .. }
+                    if target.starts_with("queue:sales?") && target.contains("priority=3"))
+            })
+            .await;
+        stack.cancel();
+        let _ = stack.join().await;
+
+        let err = BuiltinAppFactory::new(None, None)
+            .create_app(
+                "ivr",
+                Some(serde_json::json!({
+                    "definition": {
+                        "name": "broken",
+                        "root": { "greeting_text": "x", "timeout_ms": 0 }
+                    }
+                })),
+                &make_ctx(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("inline IVR definition"),
+            "got: {err}"
+        );
     }
 }

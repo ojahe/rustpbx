@@ -2,7 +2,7 @@ use sea_orm::entity::prelude::*;
 use sea_orm::{ActiveValue::Set, ConnectionTrait, DbErr, QueryFilter};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::schema::{
-    boolean, integer_null, string_len, string_len_null, text_null,
+    big_integer, boolean, integer_null, string_len, string_len_null, text_null,
     timestamp_with_time_zone as timestamp, timestamp_with_time_zone_null as timestamp_null,
 };
 use sea_orm_migration::sea_query::ColumnDef;
@@ -18,6 +18,8 @@ pub const MAX_FORWARDING_TIMEOUT: i32 = 120;
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = true)]
     pub id: i64,
+    /// Owning tenant (`1` = platform).
+    pub tenant_id: i64,
     #[sea_orm(unique)]
     pub extension: String,
     pub display_name: Option<String>,
@@ -64,12 +66,14 @@ impl Entity {
     pub async fn find_by_id_with_departments<C>(
         conn: &C,
         id: i64,
+        tenant_id: i64,
     ) -> Result<Option<(Model, Vec<super::department::Model>)>, DbErr>
     where
         C: ConnectionTrait,
     {
         let mut results = Self::find()
             .filter(Column::Id.eq(id))
+            .filter(Column::TenantId.eq(tenant_id))
             .find_with_related(super::department::Entity)
             .all(conn)
             .await?;
@@ -80,6 +84,7 @@ impl Entity {
     pub async fn replace_departments<C>(
         conn: &C,
         extension_id: i64,
+        tenant_id: i64,
         department_ids: &[i64],
     ) -> Result<(), DbErr>
     where
@@ -87,6 +92,7 @@ impl Entity {
     {
         super::extension_department::Entity::delete_many()
             .filter(super::extension_department::Column::ExtensionId.eq(extension_id))
+            .filter(super::extension_department::Column::TenantId.eq(tenant_id))
             .exec(conn)
             .await?;
 
@@ -100,6 +106,7 @@ impl Entity {
                 .map(|department_id| super::extension_department::ActiveModel {
                     extension_id: Set(extension_id),
                     department_id: Set(*department_id),
+                    tenant_id: Set(tenant_id),
                     ..Default::default()
                 });
 
@@ -128,6 +135,7 @@ impl MigrationTrait for Migration {
                             .auto_increment()
                             .primary_key(),
                     )
+                    .col(big_integer(Column::TenantId).not_null().default(1))
                     .col(string_len(Column::Extension, 32))
                     .col(string_len_null(Column::DisplayName, 160))
                     .col(string_len_null(Column::Email, 160))

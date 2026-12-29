@@ -1,7 +1,8 @@
 use crate::callrecord::CallRecord;
 use crate::callrecord::storage;
 use crate::callrecord::storage::CdrStorage;
-use crate::console::config_helpers::{bad_request, find_or_404, internal_error};
+use crate::console::config_helpers::{bad_request, internal_error};
+use crate::console::tenant;
 use crate::console::{ConsoleState, handlers::forms, middleware::AuthRequired};
 use crate::storage::Storage;
 use crate::models::{
@@ -28,7 +29,7 @@ use sea_orm::sea_query::Order;
 use sea_orm::QuerySelect;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, DatabaseConnection, DbErr,
-    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -199,6 +200,10 @@ pub fn urls() -> Router<Arc<ConsoleState>> {
         )
         .route("/call-records/{id}/recording", get(stream_call_recording))
         .route(
+            "/call-records/{id}/siprec-metadata",
+            get(download_call_record_siprec_metadata),
+        )
+        .route(
             "/call-records/by-session/{session_id}/artifacts",
             get(list_session_artifacts),
         )
@@ -237,6 +242,10 @@ pub fn api_urls() -> Router<Arc<ConsoleState>> {
         )
         .route("/call-records/{id}/recording", get(stream_call_recording))
         .route(
+            "/call-records/{id}/siprec-metadata",
+            get(download_call_record_siprec_metadata),
+        )
+        .route(
             "/call-records/by-session/{session_id}/artifacts",
             get(list_session_artifacts),
         )
@@ -257,9 +266,10 @@ pub async fn export_call_records_csv(
     if let Err(resp) = state.require_permission(&user, "cdr", "read").await {
         return resp;
     }
+    let tenant_id = tenant::user_tenant_id(&user);
     let cdr_date = filters.date_from.as_deref();
     let cdb = state.cdr_db(cdr_date).await;
-    let condition = build_condition(&Some(filters));
+    let condition = build_condition(&Some(filters), tenant_id);
 
     let mut csv = String::from(
         "call_id,session_id,direction,status,started_at,ended_at,duration_secs,from_number,to_number,agent_name,queue,department_id,sip_trunk_id,hangup_reason,sip_status_code,recording_url\n",
@@ -354,10 +364,16 @@ fn csv_escape(value: &str) -> String {
 async fn resolve_call_record_by_id_or_call_id(
     db: &sea_orm::DatabaseConnection,
     identifier: &str,
+    tenant_id: i64,
 ) -> Result<crate::models::call_record::Model, Response> {
     // Try to lookup by integer ID first
     if let Ok(id) = identifier.parse::<i64>() {
-        match CallRecordEntity::find_by_id(id).one(db).await {
+        match CallRecordEntity::find()
+            .filter(CallRecordColumn::Id.eq(id))
+            .filter(CallRecordColumn::TenantId.eq(tenant_id))
+            .one(db)
+            .await
+        {
             Ok(Some(model)) => return Ok(model),
             Ok(None) => {}
             Err(err) => {
@@ -374,6 +390,7 @@ async fn resolve_call_record_by_id_or_call_id(
     // Fallback to lookup by call_id
     match CallRecordEntity::find()
         .filter(crate::models::call_record::Column::CallId.eq(identifier))
+        .filter(CallRecordColumn::TenantId.eq(tenant_id))
         .one(db)
         .await
     {
@@ -397,6 +414,28 @@ async fn resolve_call_record_by_id_or_call_id(
     }
 }
 
+/// Load one call record by primary key restricted to the caller's tenant.
+/// Cross-tenant rows are indistinguishable from missing rows (404).
+async fn load_call_record_or_404(
+    db: &DatabaseConnection,
+    pk: i64,
+    tenant_id: i64,
+) -> Result<CallRecordModel, Response> {
+    match CallRecordEntity::find()
+        .filter(CallRecordColumn::Id.eq(pk))
+        .filter(CallRecordColumn::TenantId.eq(tenant_id))
+        .one(db)
+        .await
+    {
+        Ok(Some(model)) => Ok(model),
+        Ok(None) => Err(tenant::tenant_not_found("Call record")),
+        Err(err) => {
+            warn!(call_record_id = pk, "failed to load call record: {}", err);
+            Err(internal_error(format!("Failed to load Call record: {err}")))
+        }
+    }
+}
+
 /// Download the entire CDR JSON of a call record as an attachment.
 /// The record may be addressed by numeric id or SIP Call-ID.
 ///
@@ -411,10 +450,12 @@ async fn download_call_record_cdr_json(
     if let Err(resp) = state.require_permission(&user, "cdr", "read").await {
         return resp;
     }
-    let mut record = match resolve_call_record_by_id_or_call_id(state.db(), &identifier).await {
-        Ok(record) => record,
-        Err(response) => return response,
-    };
+    let tenant_id = tenant::user_tenant_id(&user);
+    let mut record =
+        match resolve_call_record_by_id_or_call_id(state.db(), &identifier, tenant_id).await {
+            Ok(record) => record,
+            Err(response) => return response,
+        };
     decipher_and_mask_record_views(&state, std::slice::from_mut(&mut record)).await;
 
     let (raw, filename) = if let Some((raw, path, _storage)) = read_cdr_raw(&state, &record).await {
@@ -490,11 +531,13 @@ async fn list_session_artifacts(
     if let Err(resp) = state.require_permission(&user, "cdr", "read").await {
         return resp;
     }
+    let tenant_id = tenant::user_tenant_id(&user);
     let db = state.db();
     let mut session_match = Condition::any();
     session_match = session_match.add(CallRecordColumn::SessionId.eq(session_id.clone()));
     session_match = session_match.add(CallRecordColumn::CallId.eq(session_id.clone()));
     let records = match CallRecordEntity::find()
+        .filter(CallRecordColumn::TenantId.eq(tenant_id))
         .filter(session_match)
         .order_by_asc(CallRecordColumn::StartedAt)
         .all(db)
@@ -820,11 +863,15 @@ async fn query_call_record_media_quality(
     AxumPath(identifier): AxumPath<String>,
     Query(query): Query<MediaQualityQuery>,
     State(state): State<Arc<ConsoleState>>,
-    AuthRequired(_): AuthRequired,
+    AuthRequired(user): AuthRequired,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "cdr", "read").await {
+        return resp;
+    }
+    let tenant_id = tenant::user_tenant_id(&user);
     match tokio::time::timeout(
         QUALITY_QUERY_TIMEOUT,
-        call_record_media_quality(&identifier, &query, &state),
+        call_record_media_quality(&identifier, &query, &state, tenant_id),
     )
     .await
     {
@@ -841,6 +888,7 @@ async fn call_record_media_quality(
     identifier: &str,
     query: &MediaQualityQuery,
     state: &Arc<ConsoleState>,
+    tenant_id: i64,
 ) -> Response {
     if let Err(err) =
         crate::sipflow::storage::validate_quality_window(query.start, query.end, query.bucket_ms)
@@ -851,10 +899,11 @@ async fn call_record_media_quality(
     if !scope.eq_ignore_ascii_case("leg") && !scope.eq_ignore_ascii_case("session") {
         return bad_request("media quality scope must be leg or session");
     }
-    let record = match resolve_call_record_by_id_or_call_id(state.db(), identifier).await {
-        Ok(record) => record,
-        Err(response) => return response,
-    };
+    let record =
+        match resolve_call_record_by_id_or_call_id(state.db(), identifier, tenant_id).await {
+            Ok(record) => record,
+            Err(response) => return response,
+        };
     let Some(server) = state.sip_server() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -889,6 +938,7 @@ async fn call_record_media_quality(
         let records = load_session_leg_records_limited(
             state.db(),
             &record,
+            tenant_id,
             Some((QUALITY_MAX_CALL_IDS + 1) as u64),
         )
         .await;
@@ -1022,8 +1072,9 @@ async fn download_call_record_sip_flow(
     if let Err(resp) = state.require_permission(&user, "cdr", "read").await {
         return resp;
     }
+    let tenant_id = tenant::user_tenant_id(&user);
     let db = state.db();
-    let record = match resolve_call_record_by_id_or_call_id(db, &identifier).await {
+    let record = match resolve_call_record_by_id_or_call_id(db, &identifier, tenant_id).await {
         Ok(model) => model,
         Err(resp) => return resp,
     };
@@ -1031,7 +1082,7 @@ async fn download_call_record_sip_flow(
     // Session scope aggregates every CDR leg of the logical call.
     let session_scope = query.session_scope();
     let session_legs = if session_scope {
-        load_session_leg_records(db, &record).await
+        load_session_leg_records(db, &record, tenant_id).await
     } else {
         Vec::new()
     };
@@ -1314,13 +1365,15 @@ async fn download_call_record_sip_flow(
 async fn load_session_leg_records(
     db: &DatabaseConnection,
     record: &CallRecordModel,
+    tenant_id: i64,
 ) -> Vec<CallRecordModel> {
-    load_session_leg_records_limited(db, record, None).await
+    load_session_leg_records_limited(db, record, tenant_id, None).await
 }
 
 async fn load_session_leg_records_limited(
     db: &DatabaseConnection,
     record: &CallRecordModel,
+    tenant_id: i64,
     limit: Option<u64>,
 ) -> Vec<CallRecordModel> {
     let session_key = record
@@ -1331,6 +1384,7 @@ async fn load_session_leg_records_limited(
     session_match = session_match.add(CallRecordColumn::SessionId.eq(session_key.clone()));
     session_match = session_match.add(CallRecordColumn::CallId.eq(session_key));
     let mut query = CallRecordEntity::find()
+        .filter(CallRecordColumn::TenantId.eq(tenant_id))
         .filter(session_match)
         .order_by_asc(CallRecordColumn::StartedAt);
     if let Some(limit) = limit {
@@ -1356,6 +1410,7 @@ async fn load_session_leg_records_limited(
 async fn count_session_legs(
     db: &DatabaseConnection,
     records: &[CallRecordModel],
+    tenant_id: i64,
 ) -> HashMap<String, i64> {
     let mut keys: Vec<String> = records
         .iter()
@@ -1375,7 +1430,12 @@ async fn count_session_legs(
     let mut condition = Condition::any();
     condition = condition.add(CallRecordColumn::SessionId.is_in(keys.clone()));
     condition = condition.add(CallRecordColumn::CallId.is_in(keys));
-    let rows = match CallRecordEntity::find().filter(condition).all(db).await {
+    let rows = match CallRecordEntity::find()
+        .filter(CallRecordColumn::TenantId.eq(tenant_id))
+        .filter(condition)
+        .all(db)
+        .await
+    {
         Ok(rows) => rows,
         Err(err) => {
             warn!("failed to count session legs for call record list: {}", err);
@@ -1459,6 +1519,61 @@ fn with_delivered_recording<'a>(
     result
 }
 
+/// Export the RFC 7865 SIPREC recording metadata document for a call record.
+async fn download_call_record_siprec_metadata(
+    AxumPath(pk): AxumPath<i64>,
+    State(state): State<Arc<ConsoleState>>,
+    AuthRequired(user): AuthRequired,
+) -> Response {
+    if let Err(resp) = state.require_permission(&user, "cdr", "read").await {
+        return resp;
+    }
+    let tenant_id = tenant::user_tenant_id(&user);
+    let record = match load_call_record_or_404(state.db(), pk, tenant_id).await {
+        Ok(record) => record,
+        Err(response) => return response,
+    };
+    let session_id = record
+        .session_id
+        .clone()
+        .unwrap_or_else(|| record.call_id.clone());
+    let from_uri = record
+        .caller_uri
+        .clone()
+        .or_else(|| record.from_number.as_ref().map(|n| format!("sip:{n}")))
+        .unwrap_or_else(|| "sip:unknown@localhost".to_string());
+    let to_uri = record
+        .callee_uri
+        .clone()
+        .or_else(|| record.to_number.as_ref().map(|n| format!("sip:{n}")))
+        .unwrap_or_else(|| "sip:unknown@localhost".to_string());
+    let started_at = record.started_at.to_rfc3339();
+    let ended_at = record.ended_at.map(|t| t.to_rfc3339());
+    let metadata = crate::call::siprec::metadata_from_call(
+        &session_id,
+        &record.call_id,
+        &from_uri,
+        &to_uri,
+        &started_at,
+        ended_at.as_deref(),
+    );
+    let xml = metadata.to_xml();
+    let disposition = HeaderValue::from_str(&format!(
+        "inline; filename=\"siprec-metadata-{}.xml\"",
+        record.id
+    ))
+    .unwrap_or_else(|_| HeaderValue::from_static("inline"));
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/rs-metadata+xml; charset=utf-8",
+        )
+        .header(axum::http::header::CONTENT_DISPOSITION, disposition)
+        .body(Body::from(xml))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 async fn stream_call_recording(
     AxumPath(pk): AxumPath<i64>,
     Query(query): Query<RecordingPlaybackQuery>,
@@ -1482,8 +1597,12 @@ async fn stream_call_recording(
         }
     };
 
+    let tenant_id = tenant::user_tenant_id(&user);
     let db = state.db();
-    let record = find_or_404!(CallRecordEntity, pk, db, "Call record");
+    let record = match load_call_record_or_404(db, pk, tenant_id).await {
+        Ok(record) => record,
+        Err(response) => return response,
+    };
 
     let cdr_data = load_cdr_data(&state, &record).await;
     // A `?segment=` selector pins the playback to one recording segment of a
@@ -1513,6 +1632,7 @@ async fn stream_call_recording(
             {
                 match CallRecordEntity::find()
                     .filter(CallRecordColumn::CallId.eq(session))
+                    .filter(CallRecordColumn::TenantId.eq(tenant_id))
                     .one(db)
                     .await
                 {
@@ -1768,7 +1888,10 @@ async fn page_call_records(
     headers: HeaderMap,
     AuthRequired(user): AuthRequired,
 ) -> Response {
-    let filters = match load_filters(state.db()).await {
+    if let Err(resp) = state.require_permission(&user, "cdr", "read").await {
+        return resp;
+    }
+    let filters = match load_filters(state.db(), tenant::user_tenant_id(&user)).await {
         Ok(filters) => filters,
         Err(err) => {
             warn!("failed to load call record filters: {}", err);
@@ -1804,13 +1927,14 @@ async fn query_call_records(
     if let Err(resp) = state.require_permission(&user, "cdr", "read").await {
         return resp;
     }
+    let tenant_id = tenant::user_tenant_id(&user);
     let filters = payload.filters.clone();
     // Determine CDR date from filter date_from (fallback to today).
     let cdr_date = filters.as_ref().and_then(|f| f.date_from.as_deref());
     let cdb = state.cdr_db(cdr_date).await;
 
     let rdb = state.db();
-    let condition = build_condition(&filters);
+    let condition = build_condition(&filters, tenant_id);
 
     let mut selector = CallRecordEntity::find().filter(condition.clone());
 
@@ -1844,7 +1968,7 @@ async fn query_call_records(
         }
     };
 
-    let related = match load_related_context(&rdb, &pagination.items).await {
+    let related = match load_related_context(&rdb, &pagination.items, tenant_id).await {
         Ok(related) => related,
         Err(err) => {
             warn!("failed to load related data for call records: {}", err);
@@ -1885,7 +2009,7 @@ async fn query_call_records(
     // Related-leg counts for the page's logical calls: powers the "N legs"
     // badge in the list UI so a multi-leg (queued / transferred) call is
     // recognizable before opening its detail page.
-    let leg_counts = count_session_legs(&cdb, &pagination.items).await;
+    let leg_counts = count_session_legs(&cdb, &pagination.items, tenant_id).await;
     for (record, item) in pagination.items.iter().zip(items.iter_mut()) {
         let session_key = record
             .session_id
@@ -1933,6 +2057,10 @@ async fn page_call_record_detail(
     headers: HeaderMap,
     AuthRequired(user): AuthRequired,
 ) -> Response {
+    if let Err(resp) = state.require_permission(&user, "cdr", "read").await {
+        return resp;
+    }
+    let tenant_id = tenant::user_tenant_id(&user);
     let db = state.db();
     let row_id = if query.by.as_deref() == Some("call_id") {
         None
@@ -1940,10 +2068,15 @@ async fn page_call_record_detail(
         id_param.parse::<i64>().ok()
     };
     let model_result = if let Some(pk) = row_id {
-        CallRecordEntity::find_by_id(pk).one(db).await
+        CallRecordEntity::find()
+            .filter(CallRecordColumn::Id.eq(pk))
+            .filter(CallRecordColumn::TenantId.eq(tenant_id))
+            .one(db)
+            .await
     } else {
         CallRecordEntity::find()
             .filter(CallRecordColumn::CallId.eq(&id_param))
+            .filter(CallRecordColumn::TenantId.eq(tenant_id))
             .one(db)
             .await
     };
@@ -1967,7 +2100,7 @@ async fn page_call_record_detail(
         }
     };
 
-    let related = match load_related_context(db, std::slice::from_ref(&model)).await {
+    let related = match load_related_context(db, std::slice::from_ref(&model), tenant_id).await {
         Ok(related) => related,
         Err(err) => {
             warn!(
@@ -1994,6 +2127,7 @@ async fn page_call_record_detail(
         .clone()
         .unwrap_or_else(|| model.call_id.clone());
     let child_legs = match CallRecordEntity::find()
+        .filter(CallRecordColumn::TenantId.eq(tenant_id))
         .filter(CallRecordColumn::SessionId.eq(session_key.clone()))
         .filter(CallRecordColumn::CallId.ne(model.call_id.clone()))
         .order_by_asc(CallRecordColumn::StartedAt)
@@ -2046,9 +2180,12 @@ async fn update_call_record(
             .into_response();
     }
 
+    let tenant_id = tenant::user_tenant_id(&user);
     let db = state.db();
-    let mut record =
-        crate::console::config_helpers::find_or_404!(CallRecordEntity, pk, db, "Call record");
+    let mut record = match load_call_record_or_404(db, pk, tenant_id).await {
+        Ok(record) => record,
+        Err(response) => return response,
+    };
 
     let mut active: CallRecordActiveModel = record.clone().into();
     let mut changed = false;
@@ -2116,17 +2253,44 @@ async fn update_call_record(
     }
 
     active.updated_at = Set(Utc::now());
-    let updated_record = match active.update(db).await {
-        Ok(model) => model,
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
         Err(err) => {
-            warn!(call_record_id = pk, "failed to update call record: {}", err);
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "message": format!("Failed to update call record: {}", err) })),
-            )
-                .into_response();
+            warn!(call_record_id = pk, "failed to begin call record transaction: {}", err);
+            return internal_error(format!("Failed to update call record: {err}"));
         }
     };
+    let updated_record = match active.update(&txn).await {
+        Ok(model) => model,
+        Err(err) => {
+            let _ = txn.rollback().await;
+            warn!(call_record_id = pk, "failed to update call record: {}", err);
+            return internal_error(format!("Failed to update call record: {err}"));
+        }
+    };
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        &format!("PATCH /call-records/{pk}"),
+        &format!("/call-records/{pk}"),
+        json!({
+            "id": pk,
+            "updated_fields": {
+                "tags": payload.tags.is_some(),
+                "note": payload.note.is_some(),
+            },
+        }),
+    )
+    .await
+    {
+        let _ = txn.rollback().await;
+        warn!(call_record_id = pk, "failed to write call record audit: {}", err);
+        return internal_error(format!("Failed to update call record: {err}"));
+    }
+    if let Err(err) = txn.commit().await {
+        warn!(call_record_id = pk, "failed to commit call record update: {}", err);
+        return internal_error(format!("Failed to update call record: {err}"));
+    }
 
     let response = json!({
         "status": "ok",
@@ -2136,7 +2300,7 @@ async fn update_call_record(
         },
         "notes": notes_payload.unwrap_or(Value::Null),
     });
-    Json(response).into_response()
+    tenant::mark_audited(Json(response).into_response())
 }
 
 async fn delete_call_record(
@@ -2147,31 +2311,65 @@ async fn delete_call_record(
     if let Err(resp) = state.require_permission(&user, "cdr", "delete").await {
         return resp;
     }
-    match CallRecordEntity::delete_by_id(pk).exec(state.db()).await {
-        Ok(result) => {
-            if result.rows_affected == 0 {
-                (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({ "message": "Call record not found" })),
-                )
-                    .into_response()
-            } else {
-                StatusCode::NO_CONTENT.into_response()
-            }
+    let tenant_id = tenant::user_tenant_id(&user);
+    let db = state.db();
+    match crate::compliance::tenant_legal_hold(db, tenant_id).await {
+        Ok(true) => {
+            return crate::console::config_helpers::json_error(
+                StatusCode::CONFLICT,
+                "Call records are under legal hold for this tenant",
+            );
         }
+        Ok(false) => {}
         Err(err) => {
-            warn!("failed to delete call record '{}': {}", pk, err);
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "message": err.to_string() })),
-            )
-                .into_response()
+            warn!("failed to load legal hold state for tenant {}: {}", tenant_id, err);
+            return internal_error(format!("Failed to delete call record: {err}"));
         }
     }
+    let txn = match db.begin().await {
+        Ok(txn) => txn,
+        Err(err) => return internal_error(format!("Failed to delete call record: {err}")),
+    };
+    let result = match CallRecordEntity::delete_many()
+        .filter(CallRecordColumn::Id.eq(pk))
+        .filter(CallRecordColumn::TenantId.eq(tenant_id))
+        .exec(&txn)
+        .await
+    {
+        Ok(result) => result,
+        Err(err) => {
+            let _ = txn.rollback().await;
+            warn!("failed to delete call record '{}': {}", pk, err);
+            return internal_error(format!("Failed to delete call record: {err}"));
+        }
+    };
+    if result.rows_affected == 0 {
+        let _ = txn.rollback().await;
+        return tenant::tenant_not_found("Call record");
+    }
+    if let Err(err) = tenant::audit_in_tx(
+        &txn,
+        &user,
+        &format!("DELETE /call-records/{pk}"),
+        &format!("/call-records/{pk}"),
+        json!({"id": pk}),
+    )
+    .await
+    {
+        let _ = txn.rollback().await;
+        warn!(call_record_id = pk, "failed to write call record audit: {}", err);
+        return internal_error(format!("Failed to delete call record: {err}"));
+    }
+    if let Err(err) = txn.commit().await {
+        warn!(call_record_id = pk, "failed to commit call record delete: {}", err);
+        return internal_error(format!("Failed to delete call record: {err}"));
+    }
+    tenant::mark_audited(StatusCode::NO_CONTENT.into_response())
 }
 
-async fn load_filters(db: &DatabaseConnection) -> Result<Value, DbErr> {
+async fn load_filters(db: &DatabaseConnection, tenant_id: i64) -> Result<Value, DbErr> {
     let departments: Vec<Value> = DepartmentEntity::find()
+        .filter(DepartmentColumn::TenantId.eq(tenant_id))
         .order_by_asc(DepartmentColumn::Name)
         .all(db)
         .await?
@@ -2180,6 +2378,7 @@ async fn load_filters(db: &DatabaseConnection) -> Result<Value, DbErr> {
         .collect();
 
     let sip_trunks: Vec<Value> = SipTrunkEntity::find()
+        .filter(SipTrunkColumn::TenantId.eq(tenant_id))
         .order_by_asc(SipTrunkColumn::Name)
         .all(db)
         .await?
@@ -2202,9 +2401,10 @@ async fn load_filters(db: &DatabaseConnection) -> Result<Value, DbErr> {
     }))
 }
 
-fn build_condition(filters: &Option<QueryCallRecordFilters>) -> Condition {
+fn build_condition(filters: &Option<QueryCallRecordFilters>, tenant_id: i64) -> Condition {
     use sea_orm::sea_query::{Expr, ExprTrait};
     let mut condition = Condition::all();
+    condition = condition.add(CallRecordColumn::TenantId.eq(tenant_id));
 
     // Logical-call view (default): only root-session CDRs, so a transferred
     // call lists once. `all_legs` opts into per-leg rows. `session_id` equals
@@ -2351,6 +2551,7 @@ fn normalize_string_list(input: Option<&Vec<String>>) -> Vec<String> {
 async fn load_related_context(
     db: &DatabaseConnection,
     records: &[CallRecordModel],
+    tenant_id: i64,
 ) -> Result<RelatedContext, DbErr> {
     let mut extension_ids = HashSet::new();
     let mut department_ids = HashSet::new();
@@ -2376,6 +2577,7 @@ async fn load_related_context(
     } else {
         let ids: Vec<i64> = extension_ids.into_iter().collect();
         ExtensionEntity::find()
+            .filter(crate::models::extension::Column::TenantId.eq(tenant_id))
             .filter(crate::models::extension::Column::Id.is_in(ids.clone()))
             .all(db)
             .await?
@@ -2389,6 +2591,7 @@ async fn load_related_context(
     } else {
         let ids: Vec<i64> = department_ids.into_iter().collect();
         DepartmentEntity::find()
+            .filter(DepartmentColumn::TenantId.eq(tenant_id))
             .filter(DepartmentColumn::Id.is_in(ids.clone()))
             .all(db)
             .await?
@@ -2402,6 +2605,7 @@ async fn load_related_context(
     } else {
         let ids: Vec<i64> = sip_trunk_ids.into_iter().collect();
         SipTrunkEntity::find()
+            .filter(SipTrunkColumn::TenantId.eq(tenant_id))
             .filter(SipTrunkColumn::Id.is_in(ids.clone()))
             .all(db)
             .await?
@@ -2546,6 +2750,7 @@ async fn build_record_payload(
 
     json!({
         "id": record.id,
+        "tenant_id": record.tenant_id,
         "call_id": record.call_id,
         "session_id": record.session_id,
         "leg_role": leg_role(record),
@@ -4054,7 +4259,7 @@ mod tests {
     #[tokio::test]
     async fn load_filters_returns_defaults() {
         let db = setup_db().await;
-        let filters = load_filters(&db).await.expect("filters");
+        let filters = load_filters(&db, 1).await.expect("filters");
         assert!(filters.get("status").is_some());
         assert!(filters.get("direction").is_some());
     }
@@ -4524,7 +4729,7 @@ mod tests {
         .await
         .expect("insert call record");
 
-        let related = load_related_context(&db, &[record.clone()])
+        let related = load_related_context(&db, &[record.clone()], 1)
             .await
             .expect("related context");
         let payload = build_record_payload(&record, &related, &state, None).await;
@@ -4558,7 +4763,7 @@ mod tests {
         .await
         .expect("insert call record");
 
-        let related = load_related_context(&db, &[record.clone()])
+        let related = load_related_context(&db, &[record.clone()], 1)
             .await
             .expect("related context");
         let payload = build_record_payload(&record, &related, &state, None).await;
@@ -4588,7 +4793,7 @@ mod tests {
         .insert(&db)
         .await
         .expect("insert call record");
-        let related = load_related_context(&db, &[record.clone()])
+        let related = load_related_context(&db, &[record.clone()], 1)
             .await
             .expect("related context");
         let payload = build_record_payload(&record, &related, &state, None).await;
@@ -4639,7 +4844,7 @@ mod tests {
         .await
         .expect("insert call record");
 
-        let related = load_related_context(&db, &[record.clone()])
+        let related = load_related_context(&db, &[record.clone()], 1)
             .await
             .expect("related context");
         let payload = build_record_payload(&record, &related, &state, None).await;
@@ -4736,6 +4941,123 @@ mod tests {
         let user = superuser();
         let resp = delete_call_record(AxumPath(record.id), State(state), AuthRequired(user)).await;
         assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn call_records_are_tenant_isolated_and_mutations_audited() {
+        let db = setup_db().await;
+        let state = create_console_state(db.clone()).await;
+        let record = call_record::ActiveModel {
+            call_id: Set("tenant-cdr-1".into()),
+            direction: Set("inbound".into()),
+            status: Set("completed".into()),
+            started_at: Set(Utc::now()),
+            duration_secs: Set(10),
+            tenant_id: Set(2),
+            has_transcript: Set(false),
+            transcript_status: Set("pending".into()),
+            created_at: Set(Utc::now()),
+            updated_at: Set(Utc::now()),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .expect("insert call record");
+
+        let tenant2 = crate::console::handlers::test_helpers::user_in_tenant(21, 2, true);
+        let tenant3 = crate::console::handlers::test_helpers::user_in_tenant(31, 3, true);
+
+        let make_list = || crate::console::handlers::forms::ListQuery::<QueryCallRecordFilters> {
+            page: 1,
+            per_page: 20,
+            filters: None,
+            ..Default::default()
+        };
+        let resp = query_call_records(
+            State(state.clone()),
+            AuthRequired(tenant2.clone()),
+            Json(make_list()),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["items"].as_array().unwrap().len(), 1);
+        assert_eq!(body["items"][0]["tenant_id"], 2);
+
+        let resp = query_call_records(
+            State(state.clone()),
+            AuthRequired(tenant3.clone()),
+            Json(make_list()),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["items"].as_array().unwrap().len(), 0);
+
+        let resp = update_call_record(
+            AxumPath(record.id),
+            State(state.clone()),
+            AuthRequired(tenant3.clone()),
+            Json(UpdateCallRecordPayload {
+                tags: None,
+                note: Some(NotePayload {
+                    text: Some("hacked".into()),
+                }),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let resp = delete_call_record(
+            AxumPath(record.id),
+            State(state.clone()),
+            AuthRequired(tenant3),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        // Tenant 2 update succeeds and writes audit + CDR change atomically.
+        let resp = update_call_record(
+            AxumPath(record.id),
+            State(state.clone()),
+            AuthRequired(tenant2),
+            Json(UpdateCallRecordPayload {
+                tags: Some(vec!["vip".into()]),
+                note: Some(NotePayload {
+                    text: Some("tenant-2-note".into()),
+                }),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let reloaded = call_record::Entity::find_by_id(record.id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reloaded.tenant_id, 2);
+        assert_eq!(
+            reloaded.tags,
+            Some(serde_json::json!(["vip"]))
+        );
+
+        use sea_orm::{ConnectionTrait, Statement};
+        let row = db
+            .query_one_raw(Statement::from_sql_and_values(
+                db.get_database_backend(),
+                "SELECT COUNT(*) AS c FROM control_audit_log WHERE tenant_id = 2 AND action LIKE 'PATCH /call-records/%'",
+                Vec::new(),
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        let count: i64 = row.try_get("", "c").unwrap();
+        assert_eq!(count, 1);
     }
 
     // ── extract_channel_from_wav tests ─────────────────────────────────────
@@ -5296,7 +5618,7 @@ mod tests {
 
     fn render_condition_sql(filters: Option<QueryCallRecordFilters>) -> String {
         use sea_orm::sea_query::SqliteQueryBuilder;
-        let condition = build_condition(&filters);
+        let condition = build_condition(&filters, 1);
         let mut stmt = sea_orm::sea_query::SelectStatement::new();
         stmt.from(CallRecordEntity).cond_where(condition);
         stmt.to_string(SqliteQueryBuilder)
@@ -5657,7 +5979,7 @@ mod tests {
             .await
             .unwrap()
             .expect("root record");
-        let legs = load_session_leg_records(&db, &root).await;
+        let legs = load_session_leg_records(&db, &root, 1).await;
         let mut call_ids: Vec<&str> = legs.iter().map(|leg| leg.call_id.as_str()).collect();
         call_ids.sort();
         assert_eq!(
@@ -5728,7 +6050,7 @@ mod tests {
             .await
             .unwrap()
             .expect("root record");
-        let related = load_related_context(&db, std::slice::from_ref(&root))
+        let related = load_related_context(&db, std::slice::from_ref(&root), 1)
             .await
             .unwrap();
         let session_key = root.session_id.clone().unwrap_or_else(|| root.call_id.clone());
@@ -5896,7 +6218,7 @@ mod cipher_view_tests {
         plain_active.updated_at = Set(Utc::now());
         plain = plain_active.update(&db).await.unwrap();
 
-        let related = load_related_context(&db, &[enveloped.clone(), plain.clone()])
+        let related = load_related_context(&db, &[enveloped.clone(), plain.clone()], 1)
             .await
             .expect("related context");
 
@@ -6030,7 +6352,7 @@ mod cipher_view_tests {
         plain_active.updated_at = Set(Utc::now());
         let plain = plain_active.update(&db).await.unwrap();
 
-        let related = load_related_context(&db, &[enveloped.clone(), plain.clone()])
+        let related = load_related_context(&db, &[enveloped.clone(), plain.clone()], 1)
             .await
             .expect("related context");
 
@@ -6428,7 +6750,13 @@ async fn reveal_call_record_phone(
     if let Some(resp) = check_reveal_rate_limit(&state, &user.username, limit) {
         return resp;
     }
-    let record = match resolve_call_record_by_id_or_call_id(state.db(), &identifier).await {
+    let record = match resolve_call_record_by_id_or_call_id(
+        state.db(),
+        &identifier,
+        tenant::user_tenant_id(&user),
+    )
+    .await
+    {
         Ok(record) => record,
         Err(response) => return response,
     };

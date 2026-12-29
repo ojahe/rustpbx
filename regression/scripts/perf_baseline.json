@@ -1,0 +1,42 @@
+{
+  "comment": "RFC 7501/7502 baseline gate for scripts/perf_baseline.py. Thresholds validated against real SIPp load samples (see calibration below); tighten per deployment after measuring target hardware.",
+  "calibration": {
+    "date": "2026-12-28",
+    "environment": "Ubuntu 24.04 container (4 vCPU, 9961 MB, Linux 5.10 WSL2 host), rustpbx 0.5.2-abbc835-dirty-commerce release build",
+    "method": "scripts/run_perf_sipp.py --rounds 3 --total 100 --cps 50 (SIPp 3.8.0-TLS-PCAP UAC/UAS, Digest REGISTER/INVITE, 5 s held calls, media_proxy=all, PCMU pcap playback, MBRIDGE fast-path relay)",
+    "reproduce": "python3 scripts/run_perf_sipp.py --rounds 3 --total 100 --cps 50 --baseline regression/scripts/perf_baseline.json",
+    "measured_rounds": [
+      {
+        "offered": 100,
+        "answered": 100,
+        "answer_rate": 1.0,
+        "cps": 50.531,
+        "setup_ms": {"p50": 13.0, "p95": 539.0, "p99": 597.0},
+        "duration_secs": {"p50": 7.519, "p95": 8.06, "p99": 8.137}
+      },
+      {
+        "offered": 100,
+        "answered": 100,
+        "answer_rate": 1.0,
+        "cps": 50.531,
+        "setup_ms": {"p50": 9.0, "p95": 56.0, "p99": 71.0},
+        "duration_secs": {"p50": 7.514, "p95": 7.56, "p99": 7.576}
+      },
+      {
+        "offered": 100,
+        "answered": 100,
+        "answer_rate": 1.0,
+        "cps": 50.48,
+        "setup_ms": {"p50": 9.0, "p95": 12.0, "p99": 41.0},
+        "duration_secs": {"p50": 7.515, "p95": 7.532, "p99": 7.552}
+      }
+    ],
+    "note": "Measured CPS matches the offered 50 cps over a 100-call ramp; answer rate 1.0 in all rounds. The worst-round p99 setup latency (597 ms) and the synthetic 30 s call in perf_baseline --self-test fit the thresholds below."
+  },
+  "min_cps": 50,
+  "min_answer_rate": 0.95,
+  "max_p50_setup_ms": 500,
+  "max_p99_setup_ms": 1500,
+  "max_p50_duration_secs": 610,
+  "max_p99_duration_secs": 660
+}

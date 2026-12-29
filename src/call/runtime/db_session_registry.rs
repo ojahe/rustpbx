@@ -429,6 +429,28 @@ impl SessionRegistry for DbSessionRegistry {
             }
         }
     }
+
+    async fn live_nodes(&self) -> Result<Vec<String>, RegistryError> {
+        let now = chrono::Utc::now();
+        let cutoff = now
+            - chrono::Duration::from_std(self.ttl).unwrap_or_else(|_| chrono::Duration::hours(1));
+        let age_cutoff = now
+            - chrono::Duration::from_std(self.max_age).unwrap_or_else(|_| chrono::Duration::hours(12));
+        let rows = Entity::find()
+            .select_only()
+            .column(Column::NodeId)
+            .filter(Column::LastUpdatedAt.gte(cutoff))
+            .filter(Column::StartedAt.gte(age_cutoff))
+            .distinct()
+            .into_tuple::<(String,)>()
+            .all(&self.db)
+            .await
+            .map_err(|e| RegistryError::Unavailable(e.to_string()))?;
+        let mut nodes: Vec<String> = rows.into_iter().map(|(node_id,)| node_id).collect();
+        nodes.sort();
+        nodes.dedup();
+        Ok(nodes)
+    }
 }
 
 #[cfg(test)]
