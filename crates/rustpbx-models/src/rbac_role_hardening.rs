@@ -6,9 +6,7 @@
 //! run on databases that already seeded roles via the original `rbac`
 //! migration: roles and permissions are only inserted when absent.
 
-use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter,
-};
+use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
 use sea_orm_migration::prelude::*;
 use std::collections::HashSet;
 

@@ -1,7 +1,9 @@
 # 剩余 `[待做]` 项实施指南（怎么做）
 
 > 本文把当前 `docs/open-source-integration-plan_zh.md`、`docs/campaign-ai-outbound-plan_zh.md`、`docs/cluster-multi-node_zh.md` 中仍标记 `[待做]` 的事项，逐项写成**可执行的做法**：前置条件、涉及文件、关键设计、实施步骤、验证命令与验收标准。
-> 状态口径仍以计划文档为准；计划表中部分早期行（如浏览器软电话、逐通话质量分、拨号模式、录音合规后处理）实际已由 G-14/G-19/C-01/C-06/C-07 等落地，动手前先按证据核对并更新表内状态。
+> 状态口径以计划文档（`docs/open-source-integration-plan_zh.md` §8.8/§8.15 与各专项文档）及
+> `docs/production-readiness_zh.md` 为准；计划表 §3 早期行已按代码与演练证据同步，仅保留真实
+> 外部环境、P3 业务触发与观察项。
 >
 > 图例：**本机可写** = 代码/脚本可在本仓库完成并单测；**需外部服务** = 需真实 Redis/Valkey、SIP 对端、SRS、coturn、运营商等环境；**按业务触发** = P3 延后，先定边界不写占位代码。
 >

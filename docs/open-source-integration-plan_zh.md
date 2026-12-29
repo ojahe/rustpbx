@@ -134,13 +134,13 @@ TLS：rustls 0.23 / tokio-rustls
 
 | 能力 | 来源 | 现状 | 下一步/落点 |
 |---|---|---|---|
-| 互通矩阵（SIPp/Asterisk/FreeSWITCH/Kamailio/OpenSIPS/baresip） | rvoip、Caracola | `[独立版]` `rustpbx-testkit` 提供互通/协议向量与 gate；外部对端互通场景 `[待做]` | 接入 CI/脚本，接入外部对端产物 manifest，形成 release gate |
+| 互通矩阵（SIPp/Asterisk/FreeSWITCH/Kamailio/OpenSIPS/baresip） | rvoip、Caracola | `[独立版]` `rustpbx-testkit` 提供互通/协议向量与 gate；SIPp 3.8.0 实跑 `release_ready=true`（8/8 协议向量、RTP 250/250，`docs/interop-matrix_zh.md`）；其余外部对端互通场景 `[待做]` | 接入 CI/脚本，接入其余外部对端产物 manifest，形成 release gate |
 | maturity 标记（stable/beta/preview） | rvoip | `[独立版]` `rustpbx-testkit maturity` 可输出清单 | 由外部实测结果驱动状态 |
 | RFC 4475/3261 协议向量（真实 `rsipstack` parser） | Caracola/rvoip | `[已接入]` `rustpbx-testkit vectors` 8 条向量 | 扩展畸形消息/鉴权/对话用例 |
 | SIPp Digest REGISTER / INVITE / RTP 250/250 场景 | 本机实测 + SIPp | `[既有]` `tests/sipp-bench/` | 固化为一键脚本并纳入回归 |
-| RFC 7501/7502 CPS/p50/p99 基准 | rvoip | `[待做]` | testkit 增加压测场景与基线报告 |
+| RFC 7501/7502 CPS/p50/p99 基准 | rvoip | `[已接入]` 3 轮 ×100 呼叫 @50cps 实测标定（100% 接通，setup p50 9–13ms / p99 ≤597ms），阈值写入 `regression/scripts/perf_baseline.json`，脚本 `scripts/run_perf_sipp.py` | 按目标环境重标定 |
 | 长通话/并发 RTP/转接/DTMF/录音门禁 | rvoip 测试思想 | `[待做]` | 分组场景 + 阻断式 release gate |
-| 静态纪律（禁止 `unsafe_code`、收紧 `unwrap_used/expect_used`） | siphon | `[待做]` | 新 crate 先行，旧代码分阶段收敛 |
+| 静态纪律（禁止 `unsafe_code`、收紧 `unwrap_used/expect_used`） | siphon | `[已接入]`（持续收敛）13 个 crate 禁 `unsafe_code`，静态纪律基线两轮递减至 `unsafe=7 / unwrap=12379 / expect=4459`，`scripts/check_static_discipline.py` 已接入 CI lint | 剩余基线继续递减 |
 | 审计写入与业务写入同事务 | siphon | `[已接入]` campaign 与主程序 `/api/control/*` 管理写操作审计与业务同一事务（`*_with_audit`），审计失败业务回滚、响应标记避免重复审计；失败请求由中间件补记状态码；主程序其他数据库 token 非 GET 请求写 `control_audit_log`（含 method/path/status/token_id，不含明文与 hash） | console 既有表的业务写与审计同事务、主程序其余控制面路由 |
 | token 只存 SHA-256+后四位 | siphon | `[已接入]` `control_api_token` 只存 SHA-256、前缀与后四位，明文仅签发响应返回一次；bootstrap 配置种子同样先哈希入库 | 引导配置生产替换并收紧文件权限 |
 
@@ -208,14 +208,14 @@ TLS：rustls 0.23 / tokio-rustls
 
 | 能力 | 来源 | 现状 | 下一步/落点 |
 |---|---|---|---|
-| 浏览器软电话（JsSIP/SIP.js 参考） | siphon/开源软电话 | `[待做]` | WebRTC 注册/通话/状态 |
+| 浏览器软电话（JsSIP/SIP.js 参考） | siphon/开源软电话 | `[已接入]` `static/phone.html`、`static/phone_jssip.html`（WebRTC/JsSIP 注册/通话/状态） | 公网经 coturn 的浏览器端到端实测待环境 |
 | ICE/TURN，TURN over TLS 443 | siphon/原生 WebRTC | `[待做]` | 公网 NAT 穿透 |
 | WebRTC 网关/HTTP+WS 反代 | FreeSBC | `[独立版]` edge 已有反代 | TURN/ICE 与 SDP 改写 |
 | SDP body 改写 | FreeSBC/RTPEngine | `[独立版]`（opt-in `[sdp_rewrite]`：仅改写 `o=`/`c=`/`m=`/`a=rtcp:`/`a=candidate:` 地址与线性端口映射，保留未知 attribute/`a=crypto` 原样，重算 `Content-Length`，非法 SDP fail-open 并计数，2026-12-27，见 §8.15） | 仍不做完整 SDP offer/answer/SBC |
 | SRTP 强制策略 | FreeSBC/合规 | `[独立版]` edge 对明文 SDP 返回 488 | 完善密钥协商与回退 |
-| SIPREC 接入 | siphon | `[已接入]` 部分（元数据 XML、SIPREC 会话 INVITE/200/ACK/BYE、SIPp UAS mock 6 断言；生命周期/RTP 中继与真实 SRS 待做） | 录音合规扩展 |
+| SIPREC 接入 | siphon | `[已接入]` 元数据 XML、RFC 7866 会话 INVITE/200/ACK/BYE、通话应答后建会话/清理时 BYE、`rustpbx-media` 非阻塞 RTP tap 中继、`call::siprec::tests` 14 passed / 1 ignored、SIPp UAS mock；真实 `ossrs/srs` 端到端录制待环境 | 录音合规扩展 |
 | 录音列表/播放/投递接收方 | siphon/NICE | `[待核对]` RustPBX 有录音与 Console | 补齐播放/投递/权限 |
-| 按数据类型配置保留策略 | siphon | `[待做]`（campaign 已按活动留存） | 统一策略 |
+| 按数据类型配置保留策略 | siphon | `[已接入]` `src/retention.rs` 按数据类型保留策略 + 统一清理 worker（4 项单测通过），campaign 已按活动留存 | 按部署策略调优周期 |
 | RTP 质量采集（RTCP jitter/loss/MOS） | rvoip/diago/FreeSBC | `[原型]` telemetry 有输入模型 | 从媒体链路采集并输出 |
 
 ### 3.7 CDR / 计费 / Mediation / 配额
@@ -235,8 +235,8 @@ TLS：rustls 0.23 / tokio-rustls
 |---|---|---|---|
 | Prometheus 指标与呼叫/租户/trunk 标签 | RustPBX 既有 + FreeSBC/telemetry | 既有指标 `[既有]`；标签/聚合 `[原型]` | 主链路暴露指标 |
 | OTel/OTLP 社区版导出 | 文档缺口 + rvoip | Prometheus 已接主链路 `[已接入]`（通话质量 hook + `/metrics`）；OTLP/HTTP JSON 导出已接入（`rustpbx-telemetry::render_otlp_metrics_json` 无外部依赖生成 ExportMetricsServiceRequest，主程序 `otlp_metrics_json` + observability `otlp_endpoint` 后台 HTTP 推送，支持 `otlp_interval_secs`/`otlp_timeout_secs`，无样本跳过，取消令牌退出） | 可选后续：OTLP gRPC/tracing 导出与 collector 集成部署文档 |
-| 逐通话质量分 | siphon | `[待做]` | 基于 RTCP/RTP 指标 |
-| SIP ladder / SIP+RTCP 抓包 / pcap 下载 | siphon + SipFlow 基础 | `[既有]` SipFlow 基础/`[待核对]` | Console 查看与下载 |
+| 逐通话质量分 | siphon | `[已接入]`（简化 MOS）`rustpbx-telemetry::CallQualityStore` + `src/telemetry.rs::CallQualityHook` 从 CDR `media_quality` 计算并按 call_id/tenant_id/trunk 输出 Prometheus 与 OTLP JSON | 基于 RTCP/RTP 指标精细化 |
+| SIP ladder / SIP+RTCP 抓包 / pcap 下载 | siphon + SipFlow 基础 | `[已接入]` `crates/rustpbx-sipflow/src/{ladder,pcap}.rs` 提供 ladder 生成、SIP+RTCP 抓包与 pcap 下载 | Console 集成查看 |
 | 日志/指标外送 | siphon | `[既有]` 日志与指标基础 | OTel/外部系统 |
 | 外呼时序指标与告警 | campaign | `[已接入]` | — |
 
@@ -255,18 +255,18 @@ TLS：rustls 0.23 / tokio-rustls
 | 默认配置文件与运维入口 | FreeSBC | `[已接入]` 默认 `config/edge.toml` 已入库（`TlsConfig` 校验证书成对、监听地址格式），其余 `/config/*` 仍为运行时忽略 | 配置样例与校验完善 |
 | 健康检查 `/healthz` | 生产运维要求 | `[独立版]` 明文 HTTP 与 HTTPS 均可响应，含 `edge_health_checks_total` 指标与测试 | 接入负载均衡探活 |
 | 通用 SDP 改写、TURN、ICE、转码、完整 SBC/B2BUA/registrar | FreeSBC/WebRTC | **non-goals**：TURN 用 coturn；通用 SDP 改写（仅保留 opt-in 地址/端口改写）/长连接先用 Kamailio/OpenSIPS/rtpengine 对照或过渡 | 不把 `rustpbx-edge` 扩成自研 SBC |
-| 边缘压测/长稳测试（含 7×24） | FreeSBC/rvoip | `[待做]`（已移出 Phase 1） | Phase 3/5 独立性能与长稳报告 |
+| 边缘压测/长稳测试（含 7×24） | FreeSBC/rvoip | `[已接入]`（有界 soak）`scripts/soak_sipp.py` 900s / 7200 呼叫全成功、0 健康异常、预热后 RSS +41.16 MiB；72h/168h 长稳 `[待做]` | 专用长稳机补 72h/168h 报告 |
 
 ### 3.10 集群、高可用与滚动升级
 
 | 能力 | 来源 | 现状 | 下一步/落点 |
 |---|---|---|---|
 | 单机热重载与 rolling handover | RustPBX 既有 | `[既有]`（`docs/rolling-handover.md`、`src/rolling.rs`） | 保留并实测 |
-| 共享数据库多节点 | siphon/Kazoo | `[已接入]` 部分：会话注册表 `db`/`memory`/`redis`/`valkey`/`noop` 后端 + 节点心跳 + home-proxy 路由，e2e `tests/proxy_e2e/test_cluster_*`（共享 sqlite）；共享 PG 多实例编排门禁已完成（`scripts/cluster_multinode_smoke.sh`，本机 2/3 节点 + 共享 PostgreSQL + `db`/Redis 会话后端真实进程呼叫/排空/强杀演练全部通过，§8.15）；跨节点故障切换阶段 A/B/C 代码已完成（`dialog_snapshot.rs` + `dialog_takeover.rs`，单测 19 passed / 1 ignored，§8.15） | CI 手动 `cluster-smoke` job 待 GitHub runner 实跑；真实多进程 SIP 级 re-INVITE 接管演练报告（需对端支持 re-INVITE） |
+| 共享数据库多节点 | siphon/Kazoo | `[已接入]` 部分：会话注册表 `db`/`memory`/`redis`/`valkey`/`noop` 后端 + 节点心跳 + home-proxy 路由，e2e `tests/proxy_e2e/test_cluster_*`（共享 sqlite）；共享 PG 多实例编排门禁已完成（`scripts/cluster_multinode_smoke.sh`，本机 2/3 节点 + 共享 PostgreSQL + `db`/Redis 会话后端真实进程呼叫/排空/强杀演练全部通过，§8.15）；跨节点故障切换阶段 A/B/C 代码已完成（`dialog_snapshot.rs` + `dialog_takeover.rs`，单测 19 passed / 1 ignored，§8.15） | CI 手动 job（`cluster-smoke` 等 5 项）待 GitHub runner 实跑；真实双进程 SIP re-INVITE 接管演练 kill/term/postgres 三模式各 12/12 PASS（`scripts/dialog_takeover_drill.py`） |
 | Redis/Valkey registrar | siphon/Kamailio | `[已接入]` 部分：会话注册表 `redis`/`valkey` 后端（`src/call/runtime/redis_session_registry.rs`，共享 RESP2 客户端 `src/call/runtime/redis_resp.rs`，Lua 原子语义、TTL/心跳/年龄清扫、8 项单测 + 真实 Redis 联调测试 `real_redis_lua_scripts_roundtrip` 已于 2026-12-27 在本机 Redis 3.0.504 通过）与 trunk 注册归属租约 Redis 后端（`src/proxy/trunk_lease.rs`，Lua acquire/renew/release + `real_redis_trunk_lease_lifecycle`）以及 SIP AOR `Locator` 的 Redis 后端（`src/proxy/locator_redis.rs`，`[proxy.locator] type="redis"`，Lua 原子注册 + compare-and-delete 清理，单测 4 项 + 真实 Redis 集成测试 6 项通过） | 共享注册状态（session registry / locator 均可插拔为 redis，trunk 租约按同后端选择存储）；剩余 Redis 7/Valkey 8 矩阵与双进程 SIP 注册互通 e2e |
 | Trunk 注册漂移处理 | siphon | `[已接入]` 本地漂移检测 + 30s watcher 自动 reconcile + AMI `drift` 快照 + 跨节点注册归属租约（`src/proxy/trunk_lease.rs` memory/db/redis 存储 + `trunk_registrar.rs` standby 降级 + AMI `owner_node`/`lease_epoch`，2026-12-27，见 `docs/cluster-multi-node_zh.md`） | 跨节点故障接管的会话恢复（媒体接管） |
 | 升级排空、新旧版本并行运行 | siphon | `[既有]` 全局 draining + `graceful_shutdown` + rolling handover（进程内新旧交接、端口移交） | 与容器滚动发布演练扩展 |
-| 节点故障切换/会话恢复 | siphon/Kazoo | `[已接入]` 阶段 A/B/C（2026-12-27）：通话快照 schema v2（`recovery` 可恢复 Dialog 状态、`tenant_id`、`handover_requested`）+ 四种存储 + 后台发布器（300s 接管宽限期）+ AMI 查询 + `evaluate_takeover`/`TakeoverTracker`（`src/call/runtime/dialog_snapshot.rs`）；`src/call/runtime/dialog_takeover.rs` 实现 drain 释放 `handover_requested` 快照、`SessionRegistry::live_nodes()`、`DialogTakeoverWatcher` + `TakeoverController`（失败/超时/不支持落 `node_lost` CDR，503 + `{other:"node_lost"}` + `takeover_*` 元数据，5 分钟去重清理）与 `ReinviteTakeoverExecutor`（双腿 Dialog 恢复 + Contact/Route 重写 + 媒体 re-INVITE 重锚定 + `MediaBridge` + 监督任务）；测试 `dialog_snapshot::tests` 11 passed / 1 ignored、`dialog_takeover::tests` 8 passed、真实 Redis 1 项通过；多进程节点终止/重启演练已由 `scripts/cluster_multinode_smoke.sh` 覆盖（存活节点继续服务、死节点注册行与快照被清扫回收，§8.15），真实多进程 SIP 级 re-INVITE 接管演练与外部环境矩阵待做 | 真实 SIP 对端接管演练（SIPp/软电话支持 re-INVITE）与 Redis 7 / Valkey 8 矩阵 |
+| 节点故障切换/会话恢复 | siphon/Kazoo | `[已接入]` 阶段 A/B/C（2026-12-27）：通话快照 schema v2（`recovery` 可恢复 Dialog 状态、`tenant_id`、`handover_requested`）+ 四种存储 + 后台发布器（300s 接管宽限期）+ AMI 查询 + `evaluate_takeover`/`TakeoverTracker`（`src/call/runtime/dialog_snapshot.rs`）；`src/call/runtime/dialog_takeover.rs` 实现 drain 释放 `handover_requested` 快照、`SessionRegistry::live_nodes()`、`DialogTakeoverWatcher` + `TakeoverController`（失败/超时/不支持落 `node_lost` CDR，503 + `{other:"node_lost"}` + `takeover_*` 元数据，5 分钟去重清理）与 `ReinviteTakeoverExecutor`（双腿 Dialog 恢复 + Contact/Route 重写 + 媒体 re-INVITE 重锚定 + `MediaBridge` + 监督任务）；测试 `dialog_snapshot::tests` 11 passed / 1 ignored、`dialog_takeover::tests` 8 passed、真实 Redis 1 项通过；多进程节点终止/重启演练已由 `scripts/cluster_multinode_smoke.sh` 覆盖（存活节点继续服务、死节点注册行与快照被清扫回收，§8.15），真实双进程 SIP re-INVITE 接管演练 kill/term/postgres 三模式各 12/12 PASS（`scripts/dialog_takeover_drill.py`）；剩余外部环境矩阵 | 外部 SIP 对端接管演练与 Redis 7 / Valkey 8 矩阵 |
 
 ### 3.11 外部集成 / OpenAPI / MCP / AI 能力配置
 

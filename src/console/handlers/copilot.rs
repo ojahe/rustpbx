@@ -20,7 +20,7 @@ use axum::routing::post;
 use chrono::{Duration as ChronoDuration, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QuerySelect};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::Arc;
 use tracing::warn;
 
@@ -183,6 +183,7 @@ pub async fn ask_copilot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use crate::config::{AiConfig, LlmProviderConfig};
     use crate::console::handlers::test_helpers::{setup_state, superuser, unprivileged_user};
     use crate::models::extension::ActiveModel as ExtensionActiveModel;
