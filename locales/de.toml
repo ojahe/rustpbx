@@ -66,6 +66,7 @@ addons = "Add-ons"
 notifications = "Benachrichtigungen"
 settings = "Einstellungen"
 account_security = "Kontosicherheit"
+tenants = "Tenanten"
 
 [auth]
 login = "Anmelden"

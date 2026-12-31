@@ -30,7 +30,6 @@ TEST_SLEEP_BASELINE=(
   "tests/proxy_flow/test_amd_e2e.rs"
   "src/proxy/tests/cdr_capture.rs"
   "src/proxy/tests/e2e_test_server.rs"
-  "src/proxy/tests/test_auth.rs"
   "src/proxy/tests/test_presence_subscription_leak.rs"
   "src/proxy/tests/test_proxy.rs"
   "src/proxy/tests/test_sip_session_regressions.rs"

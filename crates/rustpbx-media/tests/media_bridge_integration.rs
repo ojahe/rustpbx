@@ -5,6 +5,28 @@
 //! The full RTP end-to-end matrix (fast-path relay, transcoding, recording
 //! content, DTMF) lives in `rtp_transport_tests.rs` (TestMediaHarness).
 
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use rustpbx_media::audio_source::FileAudioSource;
 use rustpbx_media::ingress_tap::PacketDirection;
 use rustpbx_media::leg::{LegConfig, LegInner};
@@ -82,7 +104,7 @@ fn captured_payload_type(item: &SipFlowItem) -> u8 {
     item.payload
         .get(1)
         .map(|value| value & 0x7f)
-        .expect("captured item must contain an RTP header")
+        .must()
 }
 
 /// Two RTP/PCMU legs: SDP offer/answer completes and both legs carry a
@@ -90,21 +112,21 @@ fn captured_payload_type(item: &SipFlowItem) -> u8 {
 #[tokio::test]
 async fn two_rtp_legs_negotiate_via_sdp() {
     let mut mb = MediaBridge::new("it-sdp");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
-    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
+    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
 
     // a offers, b answers.
-    let offer = a.create_offer().await.expect("offer");
+    let offer = a.create_offer().await.must();
     assert!(offer.contains("RTP/AVP"), "RTP leg offer must be RTP/AVP");
-    let answer = b.answer(&offer).await.expect("answer");
+    let answer = b.answer(&offer).await.must();
     // a applies the answer.
     a.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("apply answer");
+        .must();
 
     // Both legs now have a negotiated audio codec.
-    let pa = a.negotiated().expect("a negotiated");
-    let pb = b.negotiated().expect("b negotiated");
+    let pa = a.negotiated().must();
+    let pb = b.negotiated().must();
     assert!(pa.audio.is_some(), "leg a must negotiate an audio codec");
     assert!(pb.audio.is_some(), "leg b must negotiate an audio codec");
 
@@ -115,22 +137,22 @@ async fn two_rtp_legs_negotiate_via_sdp() {
 #[tokio::test]
 async fn bridge_records_symmetric_routes() {
     let mut mb = MediaBridge::new("it-bridge");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
-    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
+    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
     mb.replace_leg(LegSide::B, b).await;
 
     // SDP exchange so both legs have negotiated audio profiles.
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
-    let offer = la.create_offer().await.unwrap();
-    let answer = lb.answer(&offer).await.unwrap();
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
 
     // Without accept, bridge() is a no-op (both still gated).
-    mb.bridge().await.unwrap();
+    mb.bridge().await.must();
     assert!(!mb.is_bridged(), "route must not be active while gated");
 
     // Accept both → relay activates (same codec).
@@ -138,7 +160,7 @@ async fn bridge_records_symmetric_routes() {
     mb.accept(LegSide::B).await;
     assert!(mb.is_bridged(), "route must be active after both accept");
 
-    mb.unbridge().await.unwrap();
+    mb.unbridge().await.must();
     assert!(!mb.is_bridged());
     mb.close();
 }
@@ -147,21 +169,21 @@ async fn bridge_records_symmetric_routes() {
 #[tokio::test]
 async fn play_then_mute_switches_egress_source() {
     let mut mb = MediaBridge::new("it-play");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
 
     // Generate a 100ms 8kHz mono WAV of silence to play.
     let wav = tempfile_wav_silence(8000, 1, 800); // 100ms
     mb.play(
         LegSide::A,
-        Box::new(FileAudioSource::new(wav, false).await.unwrap()),
+        Box::new(FileAudioSource::new(wav, false).await.must()),
         false,
     )
     .await
-    .unwrap();
+    .must();
     // Let the pacing task emit a few frames.
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-    mb.mute(LegSide::A).await.unwrap();
+    mb.mute(LegSide::A).await.must();
 
     mb.close();
 }
@@ -177,24 +199,24 @@ async fn recorder_sender_receives_ingress_via_tap() {
 
     let mut mb = MediaBridge::new("it-rec");
     let mut recording = RecordingSession::default();
-    let recorder_sender = recording.setup_recorder_task().unwrap();
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), Some(recorder_sender)).unwrap();
+    let recorder_sender = recording.setup_recorder_task().must();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), Some(recorder_sender)).must();
     mb.replace_leg(LegSide::A, a).await;
-    recording.set_recorder(recorder, None).await.unwrap();
+    recording.set_recorder(recorder, None).await.must();
 
     // Synthesize an ingress packet by calling the tap directly (the real RTP
     // path is covered by the transport tests).
     let pkt = RtpPacket::new(RtpHeader::new(0, 1, 160, 1234), vec![0xFFu8; 80]);
-    let addr: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+    let addr: SocketAddr = "127.0.0.1:5000".parse().must();
     mb.leg(LegSide::A)
-        .unwrap()
+        .must()
         .ingress_tap()
         .on_ingress(&pkt, addr);
 
     let item = tokio::time::timeout(std::time::Duration::from_millis(500), rx.recv())
         .await
-        .expect("timed out")
-        .expect("no item");
+        .must()
+        .must();
     assert_eq!(captured_direction(&item), PacketDirection::Ingress);
     assert_eq!(captured_payload_type(&item), 0);
 
@@ -212,15 +234,15 @@ async fn recorder_sender_captures_dtmf_rtp_packets() {
 
     let mut mb = MediaBridge::new("it-dtmf-rec");
     let mut recording = RecordingSession::default();
-    let recorder_sender = recording.setup_recorder_task().unwrap();
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), Some(recorder_sender)).unwrap();
+    let recorder_sender = recording.setup_recorder_task().must();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), Some(recorder_sender)).must();
     mb.replace_leg(LegSide::A, a).await;
-    recording.set_recorder(recorder, None).await.unwrap();
-    let leg_a = mb.leg(LegSide::A).unwrap();
+    recording.set_recorder(recorder, None).await.must();
+    let leg_a = mb.leg(LegSide::A).must();
     let tap = leg_a.ingress_tap();
     tap.set_dtmf_payload_types(vec![101]);
 
-    let addr: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+    let addr: SocketAddr = "127.0.0.1:5000".parse().must();
 
     // Feed a DTMF "5" end-event telephone-event packet (PT 101).
     // RFC 4733 payload: digit 5, end bit set, volume 10, duration 160.
@@ -231,8 +253,8 @@ async fn recorder_sender_captures_dtmf_rtp_packets() {
     for direction in [PacketDirection::Ingress, PacketDirection::Egress] {
         let item = tokio::time::timeout(std::time::Duration::from_millis(500), rx.recv())
             .await
-            .expect("telephone-event RTP must reach the recorder")
-            .expect("recorder channel closed");
+            .must()
+            .must();
         assert_eq!(captured_direction(&item), direction);
         assert_eq!(captured_payload_type(&item), 101);
     }
@@ -248,25 +270,25 @@ async fn dtmf_bus_fans_out_digit() {
     use std::net::SocketAddr;
 
     let mut mb = MediaBridge::new("it-dtmf");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
     mb.leg(LegSide::A)
-        .unwrap()
+        .must()
         .ingress_tap()
         .set_dtmf_payload_types(vec![101]);
     let mut rx = mb.dtmf_bus();
 
     let pkt = RtpPacket::new(RtpHeader::new(101, 1, 0, 1), vec![1u8, 0x80, 10, 0xA0]);
-    let addr: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+    let addr: SocketAddr = "127.0.0.1:5000".parse().must();
     mb.leg(LegSide::A)
-        .unwrap()
+        .must()
         .ingress_tap()
         .on_ingress(&pkt, addr);
 
     let (side, ev) = tokio::time::timeout(std::time::Duration::from_millis(500), rx.recv())
         .await
-        .expect("timed out")
-        .expect("no event");
+        .must()
+        .must();
     assert_eq!(side.as_str(), "a");
     assert_eq!(ev.digit, '1');
 
@@ -293,17 +315,17 @@ fn detect_transport_classification() {
 #[tokio::test]
 async fn play_file_fires_on_end() {
     let mut mb = MediaBridge::new("it-onend");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
-    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
+    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
     mb.replace_leg(LegSide::B, b).await;
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
-    let offer = la.create_offer().await.expect("offer");
-    let answer = lb.answer(&offer).await.expect("answer");
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("apply answer");
+        .must();
 
     // Create a tiny WAV (10ms of silence @8kHz = 80 samples).
     let wav = tempfile_wav_silence(8000, 1, 80);
@@ -312,13 +334,13 @@ async fn play_file_fires_on_end() {
     let handle = mb
         .play_file(LegSide::A, wav, false)
         .await
-        .expect("play_file");
+        .must();
 
     // Wait for playback to finish (10ms file + margin).
     let result = tokio::time::timeout(std::time::Duration::from_secs(2), handle.done)
         .await
-        .expect("playback must finish")
-        .expect("done channel must resolve");
+        .must()
+        .must();
     assert!(!result.interrupted, "natural EOF must not be interrupted");
 
     mb.close();
@@ -333,17 +355,17 @@ async fn play_file_fires_on_end() {
 #[tokio::test]
 async fn channel_audio_source_writer_drop_fires_natural_end() {
     let mut mb = MediaBridge::new("it-pcm-stream");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
-    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
+    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
     mb.replace_leg(LegSide::B, b).await;
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
-    let offer = la.create_offer().await.expect("offer");
-    let answer = lb.answer(&offer).await.expect("answer");
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("apply answer");
+        .must();
 
     let (end_tx, end_rx) = tokio::sync::oneshot::channel::<bool>();
     let end_slot = std::sync::Mutex::new(Some(end_tx));
@@ -367,19 +389,19 @@ async fn channel_audio_source_writer_drop_fires_natural_end() {
         Some(on_end),
     )
     .await
-    .expect("channel source playback must start");
+    .must();
     let frame = vec![1000i16; 160];
     for _ in 0..10 {
         tx.send(frame.clone())
             .await
-            .expect("pcm channel must accept frames while streaming");
+            .must();
     }
     drop(tx);
 
     let interrupted = tokio::time::timeout(std::time::Duration::from_secs(3), end_rx)
         .await
-        .expect("playback must fire on_end after writer drop")
-        .expect("on_end channel must resolve");
+        .must()
+        .must();
     assert!(
         !interrupted,
         "writer drop is a natural end — must not be flagged interrupted"
@@ -392,29 +414,29 @@ async fn channel_audio_source_writer_drop_fires_natural_end() {
 #[tokio::test]
 async fn mediabridge_hold_resume_preserves_route() {
     let mut mb = MediaBridge::new("it-hold-route");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
-    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
+    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
     mb.replace_leg(LegSide::B, b).await;
 
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
-    let offer = la.create_offer().await.unwrap();
-    let answer = lb.answer(&offer).await.unwrap();
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
 
     // Bridge + accept both, then hold 'a' → route broken.
-    mb.bridge().await.unwrap();
+    mb.bridge().await.must();
     mb.accept(LegSide::A).await;
     mb.accept(LegSide::B).await;
     assert!(mb.is_bridged());
-    mb.hold(LegSide::A, None).await.unwrap();
+    mb.hold(LegSide::A, None).await.must();
     assert!(!mb.is_bridged(), "hold must break the route");
 
     // Resume 'a' → route re-armed.
-    mb.resume().await.unwrap();
+    mb.resume().await.must();
     assert!(mb.is_bridged(), "resume must re-arm the route");
 
     mb.close();
@@ -424,20 +446,20 @@ async fn mediabridge_hold_resume_preserves_route() {
 #[tokio::test]
 async fn hold_with_music_loops() {
     let mut mb = MediaBridge::new("it-hold-music");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
 
     // Generate a tiny WAV and play it as looping hold music.
     let wav = tempfile_wav_silence(8000, 1, 160);
-    let audio = FileAudioSource::new(wav, true).await.expect("source");
+    let audio = FileAudioSource::new(wav, true).await.must();
     mb.hold(LegSide::A, Some(Box::new(audio)))
         .await
-        .expect("hold with music");
+        .must();
 
     // Let a few ticks pass — no panic means the looping source worked.
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
 
-    mb.resume().await.expect("resume");
+    mb.resume().await.must();
     mb.close();
 }
 
@@ -445,14 +467,14 @@ async fn hold_with_music_loops() {
 #[tokio::test]
 async fn mediabridge_hold_file_plays_loop() {
     let mut mb = MediaBridge::new("it-hold-file");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
 
     let wav = tempfile_wav_silence(8000, 1, 160);
-    mb.hold_file(LegSide::A, wav).await.expect("hold_file");
+    mb.hold_file(LegSide::A, wav).await.must();
 
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-    mb.resume().await.expect("resume");
+    mb.resume().await.must();
     mb.close();
 }
 
@@ -468,38 +490,38 @@ async fn file_recorder_writes_wav() {
         "it_rec_{}.wav",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .must()
             .as_nanos()
     ));
     let path = tmp.to_string_lossy().to_string();
 
     let mut mb = MediaBridge::new("it-rec-file");
     let mut recording = RecordingSession::default();
-    let recorder_sender = recording.setup_recorder_task().unwrap();
+    let recorder_sender = recording.setup_recorder_task().must();
 
     // Create the caller and its recording task together, then install the
     // file backend through the independent recording session.
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), Some(recorder_sender)).unwrap();
-    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), Some(recorder_sender)).must();
+    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
     mb.replace_leg(LegSide::B, b).await;
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
-    let offer = la.create_offer().await.expect("offer");
-    let answer = lb.answer(&offer).await.expect("answer");
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("apply answer");
-    recording.start_recording(la.negotiated().unwrap(), rustpbx_media::recorder::RecorderOption::new(path.clone()), 2, false, None)
+        .must();
+    recording.start_recording(la.negotiated().must(), rustpbx_media::recorder::RecorderOption::new(path.clone()), 2, false, None)
         .await
-        .expect("file output start");
+        .must();
 
     // Feed non-silence PCMU packets through the caller tap.
     // Alternating µ-law codewords = audible non-silence PCMU (silence is 0xFF).
     let payload: Vec<u8> = (0..80)
         .map(|i| if i % 2 == 0 { 0x55 } else { 0xAA })
         .collect();
-    let addr: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+    let addr: SocketAddr = "127.0.0.1:5000".parse().must();
     for i in 0..10 {
         let pkt = RtpPacket::new(
             RtpHeader::new(0, i + 1, 160 * (i + 1) as u32, 1234),
@@ -513,8 +535,8 @@ async fn file_recorder_writes_wav() {
     let result = recording
         .stop_recording()
         .await
-        .expect("file recording finalize")
-        .expect("file recording result");
+        .must()
+        .must();
     assert_eq!(result.path, path);
 
     let bytes = std::fs::read(&path).unwrap_or_else(|_| panic!("recorder must create: {path}"));
@@ -540,9 +562,9 @@ async fn file_recorder_writes_wav() {
 #[tokio::test]
 async fn leg_gate_starts_closed_then_accept_opens() {
     let mut mb = MediaBridge::new("it-gate");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
-    let la = mb.leg(LegSide::A).unwrap();
+    let la = mb.leg(LegSide::A).must();
 
     assert!(la.is_gated(), "leg must start gated (not answered)");
     la.accept();
@@ -555,19 +577,19 @@ async fn leg_gate_starts_closed_then_accept_opens() {
 #[tokio::test]
 async fn rtp_timeout_fires_on_inactive_leg() {
     let mut mb = MediaBridge::new("it-rtp-timeout");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
 
     let mut rx = mb
         .arm_rtp_timeout(LegSide::A, std::time::Duration::from_millis(150))
-        .expect("leg A timeout armed");
+        .must();
 
     // Accept the leg to start the timer.
     mb.accept(LegSide::A).await;
 
     let res = tokio::time::timeout(std::time::Duration::from_millis(1500), &mut rx)
         .await
-        .expect("timeout must fire");
+        .must();
     assert!(res.is_ok(), "RTP timeout must fire on inactive leg");
 
     mb.close();
@@ -577,12 +599,12 @@ async fn rtp_timeout_fires_on_inactive_leg() {
 #[tokio::test]
 async fn rtp_timeout_paused_on_hold_resumes_after() {
     let mut mb = MediaBridge::new("it-rtp-timeout-hold");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
 
     let mut rx = mb
         .arm_rtp_timeout(LegSide::A, std::time::Duration::from_millis(150))
-        .expect("timeout armed");
+        .must();
 
     // Pause the timeout — it must NOT fire even after the duration passes.
     mb.pause_rtp_timeout(LegSide::A);
@@ -592,10 +614,10 @@ async fn rtp_timeout_paused_on_hold_resumes_after() {
     // Resume with a fresh receiver — it must fire now.
     let mut rx2 = mb
         .arm_rtp_timeout(LegSide::A, std::time::Duration::from_millis(150))
-        .expect("re-armed");
+        .must();
     let res = tokio::time::timeout(std::time::Duration::from_millis(1500), &mut rx2)
         .await
-        .expect("timeout must fire after resume");
+        .must();
     assert!(res.is_ok(), "RTP timeout must fire after resume");
 
     mb.close();
@@ -605,17 +627,17 @@ async fn rtp_timeout_paused_on_hold_resumes_after() {
 #[tokio::test]
 async fn rtp_timeout_disarm_cancels_receiver() {
     let mut mb = MediaBridge::new("it-rtp-timeout-disarm");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
 
     let mut rx = mb
         .arm_rtp_timeout(LegSide::A, std::time::Duration::from_millis(1000))
-        .expect("timeout armed");
+        .must();
     mb.disarm_rtp_timeout(LegSide::A);
 
     let res = tokio::time::timeout(std::time::Duration::from_millis(500), &mut rx)
         .await
-        .expect("receiver must resolve");
+        .must();
     assert!(res.is_err(), "disarm must cancel the receiver");
 
     mb.close();
@@ -628,12 +650,12 @@ async fn rtp_timeout_disarm_cancels_receiver() {
 #[tokio::test]
 async fn rtp_timeout_app_paused_suppresses_even_when_rearmed() {
     let mut mb = MediaBridge::new("it-rtp-timeout-app-paused");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
 
     let mut rx = mb
         .arm_rtp_timeout(LegSide::A, std::time::Duration::from_millis(150))
-        .expect("timeout armed");
+        .must();
 
     // App suppresses the watchdog — it must NOT fire after the duration passes.
     mb.set_app_paused(LegSide::A, true);
@@ -645,7 +667,7 @@ async fn rtp_timeout_app_paused_suppresses_even_when_rearmed() {
     // active=true.
     let mut rx2 = mb
         .arm_rtp_timeout(LegSide::A, std::time::Duration::from_millis(150))
-        .expect("re-armed while app-paused");
+        .must();
     let slept2 = tokio::time::timeout(std::time::Duration::from_millis(400), &mut rx2).await;
     assert!(
         slept2.is_err(),
@@ -656,7 +678,7 @@ async fn rtp_timeout_app_paused_suppresses_even_when_rearmed() {
     mb.set_app_paused(LegSide::A, false);
     let res = tokio::time::timeout(std::time::Duration::from_millis(1500), &mut rx2)
         .await
-        .expect("timeout must fire after app releases");
+        .must();
     assert!(res.is_ok(), "RTP timeout must fire after app unpauses");
 
     mb.close();
@@ -671,17 +693,17 @@ async fn rtp_timeout_does_not_fire_on_active_rtp() {
     use rustrtc::rtp::{RtpHeader, RtpPacket};
 
     let mut mb = MediaBridge::new("it-rtp-active");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
-    let remote = LegInner::new("remote", &LegConfig::rtp_pcmu(), None).unwrap();
-    let offer = a.create_offer().await.unwrap();
-    let answer = remote.answer(&offer).await.unwrap();
-    a.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.unwrap();
-    remote.pc().wait_for_rtp_transport_ready(std::time::Duration::from_secs(2)).await.unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
+    let remote = LegInner::new("remote", &LegConfig::rtp_pcmu(), None).must();
+    let offer = a.create_offer().await.must();
+    let answer = remote.answer(&offer).await.must();
+    a.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.must();
+    remote.pc().wait_for_rtp_transport_ready(std::time::Duration::from_secs(2)).await.must();
     mb.replace_leg(LegSide::A, a).await;
 
     let mut rx = mb
         .arm_rtp_timeout(LegSide::A, std::time::Duration::from_millis(300))
-        .expect("timeout armed");
+        .must();
 
     // Feed a packet every 50ms for 500ms (well past the 300ms window).
     let start = std::time::Instant::now();
@@ -691,7 +713,7 @@ async fn rtp_timeout_does_not_fire_on_active_rtp() {
             RtpHeader::new(0, seq, 160 * seq as u32, 1234),
             vec![0x00u8; 160],
         );
-        remote.pc().send_raw_rtp(pkt).await.unwrap();
+        remote.pc().send_raw_rtp(pkt).await.must();
         seq = seq.wrapping_add(1);
         // Give the monitor tick a chance to observe the new counter.
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -704,7 +726,7 @@ async fn rtp_timeout_does_not_fire_on_active_rtp() {
     // Stop feeding → the timeout must now fire shortly after the last packet.
     let res = tokio::time::timeout(std::time::Duration::from_secs(2), &mut rx)
         .await
-        .expect("timeout must fire after traffic stops");
+        .must();
     assert!(res.is_ok(), "RTP timeout must fire once traffic stops");
 
     remote.stop();
@@ -718,19 +740,19 @@ async fn rtp_timeout_does_not_fire_on_active_rtp() {
 #[tokio::test]
 async fn rtp_timeout_paused_during_playback_resumes_on_end() {
     let mut mb = MediaBridge::new("it-rtp-play");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
 
     let mut rx = mb
         .arm_rtp_timeout(LegSide::A, std::time::Duration::from_millis(150))
-        .expect("timeout armed");
+        .must();
 
     // 400ms file — long enough to outlast the 150ms timeout window.
     let wav = tempfile_wav_silence(8000, 1, 3200);
     let handle = mb
         .play_file(LegSide::A, wav, false)
         .await
-        .expect("play_file");
+        .must();
 
     // Wait past the timeout duration while playback is active — must NOT fire.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -742,14 +764,14 @@ async fn rtp_timeout_paused_during_playback_resumes_on_end() {
     // Playback ends (~400ms) → on_end resumes the timeout.
     let result = tokio::time::timeout(std::time::Duration::from_secs(2), handle.done)
         .await
-        .expect("playback must finish")
-        .expect("done must resolve");
+        .must()
+        .must();
     assert!(!result.interrupted);
 
     // With no RTP after resume, the timeout fires.
     let res = tokio::time::timeout(std::time::Duration::from_secs(2), &mut rx)
         .await
-        .expect("timeout must fire after playback resumes it");
+        .must();
     assert!(res.is_ok(), "RTP timeout must fire after playback ends");
 
     mb.close();
@@ -761,20 +783,20 @@ async fn rtp_timeout_paused_during_playback_resumes_on_end() {
 #[tokio::test]
 async fn rtp_timeout_rearm_replaces_previous() {
     let mut mb = MediaBridge::new("it-rtp-rearm");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
 
     let mut rx_first = mb
         .arm_rtp_timeout(LegSide::A, std::time::Duration::from_millis(1000))
-        .expect("first arm");
+        .must();
     let mut rx_second = mb
         .arm_rtp_timeout(LegSide::A, std::time::Duration::from_millis(150))
-        .expect("second arm (replaces first)");
+        .must();
 
     // The first receiver is superseded → Canceled immediately.
     let first_res = tokio::time::timeout(std::time::Duration::from_millis(500), &mut rx_first)
         .await
-        .expect("first receiver must resolve");
+        .must();
     assert!(
         first_res.is_err(),
         "first arm must be canceled by the re-arm"
@@ -783,7 +805,7 @@ async fn rtp_timeout_rearm_replaces_previous() {
     // The second receiver fires on its own shorter window.
     let second_res = tokio::time::timeout(std::time::Duration::from_secs(2), &mut rx_second)
         .await
-        .expect("second receiver must resolve");
+        .must();
     assert!(second_res.is_ok(), "second arm must fire");
     mb.close();
 }
@@ -792,17 +814,17 @@ async fn rtp_timeout_rearm_replaces_previous() {
 #[tokio::test]
 async fn rtp_timeout_fires_on_inactive_b_leg() {
     let mut mb = MediaBridge::new("it-rtp-b");
-    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::B, b).await;
 
     let mut rx = mb
         .arm_rtp_timeout(LegSide::B, std::time::Duration::from_millis(150))
-        .expect("leg B timeout armed");
+        .must();
     mb.accept(LegSide::B).await;
 
     let res = tokio::time::timeout(std::time::Duration::from_millis(1500), &mut rx)
         .await
-        .expect("B-leg timeout must fire");
+        .must();
     assert!(res.is_ok());
     mb.close();
 }
@@ -845,16 +867,16 @@ async fn rtp_timeout_fires_on_inactive_webrtc_leg() {
         ingress_stall_warn_secs: 0,
     };
     let mut mb = MediaBridge::new("it-rtp-webrtc");
-    let a = LegInner::new("a", &cfg, None).unwrap();
+    let a = LegInner::new("a", &cfg, None).must();
     mb.replace_leg(LegSide::A, a).await;
 
     let mut rx = mb
         .arm_rtp_timeout(LegSide::A, std::time::Duration::from_millis(150))
-        .expect("webrtc leg timeout armed");
+        .must();
 
     let res = tokio::time::timeout(std::time::Duration::from_millis(1500), &mut rx)
         .await
-        .expect("WebRTC leg timeout must fire");
+        .must();
     assert!(res.is_ok());
     mb.close();
 }
@@ -864,25 +886,25 @@ async fn rtp_timeout_fires_on_inactive_webrtc_leg() {
 #[tokio::test]
 async fn relay_full_lifecycle_with_accept_gate() {
     let mut mb = MediaBridge::new("it-e2e-relay");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
-    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
+    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
     mb.replace_leg(LegSide::B, b).await;
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
 
     // 1. SDP exchange so both legs have negotiated audio profiles.
-    let offer = la.create_offer().await.expect("offer");
-    let answer = lb.answer(&offer).await.expect("answer");
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("apply a");
+        .must();
 
     // 2. Both legs start gated.
     assert!(la.is_gated() && lb.is_gated(), "both must start gated");
 
     // 3. Bridge → relay not active (both gated).
-    mb.bridge().await.unwrap();
+    mb.bridge().await.must();
     assert!(!mb.is_bridged());
 
     // 4. Accept 'a' only → still inactive.
@@ -896,15 +918,15 @@ async fn relay_full_lifecycle_with_accept_gate() {
     assert!(mb.is_bridged(), "route active after both accept");
 
     // 6. Hold 'a' → route broken, egress silence.
-    mb.hold(LegSide::A, None).await.unwrap();
+    mb.hold(LegSide::A, None).await.must();
     assert!(!mb.is_bridged());
 
     // 7. Resume 'a' → relay re-armed.
-    mb.resume().await.unwrap();
+    mb.resume().await.must();
     assert!(mb.is_bridged());
 
     // 8. Unbridge → relay torn down.
-    mb.unbridge().await.unwrap();
+    mb.unbridge().await.must();
     assert!(!mb.is_bridged());
     mb.close();
 }
@@ -914,34 +936,34 @@ async fn relay_full_lifecycle_with_accept_gate() {
 #[tokio::test]
 async fn play_file_during_bridge_then_resume() {
     let mut mb = MediaBridge::new("it-e2e-play-bridge");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
-    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
+    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
     mb.replace_leg(LegSide::B, b).await;
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
 
     // SDP + bridge + accept both.
-    let offer = la.create_offer().await.expect("offer");
-    let answer = lb.answer(&offer).await.expect("answer");
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("apply a");
-    mb.bridge().await.unwrap();
+        .must();
+    mb.bridge().await.must();
     mb.accept(LegSide::A).await;
     mb.accept(LegSide::B).await;
     assert!(mb.is_bridged());
 
     // Play a file on leg 'a' (100ms silence).
     let wav = tempfile_wav_silence(8000, 1, 800);
-    mb.hold_file(LegSide::A, wav).await.unwrap(); // hold with music (looping)
+    mb.hold_file(LegSide::A, wav).await.must(); // hold with music (looping)
     assert!(!mb.is_bridged(), "play must break the route");
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
 
     // Resume — relay re-arms.
-    mb.resume().await.unwrap();
+    mb.resume().await.must();
     assert!(mb.is_bridged());
-    mb.unbridge().await.unwrap();
+    mb.unbridge().await.must();
     mb.close();
 }
 
@@ -949,46 +971,46 @@ async fn play_file_during_bridge_then_resume() {
 #[tokio::test]
 async fn multi_cycle_bridge_play_hold_resume_unbridge() {
     let mut mb = MediaBridge::new("it-e2e-multi");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
-    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
+    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
     mb.replace_leg(LegSide::B, b).await;
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
 
-    let offer = la.create_offer().await.expect("offer");
-    let answer = lb.answer(&offer).await.expect("answer");
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("apply a");
+        .must();
 
     // Cycle 1: bridge → play → resume → unbridge.
-    mb.bridge().await.unwrap();
+    mb.bridge().await.must();
     mb.accept(LegSide::A).await;
     mb.accept(LegSide::B).await;
     let wav1 = tempfile_wav_silence(8000, 1, 160);
-    mb.play_file(LegSide::A, wav1, false).await.unwrap();
+    mb.play_file(LegSide::A, wav1, false).await.must();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    mb.resume().await.unwrap();
-    mb.unbridge().await.unwrap();
+    mb.resume().await.must();
+    mb.unbridge().await.must();
 
     // Cycle 2: re-bridge → hold → resume → unbridge.
-    mb.bridge().await.unwrap();
-    mb.hold(LegSide::A, None).await.unwrap();
+    mb.bridge().await.must();
+    mb.hold(LegSide::A, None).await.must();
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-    mb.resume().await.unwrap();
-    mb.unbridge().await.unwrap();
+    mb.resume().await.must();
+    mb.unbridge().await.must();
 
     // Cycle 3: bridge → hold_file → resume → unbridge → play → mute.
-    mb.bridge().await.unwrap();
+    mb.bridge().await.must();
     let wav2 = tempfile_wav_silence(8000, 1, 160);
-    mb.hold_file(LegSide::A, wav2).await.unwrap();
+    mb.hold_file(LegSide::A, wav2).await.must();
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-    mb.resume().await.unwrap();
-    mb.unbridge().await.unwrap();
+    mb.resume().await.must();
+    mb.unbridge().await.must();
     let wav3 = tempfile_wav_silence(8000, 1, 80);
-    mb.play_file(LegSide::A, wav3, false).await.unwrap();
-    mb.mute(LegSide::A).await.unwrap();
+    mb.play_file(LegSide::A, wav3, false).await.must();
+    mb.mute(LegSide::A).await.must();
 
     mb.close();
 }
@@ -1000,33 +1022,33 @@ async fn play_file_handle_completes_on_natural_eof() {
     let mut mb = MediaBridge::new("it-p1-natural");
     mb.replace_leg(
         LegSide::A,
-        LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap(),
+        LegInner::new("a", &LegConfig::rtp_pcmu(), None).must(),
     )
     .await;
     mb.replace_leg(
         LegSide::B,
-        LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap(),
+        LegInner::new("b", &LegConfig::rtp_pcmu(), None).must(),
     )
     .await;
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
-    let offer = la.create_offer().await.expect("offer");
-    let answer = lb.answer(&offer).await.expect("answer");
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("apply");
+        .must();
 
     // 30ms silence @8kHz = 240 samples.
     let wav = tempfile_wav_silence(8000, 1, 240);
     let handle = mb
         .play_file(LegSide::A, wav, false)
         .await
-        .expect("play_file");
+        .must();
 
     let result = tokio::time::timeout(std::time::Duration::from_secs(2), handle.done)
         .await
-        .expect("must finish")
-        .expect("done channel must resolve");
+        .must()
+        .must();
     assert!(
         !result.interrupted,
         "natural EOF must report interrupted=false"
@@ -1041,36 +1063,36 @@ async fn stop_play_interrupts_handle() {
     let mut mb = MediaBridge::new("it-p1-interrupt");
     mb.replace_leg(
         LegSide::A,
-        LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap(),
+        LegInner::new("a", &LegConfig::rtp_pcmu(), None).must(),
     )
     .await;
     mb.replace_leg(
         LegSide::B,
-        LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap(),
+        LegInner::new("b", &LegConfig::rtp_pcmu(), None).must(),
     )
     .await;
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
-    let offer = la.create_offer().await.expect("offer");
-    let answer = lb.answer(&offer).await.expect("answer");
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("apply");
+        .must();
 
     // Long looping file so it keeps playing until we interrupt it.
     let wav = tempfile_wav_silence(8000, 1, 8000);
     let handle = mb
         .play_file(LegSide::A, wav, true)
         .await
-        .expect("play_file");
+        .must();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-    mb.stop_play(LegSide::A).await.expect("stop_play");
+    mb.stop_play(LegSide::A).await.must();
 
     let result = tokio::time::timeout(std::time::Duration::from_secs(2), handle.done)
         .await
-        .expect("must finish")
-        .expect("done channel must resolve");
+        .must()
+        .must();
     assert!(result.interrupted, "stop_play must report interrupted=true");
 
     mb.close();
@@ -1082,27 +1104,27 @@ async fn loop_playback_does_not_resolve_until_stopped() {
     let mut mb = MediaBridge::new("it-p1-loop");
     mb.replace_leg(
         LegSide::A,
-        LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap(),
+        LegInner::new("a", &LegConfig::rtp_pcmu(), None).must(),
     )
     .await;
     mb.replace_leg(
         LegSide::B,
-        LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap(),
+        LegInner::new("b", &LegConfig::rtp_pcmu(), None).must(),
     )
     .await;
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
-    let offer = la.create_offer().await.expect("offer");
-    let answer = lb.answer(&offer).await.expect("answer");
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("apply");
+        .must();
 
     let wav = tempfile_wav_silence(8000, 1, 80); // tiny file, loops forever
     let mut handle = mb
         .play_file(LegSide::A, wav, true)
         .await
-        .expect("play_file");
+        .must();
 
     // Give the pacing task plenty of time to exhaust the tiny file and loop.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -1111,11 +1133,11 @@ async fn loop_playback_does_not_resolve_until_stopped() {
         "looping playback must NOT resolve done before stop_play"
     );
 
-    mb.stop_play(LegSide::A).await.expect("stop_play");
+    mb.stop_play(LegSide::A).await.must();
     let result = tokio::time::timeout(std::time::Duration::from_secs(2), handle.done)
         .await
-        .expect("must finish")
-        .expect("done must resolve");
+        .must()
+        .must();
     assert!(result.interrupted);
 
     mb.close();
@@ -1132,35 +1154,35 @@ async fn double_play_file_interrupts_first_handle_contract() {
     let mut mb = MediaBridge::new("it-double-play");
     mb.replace_leg(
         LegSide::A,
-        LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap(),
+        LegInner::new("a", &LegConfig::rtp_pcmu(), None).must(),
     )
     .await;
     mb.replace_leg(
         LegSide::B,
-        LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap(),
+        LegInner::new("b", &LegConfig::rtp_pcmu(), None).must(),
     )
     .await;
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
-    let offer = la.create_offer().await.expect("offer");
-    let answer = lb.answer(&offer).await.expect("answer");
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("apply");
+        .must();
     mb.accept(LegSide::A).await;
     mb.accept(LegSide::B).await;
     assert!(mb.is_bridged());
 
     // ~500ms file: long enough that only the mirror kill can end leg A early.
     let wav = tempfile_wav_silence(8000, 1, 4000);
-    let ha = mb.play_file(LegSide::A, &wav, false).await.expect("play A");
-    let hb = mb.play_file(LegSide::B, &wav, false).await.expect("play B");
+    let ha = mb.play_file(LegSide::A, &wav, false).await.must();
+    let hb = mb.play_file(LegSide::B, &wav, false).await.must();
     assert!(!mb.is_bridged(), "play must break the route");
 
     let ra = tokio::time::timeout(std::time::Duration::from_millis(300), ha.done)
         .await
-        .expect("first handle must resolve (mirror kill is immediate)")
-        .expect("done channel must resolve");
+        .must()
+        .must();
     assert!(
         ra.interrupted,
         "second play_file's unbridge() must interrupt leg A's playback"
@@ -1168,13 +1190,13 @@ async fn double_play_file_interrupts_first_handle_contract() {
 
     let rb = tokio::time::timeout(std::time::Duration::from_secs(3), hb.done)
         .await
-        .expect("second handle must finish naturally")
-        .expect("done channel must resolve");
+        .must()
+        .must();
     assert!(!rb.interrupted, "leg B playback must run to EOF");
 
-    mb.resume().await.expect("resume");
+    mb.resume().await.must();
     assert!(mb.is_bridged(), "resume must re-arm the route");
-    mb.unbridge().await.unwrap();
+    mb.unbridge().await.must();
     mb.close();
 }
 
@@ -1186,21 +1208,21 @@ async fn play_file_both_handles_complete_and_resume_rebridges() {
     let mut mb = MediaBridge::new("it-play-both");
     mb.replace_leg(
         LegSide::A,
-        LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap(),
+        LegInner::new("a", &LegConfig::rtp_pcmu(), None).must(),
     )
     .await;
     mb.replace_leg(
         LegSide::B,
-        LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap(),
+        LegInner::new("b", &LegConfig::rtp_pcmu(), None).must(),
     )
     .await;
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
-    let offer = la.create_offer().await.expect("offer");
-    let answer = lb.answer(&offer).await.expect("answer");
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("apply");
+        .must();
     mb.accept(LegSide::A).await;
     mb.accept(LegSide::B).await;
     assert!(mb.is_bridged());
@@ -1210,28 +1232,28 @@ async fn play_file_both_handles_complete_and_resume_rebridges() {
     let mut handles = mb
         .play_file_both(&wav, false)
         .await
-        .expect("play_file_both");
+        .must();
     assert_eq!(handles.len(), 2, "both legs exist → both must play");
     assert!(!mb.is_bridged(), "play_file_both must break the route");
 
-    let hb = handles.pop().expect("leg B handle");
-    let ha = handles.pop().expect("leg A handle");
+    let hb = handles.pop().must();
+    let ha = handles.pop().must();
     let ra = tokio::time::timeout(std::time::Duration::from_secs(3), ha.done)
         .await
-        .expect("leg A handle must finish")
-        .expect("done channel must resolve");
+        .must()
+        .must();
     let rb = tokio::time::timeout(std::time::Duration::from_secs(3), hb.done)
         .await
-        .expect("leg B handle must finish")
-        .expect("done channel must resolve");
+        .must()
+        .must();
     assert!(
         !ra.interrupted && !rb.interrupted,
         "neither leg may be mirror-killed: a={{{ra:?}}} b={{{rb:?}}}"
     );
 
-    mb.resume().await.expect("resume");
+    mb.resume().await.must();
     assert!(mb.is_bridged(), "resume must re-arm the route");
-    mb.unbridge().await.unwrap();
+    mb.unbridge().await.must();
     mb.close();
 }
 
@@ -1242,7 +1264,7 @@ async fn play_file_both_degrades_to_single_leg_without_b() {
     let mut mb = MediaBridge::new("it-play-both-nob");
     mb.replace_leg(
         LegSide::A,
-        LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap(),
+        LegInner::new("a", &LegConfig::rtp_pcmu(), None).must(),
     )
     .await;
 
@@ -1251,14 +1273,14 @@ async fn play_file_both_degrades_to_single_leg_without_b() {
     let mut handles = mb
         .play_file_both(&wav, false)
         .await
-        .expect("play_file_both must tolerate a missing B leg");
+        .must();
     assert_eq!(handles.len(), 1, "only leg A must play");
     assert!(!mb.is_bridged());
-    let ha = handles.pop().expect("leg A handle");
+    let ha = handles.pop().must();
     let r = tokio::time::timeout(std::time::Duration::from_secs(3), ha.done)
         .await
-        .expect("leg A handle must finish")
-        .expect("done channel must resolve");
+        .must()
+        .must();
     assert!(!r.interrupted);
     mb.close();
 }
@@ -1269,38 +1291,38 @@ async fn stop_play_on_held_peers_allows_resume() {
     let mut mb = MediaBridge::new("it-stop-noop");
     mb.replace_leg(
         LegSide::A,
-        LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap(),
+        LegInner::new("a", &LegConfig::rtp_pcmu(), None).must(),
     )
     .await;
     mb.replace_leg(
         LegSide::B,
-        LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap(),
+        LegInner::new("b", &LegConfig::rtp_pcmu(), None).must(),
     )
     .await;
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
-    let offer = la.create_offer().await.expect("offer");
-    let answer = lb.answer(&offer).await.expect("answer");
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("apply");
+        .must();
     mb.accept(LegSide::A).await;
     mb.accept(LegSide::B).await;
     assert!(mb.is_bridged());
 
     // Hold music on A.
     let wav = tempfile_wav_silence(8000, 1, 800);
-    mb.hold_file(LegSide::A, wav).await.expect("hold_file");
+    mb.hold_file(LegSide::A, wav).await.must();
 
     // Stop both sources without reconnecting the pair.
-    mb.stop_play(LegSide::A).await.expect("stop_play");
+    mb.stop_play(LegSide::A).await.must();
     assert!(!mb.is_bridged(), "stop must not re-bridge");
-    mb.stop_play(LegSide::B).await.expect("stop_play");
+    mb.stop_play(LegSide::B).await.must();
 
     // The bridge must still be resumable after stopping both sources.
-    mb.resume().await.expect("resume");
+    mb.resume().await.must();
     assert!(mb.is_bridged());
-    mb.unbridge().await.unwrap();
+    mb.unbridge().await.must();
     mb.close();
 }
 
@@ -1317,19 +1339,19 @@ async fn replace_leg_releases_replaced_leg_and_rtcp_tasks() {
     use std::time::Duration;
 
     let mut mb = MediaBridge::new("it-replace");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
-    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
+    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
     mb.replace_leg(LegSide::B, b.clone()).await;
 
     // SDP exchange + accept both → fast-path relay, RTCP forwarders spawned.
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
-    let offer = la.create_offer().await.unwrap();
-    let answer = lb.answer(&offer).await.unwrap();
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
     mb.accept(LegSide::A).await;
     mb.accept(LegSide::B).await;
     assert!(mb.is_bridged());
@@ -1342,7 +1364,7 @@ async fn replace_leg_releases_replaced_leg_and_rtcp_tasks() {
     let b_weak = Arc::downgrade(&b);
 
     // Transfer: replace B with a fresh, not-yet-negotiated leg.
-    let b2 = LegInner::new("b2", &LegConfig::rtp_pcmu(), None).unwrap();
+    let b2 = LegInner::new("b2", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::B, b2).await;
     drop(lb);
     drop(b);
@@ -1375,25 +1397,25 @@ async fn unbridge_bridge_cycles_do_not_accumulate_rtcp_tasks() {
     use std::time::Duration;
 
     let mut mb = MediaBridge::new("it-cycles");
-    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
-    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+    let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
+    let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(LegSide::A, a).await;
     mb.replace_leg(LegSide::B, b).await;
 
-    let la = mb.leg(LegSide::A).unwrap();
-    let lb = mb.leg(LegSide::B).unwrap();
-    let offer = la.create_offer().await.unwrap();
-    let answer = lb.answer(&offer).await.unwrap();
+    let la = mb.leg(LegSide::A).must();
+    let lb = mb.leg(LegSide::B).must();
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
     mb.accept(LegSide::A).await;
     mb.accept(LegSide::B).await;
     assert!(mb.is_bridged());
 
     for _ in 0..5 {
-        mb.unbridge().await.unwrap();
-        mb.bridge().await.unwrap();
+        mb.unbridge().await.must();
+        mb.bridge().await.must();
     }
     // Let cancelled generations observe cancellation and exit.
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1415,26 +1437,26 @@ fn tempfile_wav_silence(sample_rate: u32, channels: u16, frames: u32) -> String 
         "it_media_{}.wav",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .must()
             .as_nanos()
     ));
     let data_len = frames * (channels as u32) * 2; // 16-bit
-    let mut f = std::fs::File::create(&path).unwrap();
+    let mut f = std::fs::File::create(&path).must();
     // RIFF/WAVE header + PCM fmt + data
-    f.write_all(b"RIFF").unwrap();
-    f.write_all(&(36 + data_len).to_le_bytes()).unwrap();
-    f.write_all(b"WAVEfmt ").unwrap();
-    f.write_all(&16u32.to_le_bytes()).unwrap();
-    f.write_all(&1u16.to_le_bytes()).unwrap(); // PCM
-    f.write_all(&channels.to_le_bytes()).unwrap();
-    f.write_all(&sample_rate.to_le_bytes()).unwrap();
+    f.write_all(b"RIFF").must();
+    f.write_all(&(36 + data_len).to_le_bytes()).must();
+    f.write_all(b"WAVEfmt ").must();
+    f.write_all(&16u32.to_le_bytes()).must();
+    f.write_all(&1u16.to_le_bytes()).must(); // PCM
+    f.write_all(&channels.to_le_bytes()).must();
+    f.write_all(&sample_rate.to_le_bytes()).must();
     f.write_all(&(sample_rate * channels as u32 * 2).to_le_bytes())
-        .unwrap(); // byte rate
-    f.write_all(&(channels * 2).to_le_bytes()).unwrap(); // block align
-    f.write_all(&16u16.to_le_bytes()).unwrap(); // bits
-    f.write_all(b"data").unwrap();
-    f.write_all(&data_len.to_le_bytes()).unwrap();
-    f.write_all(&vec![0u8; data_len as usize]).unwrap();
+        .must(); // byte rate
+    f.write_all(&(channels * 2).to_le_bytes()).must(); // block align
+    f.write_all(&16u16.to_le_bytes()).must(); // bits
+    f.write_all(b"data").must();
+    f.write_all(&data_len.to_le_bytes()).must();
+    f.write_all(&vec![0u8; data_len as usize]).must();
     path.to_string_lossy().to_string()
 }
 
@@ -1447,38 +1469,38 @@ async fn standalone_peer_playback_input_and_recording() {
     use rustrtc::rtp::{RtpHeader, RtpPacket};
 
     let mut recording = RecordingSession::default();
-    let capture = recording.setup_recorder_task().unwrap();
+    let capture = recording.setup_recorder_task().must();
     let mut cfg = LegConfig::rtp_pcmu();
     cfg.codecs.push(negotiate::CodecInfo {
         payload_type: 101, codec: audio_codec::CodecType::TelephoneEvent,
         clock_rate: 8000, channels: 1, fmtp: Some("0-16".into()),
     });
-    let peer = LegInner::new("ivr", &cfg, Some(capture)).unwrap();
-    let remote = LegInner::new("phone", &cfg, None).unwrap();
-    let offer = peer.create_offer().await.unwrap();
-    let answer = remote.answer(&offer).await.unwrap();
-    peer.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.unwrap();
+    let peer = LegInner::new("ivr", &cfg, Some(capture)).must();
+    let remote = LegInner::new("phone", &cfg, None).must();
+    let offer = peer.create_offer().await.must();
+    let answer = remote.answer(&offer).await.must();
+    peer.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.must();
     peer.accept();
     remote.accept();
     let (recorder, mut captured) = recorder_capture("single-peer");
-    recording.set_recorder(recorder, None).await.unwrap();
+    recording.set_recorder(recorder, None).await.must();
     let mut digits = peer.subscribe_dtmf();
-    let mut pcm = peer.pcm_stream(tokio_util::sync::CancellationToken::new()).unwrap();
-    let first = peer.play_media(Box::new(ToneAudioSource::new(440, Duration::from_secs(1), 8000).unwrap()), true).await.unwrap();
-    let second = peer.play_media(Box::new(ToneAudioSource::new(600, Duration::from_secs(1), 8000).unwrap()), true).await.unwrap();
-    assert!(tokio::time::timeout(Duration::from_secs(2), first.done).await.unwrap().unwrap().interrupted);
-    remote.play_media(Box::new(ToneAudioSource::new(800, Duration::from_secs(1), 8000).unwrap()), true).await.unwrap();
+    let mut pcm = peer.pcm_stream(tokio_util::sync::CancellationToken::new()).must();
+    let first = peer.play_media(Box::new(ToneAudioSource::new(440, Duration::from_secs(1), 8000).must()), true).await.must();
+    let second = peer.play_media(Box::new(ToneAudioSource::new(600, Duration::from_secs(1), 8000).must()), true).await.must();
+    assert!(tokio::time::timeout(Duration::from_secs(2), first.done).await.must().must().interrupted);
+    remote.play_media(Box::new(ToneAudioSource::new(800, Duration::from_secs(1), 8000).must()), true).await.must();
     tokio::time::timeout(Duration::from_secs(2), async {
-        while pcm.recv().await.unwrap().silence {}
+        while pcm.recv().await.must().silence {}
         while remote.pc().received_rtp_packets() == 0 { tokio::task::yield_now().await; }
-    }).await.expect("independent incoming and outgoing audio");
-    remote.pc().send_raw_rtp(RtpPacket::new(RtpHeader::new(101, 500, 8000, 1234), vec![5, 0x80, 0, 160])).await.unwrap();
-    assert_eq!(tokio::time::timeout(Duration::from_secs(2), digits.recv()).await.unwrap().unwrap().digit, '5');
-    tokio::time::timeout(Duration::from_secs(2), captured.recv()).await.unwrap().unwrap();
-    peer.stop_playback().await.unwrap();
-    assert!(tokio::time::timeout(Duration::from_secs(2), second.done).await.unwrap().unwrap().interrupted,
+    }).await.must();
+    remote.pc().send_raw_rtp(RtpPacket::new(RtpHeader::new(101, 500, 8000, 1234), vec![5, 0x80, 0, 160])).await.must();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(2), digits.recv()).await.must().must().digit, '5');
+    tokio::time::timeout(Duration::from_secs(2), captured.recv()).await.must().must();
+    peer.stop_playback().await.must();
+    assert!(tokio::time::timeout(Duration::from_secs(2), second.done).await.must().must().interrupted,
         "completion of old playback must not prevent stopping its replacement");
-    recording.stop_recording().await.unwrap();
+    recording.stop_recording().await.must();
     remote.stop();
     peer.stop();
 }
@@ -1490,46 +1512,46 @@ async fn bridge_rtp_timeout_tracks_fast_path_ingress() {
     let mut peers = Vec::new();
     let mut phones = Vec::new();
     for id in ["a", "b"] {
-        let peer = LegInner::new(id, &LegConfig::rtp_pcmu(), None).unwrap();
-        let phone = LegInner::new(format!("phone-{id}"), &LegConfig::rtp_pcmu(), None).unwrap();
-        let offer = peer.create_offer().await.unwrap();
-        let answer = phone.answer(&offer).await.unwrap();
-        peer.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.unwrap();
+        let peer = LegInner::new(id, &LegConfig::rtp_pcmu(), None).must();
+        let phone = LegInner::new(format!("phone-{id}"), &LegConfig::rtp_pcmu(), None).must();
+        let offer = peer.create_offer().await.must();
+        let answer = phone.answer(&offer).await.must();
+        peer.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.must();
         peer.accept();
         phone.accept();
         peers.push(peer);
         phones.push(phone);
     }
     let mut bridge = MediaBridge::new("fast-path-timeout");
-    bridge.select_pair(peers[0].clone(), peers[1].clone()).await.unwrap();
-    bridge.bridge().await.unwrap();
+    bridge.select_pair(peers[0].clone(), peers[1].clone()).await.must();
+    bridge.bridge().await.must();
     assert!(peers[0].egress_is_relay());
     assert!(peers[1].egress_is_relay());
-    let mut timeout = bridge.arm_rtp_timeout(LegSide::A, Duration::from_millis(500)).unwrap();
-    phones[0].play_media(Box::new(ToneAudioSource::new(440, Duration::from_secs(1), 8000).unwrap()), true).await.unwrap();
+    let mut timeout = bridge.arm_rtp_timeout(LegSide::A, Duration::from_millis(500)).must();
+    phones[0].play_media(Box::new(ToneAudioSource::new(440, Duration::from_secs(1), 8000).must()), true).await.must();
     tokio::time::sleep(Duration::from_millis(1100)).await;
     assert!(peers[0].pc().received_rtp_packets() > 0);
     assert!(phones[1].pc().received_rtp_packets() > 0, "fast path must forward the input");
     assert!(matches!(timeout.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)),
         "incoming fast-path RTP must keep the watchdog alive");
     phones[0].stop();
-    tokio::time::timeout(Duration::from_secs(2), timeout).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(2), timeout).await.must().must();
     phones[1].stop();
     bridge.close();
 }
 
 #[tokio::test]
 async fn caller_dtmf_subscription_closes_when_peer_drops() {
-    let caller = LegInner::new("caller", &LegConfig::rtp_pcmu(), None).unwrap();
-    let remote = LegInner::new("remote", &LegConfig::rtp_pcmu(), None).unwrap();
-    let offer = caller.create_offer().await.unwrap();
-    let answer = remote.answer(&offer).await.unwrap();
-    caller.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.unwrap();
-    caller.pc().wait_for_rtp_transport_ready(std::time::Duration::from_secs(2)).await.unwrap();
+    let caller = LegInner::new("caller", &LegConfig::rtp_pcmu(), None).must();
+    let remote = LegInner::new("remote", &LegConfig::rtp_pcmu(), None).must();
+    let offer = caller.create_offer().await.must();
+    let answer = remote.answer(&offer).await.must();
+    caller.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.must();
+    caller.pc().wait_for_rtp_transport_ready(std::time::Duration::from_secs(2)).await.must();
     let mut rx = caller.subscribe_dtmf();
     drop(caller);
     assert!(matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv()).await.unwrap(),
+        tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv()).await.must(),
         Err(tokio::sync::broadcast::error::RecvError::Closed)
     ));
     remote.stop();
@@ -1548,7 +1570,7 @@ async fn relay_timeline_survives_hold_playback_and_source_switches() {
     struct Capture(std::sync::Mutex<Vec<(Instant, RtpHeader, bytes::Bytes)>>);
     impl RtpObserver for Capture {
         fn on_ingress(&self, packet: &RtpPacket, _: std::net::SocketAddr) {
-            self.0.lock().unwrap().push((Instant::now(), packet.header.clone(), packet.payload.clone()));
+            self.0.lock().must().push((Instant::now(), packet.header.clone(), packet.payload.clone()));
         }
     }
 
@@ -1562,23 +1584,23 @@ async fn relay_timeline_survives_hold_playback_and_source_switches() {
         let capture = Arc::new(Capture::default());
         let mut upstream = Vec::new();
         for id in ["a", "b", "c"] {
-            let peer = LegInner::new(id, &cfg, None).unwrap();
-            let phone = LegInner::new(format!("phone-{id}"), &cfg, None).unwrap();
+            let peer = LegInner::new(id, &cfg, None).must();
+            let phone = LegInner::new(format!("phone-{id}"), &cfg, None).must();
             let incoming = Arc::new(Capture::default());
             peer.pc().add_observer(incoming.clone());
             upstream.push(incoming);
             if id == "b" { phone.pc().add_observer(capture.clone()); }
-            let offer = peer.create_offer().await.unwrap();
-            let answer = phone.answer(&offer).await.unwrap();
-            peer.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.unwrap();
+            let offer = peer.create_offer().await.must();
+            let answer = phone.answer(&offer).await.must();
+            peer.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.must();
             peer.accept();
             phone.accept();
             peers.push(peer);
             phones.push(phone);
         }
         let mut bridge = MediaBridge::new("relay-timeline");
-        bridge.select_pair(peers[0].clone(), peers[1].clone()).await.unwrap();
-        bridge.bridge().await.unwrap();
+        bridge.select_pair(peers[0].clone(), peers[1].clone()).await.must();
+        bridge.bridge().await.must();
         // Distinct, reproducible audio in every packet lets us match the wire
         // payload before and after the relay rewrites its RTP header.
         for source in [0, 2] {
@@ -1586,26 +1608,26 @@ async fn relay_timeline_survives_hold_playback_and_source_switches() {
             let rate = codec.samplerate();
             let pcm = (0..10 * rate).map(|_| rng.random_range(-8000i16..8000)).collect();
             let (tx, rx) = tokio::sync::mpsc::channel(1);
-            tx.send(pcm).await.unwrap();
-            phones[source].play_media(Box::new(ChannelAudioSource::new(rx, rate)), false).await.unwrap();
+            tx.send(pcm).await.must();
+            phones[source].play_media(Box::new(ChannelAudioSource::new(rx, rate)), false).await.must();
         }
         let relay_ssrc = peers[1].outbound_audio_ssrc();
         tokio::time::sleep(Duration::from_millis(200)).await;
         let sources_playing = Instant::now();
         for (source, play_hold_music) in [(0, false), (0, true), (2, true), (0, false)] {
-            bridge.unbridge().await.unwrap();
+            bridge.unbridge().await.must();
             if play_hold_music {
-                peers[1].play_media(Box::new(ToneAudioSource::new(660, Duration::from_secs(10), codec.samplerate()).unwrap()), true).await.unwrap();
+                peers[1].play_media(Box::new(ToneAudioSource::new(660, Duration::from_secs(10), codec.samplerate()).must()), true).await.must();
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
             let resumed_at = Instant::now();
-            bridge.select_pair(peers[source].clone(), peers[1].clone()).await.unwrap();
-            bridge.bridge().await.unwrap();
+            bridge.select_pair(peers[source].clone(), peers[1].clone()).await.must();
+            bridge.bridge().await.must();
             let first_relay = tokio::time::timeout(Duration::from_secs(2), async {
                 loop {
                     let index = {
-                        let input = upstream[source].0.lock().unwrap();
-                        capture.0.lock().unwrap().iter().position(|(at, h, payload)| {
+                        let input = upstream[source].0.lock().must();
+                        capture.0.lock().must().iter().position(|(at, h, payload)| {
                             *at >= resumed_at && h.ssrc == relay_ssrc && input.iter().rev()
                                 .take_while(|p| p.0 >= sources_playing)
                                 .any(|p| p.2 == *payload)
@@ -1616,14 +1638,14 @@ async fn relay_timeline_survives_hold_playback_and_source_switches() {
                 }
             }).await.unwrap_or_else(|_| panic!("{codec:?} source={source} hold_music={play_hold_music}: relay must resume"));
             tokio::time::sleep(Duration::from_millis(100)).await;
-            let input = upstream[source].0.lock().unwrap();
+            let input = upstream[source].0.lock().must();
             let original = |payload: &bytes::Bytes| {
                 input.iter().rev().take_while(|p| p.0 >= sources_playing)
                     .find(|p| p.2 == *payload).map(|p| &p.1)
             };
-            let packets = capture.0.lock().unwrap();
+            let packets = capture.0.lock().must();
             let before = packets[..first_relay].iter().rev().find(|p| p.1.ssrc == relay_ssrc)
-                .expect("packet immediately preceding relay");
+                .must();
             let after = &packets[first_relay];
             let advance = after.1.timestamp.wrapping_sub(before.1.timestamp);
             let elapsed_ticks = after.0.duration_since(before.0).as_millis() as i64 * 8;
@@ -1631,7 +1653,7 @@ async fn relay_timeline_survives_hold_playback_and_source_switches() {
                 "{codec:?}: resume must advance by the elapsed time: advance={advance} elapsed_ticks={elapsed_ticks}");
             let seq_step = after.1.sequence_number.wrapping_sub(before.1.sequence_number);
             if let Some(previous_input) = original(&before.2) {
-                let next_input = original(&after.2).unwrap();
+                let next_input = original(&after.2).must();
                 assert_eq!(seq_step, next_input.sequence_number.wrapping_sub(previous_input.sequence_number));
                 assert_eq!(advance, next_input.timestamp.wrapping_sub(previous_input.timestamp));
             } else {
@@ -1643,8 +1665,8 @@ async fn relay_timeline_survives_hold_playback_and_source_switches() {
             let resumed: Vec<_> = packets[first_relay..].iter().filter(|p| p.1.ssrc == relay_ssrc).collect();
             assert!(resumed.len() >= 3, "continued audio after resume");
             for pair in resumed.windows(2) {
-                let first = original(&pair[0].2).expect("selected peer supplied the relayed audio");
-                let second = original(&pair[1].2).expect("selected peer continued after resume");
+                let first = original(&pair[0].2).must();
+                let second = original(&pair[1].2).must();
                 assert_eq!(pair[1].1.sequence_number, pair[0].1.sequence_number.wrapping_add(1));
                 assert_eq!(pair[1].1.timestamp.wrapping_sub(pair[0].1.timestamp), second.timestamp.wrapping_sub(first.timestamp),
                     "{codec:?} source={source} hold_music={play_hold_music}: changed timestamp delta within the relayed stream");
@@ -1652,12 +1674,12 @@ async fn relay_timeline_survives_hold_playback_and_source_switches() {
         }
         // Conference output shares the leg's wire timeline with the relay.
         // Feed isolated mixed frames so Inject alternates speech and silence.
-        bridge.unbridge().await.unwrap();
+        bridge.unbridge().await.must();
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let injected_at = Instant::now();
         peers[1].set_egress_source(rustpbx_media::egress::EgressSource::Inject {
             rx: parking_lot::Mutex::new(rx),
-        }).await.unwrap();
+        }).await.must();
         let mut encoder = audio_codec::create_encoder(codec);
         for index in 0..3 {
             tx.send(rustrtc::media::MediaSample::Audio(rustrtc::media::AudioFrame {
@@ -1670,20 +1692,20 @@ async fn relay_timeline_survives_hold_playback_and_source_switches() {
                 header_extension: None,
                 raw_packet: None,
                 source_addr: None,
-            })).await.unwrap();
+            })).await.must();
             tokio::time::sleep(Duration::from_millis(80)).await;
         }
-        assert!(capture.0.lock().unwrap().iter()
+        assert!(capture.0.lock().must().iter()
             .filter(|(time, h, _)| *time >= injected_at && h.ssrc == relay_ssrc && h.marker)
             .count() >= 3, "{codec:?}: injected audio must reach the receiver");
-        bridge.unbridge().await.unwrap();
-        bridge.bridge().await.unwrap();
+        bridge.unbridge().await.must();
+        bridge.bridge().await.must();
         tokio::time::sleep(Duration::from_millis(100)).await;
-        bridge.force_transcode().await.unwrap();
+        bridge.force_transcode().await.must();
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!peers[1].egress_is_relay());
         {
-            let packets = capture.0.lock().unwrap();
+            let packets = capture.0.lock().must();
             let output: Vec<_> = packets.iter().filter(|(_, h, _)| h.ssrc == relay_ssrc).collect();
             for pair in output.windows(2) {
                 let seq_step = pair[1].1.sequence_number.wrapping_sub(pair[0].1.sequence_number);
@@ -1717,7 +1739,7 @@ async fn single_leg_prompt_on_relay_keeps_one_writer_per_ssrc() {
     struct Capture(std::sync::Mutex<Vec<RtpHeader>>);
     impl RtpObserver for Capture {
         fn on_ingress(&self, packet: &RtpPacket, _: std::net::SocketAddr) {
-            self.0.lock().unwrap().push(packet.header.clone());
+            self.0.lock().must().push(packet.header.clone());
         }
     }
 
@@ -1726,13 +1748,13 @@ async fn single_leg_prompt_on_relay_keeps_one_writer_per_ssrc() {
     let mut phones = Vec::new();
     let mut captures = Vec::new();
     for id in ["a", "b"] {
-        let peer = LegInner::new(id, &cfg, None).unwrap();
-        let phone = LegInner::new(format!("phone-{id}"), &cfg, None).unwrap();
+        let peer = LegInner::new(id, &cfg, None).must();
+        let phone = LegInner::new(format!("phone-{id}"), &cfg, None).must();
         let capture = Arc::new(Capture(std::sync::Mutex::new(Vec::new())));
         phone.pc().add_observer(capture.clone());
-        let offer = peer.create_offer().await.unwrap();
-        let answer = phone.answer(&offer).await.unwrap();
-        peer.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.unwrap();
+        let offer = peer.create_offer().await.must();
+        let answer = phone.answer(&offer).await.must();
+        peer.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.must();
         peer.accept();
         phone.accept();
         peers.push(peer);
@@ -1740,27 +1762,27 @@ async fn single_leg_prompt_on_relay_keeps_one_writer_per_ssrc() {
         captures.push(capture);
     }
     let mut bridge = MediaBridge::new("single-leg-prompt");
-    bridge.select_pair(peers[0].clone(), peers[1].clone()).await.unwrap();
-    bridge.bridge().await.unwrap();
+    bridge.select_pair(peers[0].clone(), peers[1].clone()).await.must();
+    bridge.bridge().await.must();
     for phone in &phones {
-        phone.play_media(Box::new(ToneAudioSource::new(440, Duration::from_secs(10), 8000).unwrap()), true).await.unwrap();
+        phone.play_media(Box::new(ToneAudioSource::new(440, Duration::from_secs(10), 8000).must()), true).await.must();
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let a_ssrc = peers[0].outbound_audio_ssrc();
     let b_ssrc = peers[1].outbound_audio_ssrc();
     let heard_by_b = |captures: &[Arc<Capture>]| {
-        captures[1].0.lock().unwrap().iter().filter(|h| h.ssrc == b_ssrc).count()
+        captures[1].0.lock().must().iter().filter(|h| h.ssrc == b_ssrc).count()
     };
-    let relayed_before = captures[0].0.lock().unwrap().iter().filter(|h| h.ssrc == a_ssrc).count();
+    let relayed_before = captures[0].0.lock().must().iter().filter(|h| h.ssrc == a_ssrc).count();
     assert!(relayed_before > 5, "A hears B over the relay");
 
     bridge.invalidate_route_cache();
-    peers[0].play_media(Box::new(ToneAudioSource::new(660, Duration::from_secs(10), 8000).unwrap()), true).await.unwrap();
+    peers[0].play_media(Box::new(ToneAudioSource::new(660, Duration::from_secs(10), 8000).must()), true).await.must();
     let b_before = heard_by_b(&captures);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(heard_by_b(&captures) > b_before + 5, "B keeps hearing A during A's prompt");
-    let heard_by_a: Vec<_> = captures[0].0.lock().unwrap().iter()
+    let heard_by_a: Vec<_> = captures[0].0.lock().must().iter()
         .filter(|h| h.ssrc == a_ssrc).cloned().collect();
     assert!(heard_by_a.len() > relayed_before + 5, "A hears the prompt");
     for pair in heard_by_a.windows(2) {

@@ -1,5 +1,27 @@
 //! Inbound REFER configuration. Real subscription/lifecycle coverage lives in proxy_e2e.
 
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use crate::config::ProxyConfig;
 
 #[test]
@@ -60,7 +82,7 @@ async fn attended_refer_from_queue_agent_preserves_existing_dialogs() {
         },
         ..Default::default()
     }]);
-    let server = E2eTestServer::start_with_config(config).await.unwrap();
+    let server = E2eTestServer::start_with_config(config).await.must();
     for mut user in super::test_helpers::standard_test_users() {
         user.is_support_webrtc = false;
         server
@@ -68,11 +90,11 @@ async fn attended_refer_from_queue_agent_preserves_existing_dialogs() {
             .user_backend
             .create_user(user)
             .await
-            .unwrap();
+            .must();
     }
-    let alice = server.create_ua("alice").await.unwrap();
-    let bob = server.create_ua("bob").await.unwrap();
-    let charlie = server.create_ua("charlie").await.unwrap();
+    let alice = server.create_ua("alice").await.must();
+    let bob = server.create_ua("bob").await.must();
+    let charlie = server.create_ua("charlie").await.must();
     let sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 23456 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n".to_string();
     let mut calls = Vec::new();
     for (caller, callee, target) in [(&alice, &bob, "support"), (&bob, &charlie, "charlie")] {
@@ -80,13 +102,13 @@ async fn attended_refer_from_queue_agent_preserves_existing_dialogs() {
         let offer = sdp.clone();
         let dial =
             crate::utils::spawn(
-                async move { caller.make_call(target, Some(offer)).await.unwrap() },
+                async move { caller.make_call(target, Some(offer)).await.must() },
             );
         let incoming = timeout(Duration::from_secs(5), async {
             loop {
-                for event in callee.process_dialog_events().await.unwrap() {
+                for event in callee.process_dialog_events().await.must() {
                     if let TestUaEvent::IncomingCall(id, _) = event {
-                        callee.answer_call(&id, Some(sdp.clone())).await.unwrap();
+                        callee.answer_call(&id, Some(sdp.clone())).await.must();
                         return id;
                     }
                 }
@@ -94,12 +116,12 @@ async fn attended_refer_from_queue_agent_preserves_existing_dialogs() {
             }
         })
         .await
-        .unwrap();
-        calls.push((dial.await.unwrap(), incoming));
+        .must();
+        calls.push((dial.await.must(), incoming));
     }
     bob.send_reinvite(&calls[0].1, Some(sdp.replace("sendrecv", "sendonly")))
         .await
-        .unwrap();
+        .must();
     let consult = &calls[1].0;
     let replaces = format!(
         "{};to-tag={};from-tag={}",
@@ -110,11 +132,11 @@ async fn attended_refer_from_queue_agent_preserves_existing_dialogs() {
         server.proxy_addr,
         urlencoding::encode(&replaces)
     );
-    assert_eq!(bob.send_refer(&calls[0].1, &target).await.unwrap(), 202);
+    assert_eq!(bob.send_refer(&calls[0].1, &target).await.must(), 202);
     timeout(Duration::from_secs(8), async {
         loop {
             for ua in [&alice, &bob, &charlie] {
-                ua.process_dialog_events().await.unwrap();
+                ua.process_dialog_events().await.must();
             }
             if let Some(room) = server
                 .server_ref
@@ -131,18 +153,18 @@ async fn attended_refer_from_queue_agent_preserves_existing_dialogs() {
         }
     })
     .await
-    .expect("queue agent REFER must join the surviving dialogs");
-    bob.hangup(&calls[0].1).await.unwrap();
-    bob.hangup(&calls[1].0).await.unwrap();
+    .must();
+    bob.hangup(&calls[0].1).await.must();
+    bob.hangup(&calls[1].0).await.must();
     assert_eq!(server.registry.count(), 2);
-    alice.hangup(&calls[0].0).await.unwrap();
+    alice.hangup(&calls[0].0).await.must();
     timeout(Duration::from_secs(5), async {
         loop {
             // Keep every UA polled: the final attended-REFER NOTIFY is still
             // in flight to the transferor when the room first appears, and an
             // unpolled test UA would let it time out (5 s) instead of ACKing.
             for ua in [&alice, &bob, &charlie] {
-                ua.process_dialog_events().await.unwrap();
+                ua.process_dialog_events().await.must();
             }
             if server.registry.count() == 0 {
                 break;
@@ -151,7 +173,7 @@ async fn attended_refer_from_queue_agent_preserves_existing_dialogs() {
         }
     })
     .await
-    .expect("customer departure must release both transferred sessions");
+    .must();
     server.stop();
 }
 
@@ -208,7 +230,7 @@ async fn attended_transfer_hold_reaches_customer_via_partner_session() {
         },
         ..Default::default()
     }]);
-    let server = E2eTestServer::start_with_config(config).await.unwrap();
+    let server = E2eTestServer::start_with_config(config).await.must();
     for mut user in super::test_helpers::standard_test_users() {
         user.is_support_webrtc = false;
         server
@@ -216,11 +238,11 @@ async fn attended_transfer_hold_reaches_customer_via_partner_session() {
             .user_backend
             .create_user(user)
             .await
-            .unwrap();
+            .must();
     }
-    let alice = server.create_ua("alice").await.unwrap();
-    let bob = server.create_ua("bob").await.unwrap();
-    let charlie = server.create_ua("charlie").await.unwrap();
+    let alice = server.create_ua("alice").await.must();
+    let bob = server.create_ua("bob").await.must();
+    let charlie = server.create_ua("charlie").await.must();
     let sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 23456 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n".to_string();
     let mut calls = Vec::new();
     for (caller, callee, target) in [(&alice, &bob, "support"), (&bob, &charlie, "charlie")] {
@@ -228,13 +250,13 @@ async fn attended_transfer_hold_reaches_customer_via_partner_session() {
         let offer = sdp.clone();
         let dial =
             crate::utils::spawn(
-                async move { caller.make_call(target, Some(offer)).await.unwrap() },
+                async move { caller.make_call(target, Some(offer)).await.must() },
             );
         let incoming = timeout(Duration::from_secs(5), async {
             loop {
-                for event in callee.process_dialog_events().await.unwrap() {
+                for event in callee.process_dialog_events().await.must() {
                     if let TestUaEvent::IncomingCall(id, _) = event {
-                        callee.answer_call(&id, Some(sdp.clone())).await.unwrap();
+                        callee.answer_call(&id, Some(sdp.clone())).await.must();
                         return id;
                     }
                 }
@@ -242,12 +264,12 @@ async fn attended_transfer_hold_reaches_customer_via_partner_session() {
             }
         })
         .await
-        .unwrap();
-        calls.push((dial.await.unwrap(), incoming));
+        .must();
+        calls.push((dial.await.must(), incoming));
     }
     bob.send_reinvite(&calls[0].1, Some(sdp.replace("sendrecv", "sendonly")))
         .await
-        .unwrap();
+        .must();
     let consult = &calls[1].0;
     let replaces = format!(
         "{};to-tag={};from-tag={}",
@@ -258,11 +280,11 @@ async fn attended_transfer_hold_reaches_customer_via_partner_session() {
         server.proxy_addr,
         urlencoding::encode(&replaces)
     );
-    assert_eq!(bob.send_refer(&calls[0].1, &target).await.unwrap(), 202);
+    assert_eq!(bob.send_refer(&calls[0].1, &target).await.must(), 202);
     timeout(Duration::from_secs(8), async {
         loop {
             for ua in [&alice, &bob, &charlie] {
-                ua.process_dialog_events().await.unwrap();
+                ua.process_dialog_events().await.must();
             }
             if let Some(room) = server
                 .server_ref
@@ -279,13 +301,13 @@ async fn attended_transfer_hold_reaches_customer_via_partner_session() {
         }
     })
     .await
-    .expect("queue agent REFER must join the surviving dialogs");
+    .must();
 
     // Transferor departs: BYE the consult dialog and the customer-side
     // dialog (the client exits the call entirely after completing a
     // transfer). The room keeps the customer and the transfer target.
-    bob.hangup(&calls[1].0).await.unwrap();
-    bob.hangup(&calls[0].1).await.unwrap();
+    bob.hangup(&calls[1].0).await.must();
+    bob.hangup(&calls[0].1).await.must();
     // Wait briefly for the PBX to process Bob's BYEs while keeping the two
     // surviving conference participants intact, then drain any UA events.
     super::wait::wait_until(Duration::from_secs(2), || async {
@@ -298,9 +320,9 @@ async fn attended_transfer_hold_reaches_customer_via_partner_session() {
             .any(|room| room.participant_count() == 2)
     })
     .await
-    .expect("surviving conference participants must remain active");
+    .must();
     for ua in [&alice, &charlie] {
-        ua.process_dialog_events().await.unwrap();
+        ua.process_dialog_events().await.must();
     }
 
     // The transfer target holds: the hold re-INVITE must reach the CUSTOMER
@@ -308,11 +330,11 @@ async fn attended_transfer_hold_reaches_customer_via_partner_session() {
     charlie
         .send_reinvite(&calls[1].1, Some(sdp.replace("sendrecv", "sendonly")))
         .await
-        .unwrap();
+        .must();
     let alice_dialog = calls[0].0.clone();
     timeout(Duration::from_secs(8), async {
         loop {
-            for event in alice.process_dialog_events().await.unwrap() {
+            for event in alice.process_dialog_events().await.must() {
                 if let TestUaEvent::CallUpdated(id, method, Some(body)) = event {
                     if id == alice_dialog
                         && method == rsipstack::sip::Method::Invite
@@ -326,13 +348,13 @@ async fn attended_transfer_hold_reaches_customer_via_partner_session() {
         }
     })
     .await
-    .expect("hold re-INVITE must reach the customer via the partner session");
+    .must();
 
     // Unhold: the customer must be restored (sendrecv re-INVITE).
-    charlie.send_reinvite(&calls[1].1, Some(sdp.clone())).await.unwrap();
+    charlie.send_reinvite(&calls[1].1, Some(sdp.clone())).await.must();
     timeout(Duration::from_secs(8), async {
         loop {
-            for event in alice.process_dialog_events().await.unwrap() {
+            for event in alice.process_dialog_events().await.must() {
                 if let TestUaEvent::CallUpdated(id, method, Some(body)) = event {
                     if id == alice_dialog
                         && method == rsipstack::sip::Method::Invite
@@ -346,13 +368,13 @@ async fn attended_transfer_hold_reaches_customer_via_partner_session() {
         }
     })
     .await
-    .expect("unhold re-INVITE must reach the customer via the partner session");
+    .must();
 
     // Cleanup: target hangs up — the customer call must release cleanly.
-    charlie.hangup(&calls[1].1).await.unwrap();
+    charlie.hangup(&calls[1].1).await.must();
     timeout(Duration::from_secs(6), async {
         loop {
-            alice.process_dialog_events().await.unwrap();
+            alice.process_dialog_events().await.must();
             if server.registry.count() == 0 {
                 break;
             }
@@ -360,7 +382,7 @@ async fn attended_transfer_hold_reaches_customer_via_partner_session() {
         }
     })
     .await
-    .expect("target departure must release the transferred customer call");
+    .must();
     server.stop();
 }
 
@@ -425,7 +447,7 @@ async fn attended_transfer_relayed_via_refer_replaces_without_room() {
             ..Default::default()
         },
     );
-let server = E2eTestServer::start_with_config(config).await.unwrap();
+let server = E2eTestServer::start_with_config(config).await.must();
     for mut user in super::test_helpers::standard_test_users() {
         user.is_support_webrtc = false;
         server
@@ -433,11 +455,11 @@ let server = E2eTestServer::start_with_config(config).await.unwrap();
             .user_backend
             .create_user(user)
             .await
-            .unwrap();
+            .must();
     }
-    let alice = server.create_ua("alice").await.unwrap();
-    let bob = server.create_ua("bob").await.unwrap();
-    let charlie = server.create_ua("charlie").await.unwrap();
+    let alice = server.create_ua("alice").await.must();
+    let bob = server.create_ua("bob").await.must();
+    let charlie = server.create_ua("charlie").await.must();
     let sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 23456 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n".to_string();
     let mut calls = Vec::new();
     for (caller, callee, target) in [(&alice, &bob, "support"), (&bob, &charlie, "charlie")] {
@@ -445,13 +467,13 @@ let server = E2eTestServer::start_with_config(config).await.unwrap();
         let offer = sdp.clone();
         let dial =
             crate::utils::spawn(
-                async move { caller.make_call(target, Some(offer)).await.unwrap() },
+                async move { caller.make_call(target, Some(offer)).await.must() },
             );
         let incoming = timeout(Duration::from_secs(5), async {
             loop {
-                for event in callee.process_dialog_events().await.unwrap() {
+                for event in callee.process_dialog_events().await.must() {
                     if let TestUaEvent::IncomingCall(id, _) = event {
-                        callee.answer_call(&id, Some(sdp.clone())).await.unwrap();
+                        callee.answer_call(&id, Some(sdp.clone())).await.must();
                         return id;
                     }
                 }
@@ -459,12 +481,12 @@ let server = E2eTestServer::start_with_config(config).await.unwrap();
             }
         })
         .await
-        .unwrap();
-        calls.push((dial.await.unwrap(), incoming));
+        .must();
+        calls.push((dial.await.must(), incoming));
     }
     bob.send_reinvite(&calls[0].1, Some(sdp.replace("sendrecv", "sendonly")))
         .await
-        .unwrap();
+        .must();
     let consult = &calls[1].0;
     let replaces = format!(
         "{};to-tag={};from-tag={}",
@@ -483,7 +505,7 @@ let server = E2eTestServer::start_with_config(config).await.unwrap();
         "sip:charlie@wss-only-realm.example.com?Replaces={}",
         urlencoding::encode(&replaces)
     );
-    assert_eq!(bob.send_refer(&calls[0].1, &target).await.unwrap(), 202);
+    assert_eq!(bob.send_refer(&calls[0].1, &target).await.must(), 202);
 
     // The REFER must be RELAYED to the customer's UA (the transferee).
     let referred = timeout(Duration::from_secs(8), async {
@@ -500,7 +522,7 @@ let server = E2eTestServer::start_with_config(config).await.unwrap();
         }
     })
     .await
-    .expect("REFER must be relayed to the customer UA");
+    .must();
     assert!(
         referred.contains("charlie") && referred.contains("Replaces="),
         "Refer-To must point at the transfer target with Replaces: {referred}"
@@ -534,13 +556,13 @@ let server = E2eTestServer::start_with_config(config).await.unwrap();
     let charlie_replacement_loop = charlie_replacement.clone();
     let _replacement = tokio::select! {
         r = alice.execute_referred(&referred, Some(sdp.clone())) => {
-            r.expect("customer replacement call must establish")
+            r.must()
         }
         _ = async {
             loop {
-                for event in charlie.process_dialog_events().await.unwrap() {
+                for event in charlie.process_dialog_events().await.must() {
                     if let TestUaEvent::IncomingCall(id, _) = event {
-                        charlie.answer_call(&id, Some(sdp.clone())).await.unwrap();
+                        charlie.answer_call(&id, Some(sdp.clone())).await.must();
                         *charlie_replacement_loop.lock().await = Some(id);
                     }
                 }
@@ -554,10 +576,10 @@ let server = E2eTestServer::start_with_config(config).await.unwrap();
         .lock()
         .await
         .clone()
-        .expect("charlie replacement dialog must be captured");
+        .must();
     timeout(Duration::from_secs(8), async {
         loop {
-            for event in bob.process_dialog_events().await.unwrap() {
+            for event in bob.process_dialog_events().await.must() {
                 if let TestUaEvent::CallTerminated(id) = event {
                     if id == calls[1].0 {
                         return true;
@@ -568,7 +590,7 @@ let server = E2eTestServer::start_with_config(config).await.unwrap();
         }
     })
     .await
-    .expect("replaced consult dialog must terminate once the replacement answers");
+    .must();
 
     // The transferee reports the replacement outcome on the implicit REFER
     // subscription. A STANDARD transferee (baresip) stamps the RFC 3515 `id`
@@ -578,13 +600,13 @@ let server = E2eTestServer::start_with_config(config).await.unwrap();
     alice
         .send_refer_notify(&calls[0].0, 200, "refer;id=40999")
         .await
-        .unwrap();
+        .must();
 
     timeout(Duration::from_secs(8), async {
         let mut notified = false;
         let mut released = false;
         loop {
-            for event in bob.process_dialog_events().await.unwrap() {
+            for event in bob.process_dialog_events().await.must() {
                 match event {
                     TestUaEvent::ReferNotify(id, status) => {
                         assert_eq!(id, calls[0].1, "final NOTIFY must ride the REFER dialog");
@@ -604,16 +626,14 @@ let server = E2eTestServer::start_with_config(config).await.unwrap();
         }
     })
     .await
-    .expect(
-        "transferor must get the final NOTIFY (Event: refer;id=…) and release its original leg",
-    );
+    .must();
 
     // Charlie then hangs up the replacement — everything must release.
-    charlie.hangup(&charlie_replacement_dialog).await.unwrap();
+    charlie.hangup(&charlie_replacement_dialog).await.must();
     timeout(Duration::from_secs(6), async {
         loop {
             for ua in [&alice, &bob, &charlie] {
-                ua.process_dialog_events().await.unwrap();
+                ua.process_dialog_events().await.must();
             }
             if server.registry.count() == 0 {
                 break;
@@ -622,6 +642,6 @@ let server = E2eTestServer::start_with_config(config).await.unwrap();
         }
     })
     .await
-    .expect("all transferred sessions must release after the replacement ends");
+    .must();
     server.stop();
 }

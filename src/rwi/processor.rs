@@ -4299,6 +4299,28 @@ impl RwiCommandProcessor {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::call::domain::{ReferNotifyEvent, ReferNotifyEventType};
     use crate::proxy::tests::common::create_test_server;
@@ -4345,8 +4367,8 @@ mod tests {
                                     reason: None,
                                     event_type: ReferNotifyEventType::Notify,
                                 })
-                                .unwrap();
-                            assert_eq!(second_rx.try_recv().unwrap().call_id, "remaining-call");
+                                .must();
+                            assert_eq!(second_rx.try_recv().must().call_id, "remaining-call");
                         }
                         break;
                     }
@@ -4355,7 +4377,7 @@ mod tests {
                 }
             })
             .await
-            .expect("drop must remove its sender without another registration");
+            .must();
         }
     }
 
@@ -4375,7 +4397,7 @@ mod tests {
         ] {
             assert_eq!(
                 RwiCommandProcessor::resolve_originate_session_id(Some(explicit), "client-call-id")
-                    .unwrap(),
+                    .must(),
                 explicit,
                 "custom session id must ride verbatim"
             );
@@ -4404,7 +4426,7 @@ mod tests {
     #[test]
     fn originate_without_override_derives_from_call_id() {
         let derived = RwiCommandProcessor::resolve_originate_session_id(None, "leg@host")
-            .expect("no override never fails");
+            .must();
         assert!(derived.bytes().all(|b| b.is_ascii_hexdigit()));
         assert!(
             (crate::call::session_id::LENGTH_MIN..=crate::call::session_id::LENGTH_MAX)

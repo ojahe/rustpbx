@@ -1,14 +1,9 @@
 # Observability
 
-RustPBX supports two tiers of observability, controlled by Cargo feature flags:
-
-| Tier | Feature flag | What you get |
-|---|---|---|
-| Community | `addon-observability` (default) | Prometheus scrape endpoint + liveness probe |
-| Commercial | `addon-telemetry` (replaces community) | Prometheus + OpenTelemetry traces (OTLP/gRPC) |
-
-The two tiers are mutually exclusive at compile time.  
-When `addon-telemetry` is active it installs the same Prometheus recorder and endpoints as the community tier, **plus** full distributed tracing.
+RustPBX has a single observability addon, `addon-observability` (part of the
+`default` feature set). It provides the Prometheus scrape endpoint, the
+liveness probe and an optional OTLP/HTTP JSON metrics push. There is no
+separate commercial `addon-telemetry` feature and no trace/span export.
 
 ---
 
@@ -23,11 +18,15 @@ cargo build                          # includes addon-observability
 cargo build --no-default-features    # no observability
 ```
 
-### Configuration (`config.toml`)
+### Configuration (`observability.toml`)
+
+The addon reads `observability.toml` from the same directory as the main
+configuration file (for example `config/observability.toml` next to
+`config.toml`). If the file is missing, the defaults below apply. Keys are
+top-level (there is no `[metrics]` table):
 
 ```toml
-[metrics]
-# Set to false to completely disable both /metrics and /healthz.
+# Set to false to disable both /metrics and /healthz.
 enabled      = true
 
 # HTTP path served by GET /metrics (Prometheus text format).
@@ -42,13 +41,13 @@ healthz_path = "/healthz"
 # token = "change-me"
 ```
 
-All keys are optional; the defaults shown above apply when the section is absent.
-
 ### Endpoints
 
 #### `GET /healthz`
 
-Unauthenticated liveness probe.  Always returns HTTP 200 while the process is running.
+Unauthenticated liveness probe. Returns HTTP 200 while the process is running
+(`"status": "ok"`); returns HTTP 500 with `"status": "draining"` while the node
+is draining during graceful shutdown so load balancers stop routing to it.
 
 ```json
 {
@@ -248,77 +247,39 @@ scrape_configs:
 
 ---
 
-## Commercial tier — OpenTelemetry
+## Optional OTLP/HTTP metrics push
 
-> Requires the `addon-telemetry` feature (bundled in the `commerce` feature set).
-
-```sh
-cargo build --features commerce
-```
-
-The commercial addon **supersedes** the community addon.  It installs the same
-Prometheus endpoint and adds OpenTelemetry trace export via OTLP/gRPC.
-
-### Configuration (`config.toml`)
+The `addon-observability` addon can additionally push per-call RTP quality
+metrics to an OTLP/HTTP **JSON** metrics collector (for example an
+OpenTelemetry Collector's `/v1/metrics` endpoint). This is metrics only — no
+distributed tracing spans are exported. The same `observability.toml` file
+takes these top-level keys:
 
 ```toml
-[metrics]
-enabled      = true
-path         = "/metrics"
-healthz_path = "/healthz"
-# token = "change-me"
-
-[otel]
-# OTLP gRPC endpoint of your collector (Jaeger / Grafana Tempo / etc.)
-endpoint     = "http://otelcol:4317"
-
-# service.name resource attribute sent with every span.
-service_name = "rustpbx"
-
-# Head-sampling ratio in [0.0, 1.0].  Default: 0.1 (10 %).
-sample_ratio = 0.1
-
-# Also push metrics via OTLP (in addition to Prometheus pull).
-export_metrics = false
-
-# Attach trace IDs to structured log records.
-log_trace_id = true
+# Optional OTLP/HTTP JSON metrics collector endpoint (http or https only).
+# When set, the exporter POSTs application/json to this URL. An invalid URL
+# logs a warning and disables OTLP export.
+otlp_endpoint      = "http://127.0.0.1:4318/v1/metrics"
+# Push interval in seconds (minimum 1, default 15).
+otlp_interval_secs = 15
+# Per-request timeout in seconds (minimum 1, default 5).
+otlp_timeout_secs  = 5
 ```
 
-### How tracing is injected
+### What is exported
 
-The commercial addon uses `tracing_subscriber::reload` to hot-swap a no-op
-placeholder with a live OpenTelemetry layer after the SDK is fully initialised.
-This avoids the chicken-and-egg problem of needing the subscriber to exist
-before the OTel SDK is ready.
-
-```
-main()
-  └─ observability::init_reload_layer()   ← placeholder layer registered first
-       └─ tracing_subscriber::registry()
-            .with(reload_layer)
-            .with(env_filter)
-            .with(fmt_layer)
-            .try_init()
-
-TelemetryAddon::initialize()
-  └─ init OTel SDK + OTLP exporter
-  └─ observability::install_otel_layer()  ← hot-swaps placeholder with OTel layer
-```
-
-### Span events emitted per call
-
-On every completed call the commercial hook emits a structured `tracing::info!`
-event that the OTel layer picks up and turns into an OTLP span event:
-
-| Field | Description |
-|---|---|
-| `call_id` | Unique call identifier |
-| `direction` | `inbound` / `outbound` / `internal` |
-| `result` | `ok` / `redirect` / `rejected` / `failed` |
-| `duration_s` | Total call duration (seconds, float) |
-| `talk_s` | Talk time for answered calls |
-| `status_code` | Final SIP response code |
+* Ticks with no retained call-quality samples are skipped (no empty POST).
+* The body is an OTLP `ExportMetricsServiceRequest` encoded as JSON with
+  resource attributes `service.name = "rustpbx"` and `service.version`, and
+  scope `rustpbx.telemetry`.
+* Each sample is exported as gauge data points (spanning the exporter start
+  time to the tick time) with data-point attributes `call.id` (string),
+  `tenant.id` (int) and `trunk` (string), for these metrics:
+  `rustpbx_call_rtp_packets_sent`, `rustpbx_call_rtp_packets_received`,
+  `rustpbx_call_rtp_jitter_ms`, `rustpbx_call_rtp_loss_percent`,
+  `rustpbx_call_mos`.
+* Delivery failures (non-2xx or network errors) are logged as warnings without
+  the endpoint URL; export never blocks or fails call processing.
 
 ---
 
@@ -355,6 +316,101 @@ histogram_quantile(0.95, rate(rustpbx_call_duration_seconds_bucket[5m]))
 # P95 talk time for answered calls
 histogram_quantile(0.95, rate(rustpbx_call_talk_time_seconds_bucket[5m]))
 ```
+
+## Alerting rules and runbook
+
+Metrics are exposed by the `addon-observability` addon; the rules below do
+nothing unless that addon is enabled and Prometheus scrapes the endpoint. The
+repository ships no alerting engine or built-in thresholds: the Prometheus
+rules below are a starting point and must be tuned to your baseline. The
+`up == 0` target-down rule is the foundation for every other alert.
+
+```yaml
+groups:
+  - name: rustpbx
+    rules:
+      - alert: RustPbxTargetDown
+        expr: up{job="rustpbx"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "rustpbx metrics endpoint is unscrapeable"
+          description: "Prometheus cannot scrape {{ $labels.instance }} for 1m; check process liveness, metrics port and auth."
+
+      - alert: RustPbxProcessRestarted
+        expr: rustpbx_process_uptime_seconds < 300
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "rustpbx restarted recently"
+          description: "Process uptime is below 5 minutes; check crash logs, OOM and deployment history."
+
+      - alert: RustPbxTrunkOffline
+        expr: rustpbx_trunk_status == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Trunk {{ $labels.trunk_id }} is offline"
+          description: "Trunk status has been 0 for 2m; check peer REGISTER/OPTIONS, network and credentials."
+
+      - alert: RustPbxCallFailureRateHigh
+        expr: |
+          sum(rate(rustpbx_calls_total{result="failed"}[5m]))
+            / clamp_min(sum(rate(rustpbx_calls_total[5m])), 1e-9) > 0.1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Call failure rate above 10%"
+          description: "Break down by direction and check 5xx responses, routing and trunks."
+
+      - alert: RustPbxAuthFailuresSpike
+        expr: sum by (method, reason) (rate(rustpbx_auth_failure_total[5m])) > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Authentication failures spiking (method={{ $labels.method }}, reason={{ $labels.reason }})"
+          description: "Possible bad credentials, scanning or attack; verify source and ban policy."
+
+      - alert: RustPbxQueueBacklog
+        expr: rustpbx_queue_size > 20
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Queue {{ $labels.queue }} backlog"
+          description: "Check online agents and queue routing/overflow configuration."
+
+      - alert: RustPbxResourcePressure
+        expr: |
+          rustpbx_process_open_fds > 4096
+            or rustpbx_process_resident_memory_bytes > 4 * 1024 * 1024 * 1024
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "rustpbx file descriptors or resident memory high"
+          description: "Correlate with call volume for leaks; check connection/media cleanup."
+```
+
+Runbook (triage order):
+
+1. Verify `up` and `/metrics` reachability, and that `rustpbx_info`'s `version`
+   matches the expected release.
+2. For trunk alerts, inspect `rustpbx_trunk_status{trunk_id}` together with the
+   SIP logs and peer state; do not rely on failure counters alone.
+3. Drill into failure/auth alerts with the `direction`, `result`, `method` and
+   `reason` labels; metrics are aggregate counters, so single-call diagnosis
+   still needs SIP logs/CDRs.
+4. For queue backlog, check agent state, `rustpbx_queue_abandoned_total` and
+   overflow configuration.
+5. Correlate resource alerts with `rustpbx_process_uptime_seconds` to rule out
+   restart-induced drops.
+6. Record the time window and labels after recovery, and base threshold changes
+   on at least one full business cycle of history.
+
+Note: `rustpbx_calls_total`'s `result` label only takes
+`ok`/`redirect`/`rejected`/`failed`; `rustpbx_trunk_status` is updated by trunk
+probing; histogram alerts must use `histogram_quantile` over `_bucket` series.
+Local tests only verify metric rendering and cannot prove that production alert
+rules are deployed or that thresholds are appropriate.
 
 ## Retained packet-stage evidence
 

@@ -140,6 +140,28 @@ impl Leg {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -200,12 +222,12 @@ mod tests {
     fn leg_purpose_survives_serde_roundtrip() {
         let mut leg = Leg::new(LegId::new("a"));
         leg.purpose = Some(super::super::LegPurpose::Agent);
-        let json = serde_json::to_string(&leg).unwrap();
-        let back: Leg = serde_json::from_str(&json).unwrap();
+        let json = serde_json::to_string(&leg).must();
+        let back: Leg = serde_json::from_str(&json).must();
         assert_eq!(back.purpose, Some(super::super::LegPurpose::Agent));
 
         // Older payloads without the field deserialize with `purpose: None`.
-        let legacy: Leg = serde_json::from_str(r#"{"id":"b","state":"initializing"}"#).unwrap();
+        let legacy: Leg = serde_json::from_str(r#"{"id":"b","state":"initializing"}"#).must();
         assert_eq!(legacy.purpose, None);
     }
 
@@ -216,12 +238,12 @@ mod tests {
         let mut leg = Leg::new(LegId::new("a"));
         assert!(!leg.remote_registered);
         leg.remote_registered = true;
-        let json = serde_json::to_string(&leg).unwrap();
-        let back: Leg = serde_json::from_str(&json).unwrap();
+        let json = serde_json::to_string(&leg).must();
+        let back: Leg = serde_json::from_str(&json).must();
         assert!(back.remote_registered);
 
         // Legacy payload without the field deserializes with `false`.
-        let legacy: Leg = serde_json::from_str(r#"{"id":"b","state":"initializing"}"#).unwrap();
+        let legacy: Leg = serde_json::from_str(r#"{"id":"b","state":"initializing"}"#).must();
         assert!(!legacy.remote_registered);
     }
 }

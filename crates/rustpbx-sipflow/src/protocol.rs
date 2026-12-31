@@ -282,6 +282,29 @@ fn parse_batch(data: &[u8]) -> anyhow::Result<Vec<Packet>> {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
 
     #[test]
@@ -298,7 +321,7 @@ mod tests {
             client_id: 0,
         };
 
-        let decoded = parse_packet(&encode_packet(&packet)).expect("packet should decode");
+        let decoded = parse_packet(&encode_packet(&packet)).must();
 
         assert_eq!(decoded.msg_type, MsgType::Rtp);
         assert_eq!(decoded.payload, rtp);
@@ -428,8 +451,8 @@ mod tests {
     fn test_batch_roundtrip_multiple_packets() {
         let packets: Vec<Packet> = (0..5).map(sample_packet).collect();
 
-        let encoded = encode_batch(&packets).expect("encode should succeed");
-        let decoded = parse_datagram(&encoded).expect("datagram should parse");
+        let encoded = encode_batch(&packets).must();
+        let decoded = parse_datagram(&encoded).must();
 
         assert_eq!(decoded.len(), packets.len());
         for (i, (orig, got)) in packets.iter().zip(decoded.iter()).enumerate() {
@@ -447,8 +470,8 @@ mod tests {
     #[test]
     fn test_batch_single_packet_roundtrip() {
         let packets = vec![sample_packet(7)];
-        let encoded = encode_batch(&packets).expect("encode");
-        let decoded = parse_datagram(&encoded).expect("parse");
+        let encoded = encode_batch(&packets).must();
+        let decoded = parse_datagram(&encoded).must();
         assert_eq!(decoded.len(), 1);
     }
 
@@ -459,8 +482,8 @@ mod tests {
             .map(|i| (i % 256) as u8)
             .map(sample_packet)
             .collect();
-        let encoded = encode_batch(&packets).expect("encode at the boundary should succeed");
-        let decoded = parse_datagram(&encoded).expect("parse at boundary");
+        let encoded = encode_batch(&packets).must();
+        let decoded = parse_datagram(&encoded).must();
         assert_eq!(decoded.len(), MAX_BATCH_COUNT);
     }
 
@@ -483,15 +506,15 @@ mod tests {
         let packets_b = vec![sample_packet(2), sample_packet(3)];
 
         let mut buf = Vec::new();
-        encode_batch_into(&mut buf, &packets_a).unwrap();
+        encode_batch_into(&mut buf, &packets_a).must();
         let first_len = buf.len();
         // Second call should APPEND (not overwrite), producing two batches in
         // one buffer. The caller is responsible for clearing between calls.
-        encode_batch_into(&mut buf, &packets_b).unwrap();
+        encode_batch_into(&mut buf, &packets_b).must();
         assert!(buf.len() > first_len);
 
         // Each batch is independently parseable from its slice.
-        let parsed_a = parse_batch(&buf[..first_len]).expect("first batch");
+        let parsed_a = parse_batch(&buf[..first_len]).must();
         assert_eq!(parsed_a.len(), 1);
     }
 
@@ -501,7 +524,7 @@ mod tests {
         // through `parse_datagram` for backward compatibility.
         let packet = sample_packet(0);
         let encoded = encode_packet(&packet);
-        let decoded = parse_datagram(&encoded).expect("single-packet path");
+        let decoded = parse_datagram(&encoded).must();
         assert_eq!(decoded.len(), 1);
         assert_eq!(decoded[0].timestamp, packet.timestamp);
     }
@@ -524,7 +547,7 @@ mod tests {
 
     #[test]
     fn test_parse_batch_rejects_bad_version() {
-        let mut encoded = encode_batch(&[sample_packet(0)]).expect("encode");
+        let mut encoded = encode_batch(&[sample_packet(0)]).must();
         // BATCH_VERSION sits at byte offset 2 (after the 2-byte magic).
         encoded[2] = BATCH_VERSION + 1;
         let err = parse_datagram(&encoded).expect_err("bad batch version");
@@ -533,7 +556,7 @@ mod tests {
 
     #[test]
     fn test_parse_batch_rejects_truncated_frame() {
-        let mut encoded = encode_batch(&[sample_packet(0), sample_packet(1)]).expect("encode");
+        let mut encoded = encode_batch(&[sample_packet(0), sample_packet(1)]).must();
         // Truncate the tail so the last frame's declared length no longer fits.
         encoded.truncate(encoded.len() - 1);
         let err = parse_datagram(&encoded).expect_err("truncated frame");
@@ -545,7 +568,7 @@ mod tests {
 
     #[test]
     fn test_parse_batch_rejects_trailing_bytes() {
-        let mut encoded = encode_batch(&[sample_packet(0)]).expect("encode");
+        let mut encoded = encode_batch(&[sample_packet(0)]).must();
         encoded.push(0xFF); // dangling byte after the declared frames
         let err = parse_datagram(&encoded).expect_err("trailing bytes");
         assert!(err.to_string().contains("trailing"));
@@ -563,7 +586,7 @@ mod tests {
     fn test_batch_wire_format_header() {
         // Header: magic(2) + version(1) + count(2) + frame_len(4) + frame_body...
         let packets = vec![sample_packet(0)];
-        let encoded = encode_batch(&packets).unwrap();
+        let encoded = encode_batch(&packets).must();
         // Magic
         assert_eq!(&encoded[0..2], &[0x53, 0x47]);
         // Version

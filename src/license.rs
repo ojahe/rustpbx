@@ -531,6 +531,28 @@ pub async fn can_enable_addon(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use chrono::Duration;
 
@@ -643,7 +665,7 @@ mod tests {
     #[test]
     fn cached_license_for_verify_serves_fresh_entry() {
         insert_cached_entry("ttl-test-fresh", chrono::Utc::now());
-        let served = cached_license_for_verify("ttl-test-fresh").expect("fresh entry served");
+        let served = cached_license_for_verify("ttl-test-fresh").must();
         assert_eq!(served.plan, "cached-plan");
         assert!(get_cached_license("ttl-test-fresh").is_some());
         LICENSE_CACHE.remove("ttl-test-fresh");
@@ -665,7 +687,7 @@ mod tests {
         insert_cached_entry("ttl-test-verify", chrono::Utc::now());
         let served = verify_license("ttl-test-verify", None)
             .await
-            .expect("served from cache");
+            .must();
         assert_eq!(served.plan, "cached-plan");
         LICENSE_CACHE.remove("ttl-test-verify");
     }
@@ -674,7 +696,7 @@ mod tests {
     async fn trial_when_no_config() {
         let ids = vec!["branding".to_string()];
         let results = check_all_addon_licenses(&ids, &None).await;
-        let status = results.get("branding").expect("status recorded");
+        let status = results.get("branding").must();
         assert!(status.valid);
         assert!(status.is_trial);
     }
@@ -693,7 +715,7 @@ mod tests {
         let mut cfg = LicenseConfig::default();
         cfg.enforce = true;
         let results = check_all_addon_licenses(&vec!["branding".to_string()], &Some(cfg)).await;
-        assert!(!results.get("branding").unwrap().valid);
+        assert!(!results.get("branding").must().valid);
     }
 
     #[tokio::test]
@@ -702,7 +724,7 @@ mod tests {
         cfg.enforce = true;
         cfg.addons.insert("branding".to_string(), "global".to_string());
         let results = check_all_addon_licenses(&vec!["branding".to_string()], &Some(cfg)).await;
-        let status = results.get("branding").unwrap();
+        let status = results.get("branding").must();
         assert!(status.valid);
         assert!(status.is_trial);
     }
@@ -719,15 +741,15 @@ mod tests {
         use base64::Engine as _;
         use ring::signature::KeyPair as _;
         let rng = ring::rand::SystemRandom::new();
-        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
-        let kp = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).must();
+        let kp = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).must();
         let pubkey_hex: String = kp
             .public_key()
             .as_ref()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let payload_bytes = serde_json::to_vec(payload).unwrap();
+        let payload_bytes = serde_json::to_vec(payload).must();
         let sig = kp.sign(&payload_bytes);
         let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
         let token = format!("PBX1.{}.{}", b64(&payload_bytes), b64(sig.as_ref()));
@@ -739,7 +761,7 @@ mod tests {
         let (token, pk) = mint_token(
             &serde_json::json!({"plan": "pro", "exp": 4102444800i64, "scope": ["branding"]}),
         );
-        let info = verify_offline(&token, Some(&pk)).expect("valid token");
+        let info = verify_offline(&token, Some(&pk)).must();
         assert_eq!(info.plan, "pro");
         assert!(info.expiry.is_some());
         assert_eq!(info.scope, Some(vec!["branding".to_string()]));
@@ -749,10 +771,10 @@ mod tests {
     fn offline_token_rejects_tampered_payload() {
         use base64::Engine as _;
         let (token, pk) = mint_token(&serde_json::json!({"plan": "pro"}));
-        let rest = token.strip_prefix("PBX1.").unwrap();
+        let rest = token.strip_prefix("PBX1.").must();
         let mut it = rest.split('.');
-        let _payload = it.next().unwrap();
-        let sig = it.next().unwrap();
+        let _payload = it.next().must();
+        let sig = it.next().must();
         let fake = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(br#"{"plan":"enterprise"}"#);
         let tampered = format!("PBX1.{fake}.{sig}");
@@ -775,7 +797,7 @@ mod tests {
         cfg.addons.insert("e911".to_string(), "v1".to_string());
         cfg.keys.insert("v1".to_string(), token);
         let results = check_all_addon_licenses(&vec!["e911".to_string()], &Some(cfg)).await;
-        let status = results.get("e911").unwrap();
+        let status = results.get("e911").must();
         assert!(status.valid);
         assert!(!status.is_trial);
     }
@@ -789,15 +811,15 @@ mod tests {
         cfg.addons.insert("e911".to_string(), "v1".to_string());
         cfg.keys.insert("v1".to_string(), token);
         let results = check_all_addon_licenses(&vec!["e911".to_string()], &Some(cfg)).await;
-        assert!(!results.get("e911").unwrap().valid);
+        assert!(!results.get("e911").must().valid);
     }
 
     #[test]
     fn keygen_mint_verify_round_trip() {
-        let keypair = generate_keypair().expect("keypair");
+        let keypair = generate_keypair().must();
         assert_eq!(keypair.public_key_hex.len(), 64);
         assert_eq!(
-            public_key_from_private(&keypair.private_key_hex).expect("derive public"),
+            public_key_from_private(&keypair.private_key_hex).must(),
             keypair.public_key_hex
         );
         let scope = vec!["branding".to_string(), "fax".to_string()];
@@ -808,8 +830,8 @@ mod tests {
             Some(4102444800),
             Some("acme"),
         )
-        .expect("mint");
-        let info = verify_offline(&token, Some(&keypair.public_key_hex)).expect("verify");
+        .must();
+        let info = verify_offline(&token, Some(&keypair.public_key_hex)).must();
         assert!(info.valid);
         assert_eq!(info.plan, "pro");
         assert_eq!(info.scope, Some(scope));
@@ -818,26 +840,26 @@ mod tests {
 
     #[test]
     fn minted_token_rejects_wrong_public_key() {
-        let keypair = generate_keypair().expect("keypair");
-        let other = generate_keypair().expect("keypair");
+        let keypair = generate_keypair().must();
+        let other = generate_keypair().must();
         let token =
-            mint_offline_token(&keypair.private_key_hex, "pro", &[], None, None).expect("mint");
+            mint_offline_token(&keypair.private_key_hex, "pro", &[], None, None).must();
         assert!(verify_offline(&token, Some(&other.public_key_hex)).is_none());
     }
 
     #[test]
     fn mint_without_expiry_has_no_expiry() {
-        let keypair = generate_keypair().expect("keypair");
+        let keypair = generate_keypair().must();
         let token =
-            mint_offline_token(&keypair.private_key_hex, "pro", &[], None, None).expect("mint");
-        let info = verify_offline(&token, Some(&keypair.public_key_hex)).expect("verify");
+            mint_offline_token(&keypair.private_key_hex, "pro", &[], None, None).must();
+        let info = verify_offline(&token, Some(&keypair.public_key_hex)).must();
         assert!(info.expiry.is_none());
     }
 
     #[test]
     fn expiry_from_date_parses_end_of_day() {
-        let ts = expiry_from_date("2030-01-02").expect("parse");
-        let dt = chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0).expect("ts");
+        let ts = expiry_from_date("2030-01-02").must();
+        let dt = chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0).must();
         assert_eq!(dt.format("%Y-%m-%d").to_string(), "2030-01-02");
         assert!(expiry_from_date("not-a-date").is_err());
     }
@@ -855,18 +877,18 @@ mod tests {
         let valid = "a".repeat(64);
         assert!(public_key_config_issue(Some(&valid), false).is_none());
         let short = "a".repeat(62);
-        let issue = public_key_config_issue(Some(&short), false).expect("issue");
+        let issue = public_key_config_issue(Some(&short), false).must();
         assert!(issue.contains("public_key"));
-        let issue = public_key_config_issue(Some("zz"), false).expect("issue");
+        let issue = public_key_config_issue(Some("zz"), false).must();
         assert!(issue.contains("hex"));
     }
 
     #[test]
     fn allow_global_defaults_to_enabled() {
-        let parsed: LicenseConfig = serde_json::from_str("{}").expect("parse");
+        let parsed: LicenseConfig = serde_json::from_str("{}").must();
         assert!(parsed.allow_global);
         let parsed: LicenseConfig =
-            serde_json::from_str(r#"{"allow_global": false}"#).expect("parse");
+            serde_json::from_str(r#"{"allow_global": false}"#).must();
         assert!(!parsed.allow_global);
         assert!(LicenseConfig::default().allow_global);
     }
@@ -879,7 +901,7 @@ mod tests {
         cfg.addons
             .insert("branding".to_string(), crate::config::GLOBAL_KEY_NAME.to_string());
         let results = check_all_addon_licenses(&vec!["branding".to_string()], &Some(cfg)).await;
-        let status = results.get("branding").unwrap();
+        let status = results.get("branding").must();
         assert!(!status.valid);
         assert!(!status.is_trial);
     }
@@ -891,7 +913,7 @@ mod tests {
         cfg.addons
             .insert("branding".to_string(), crate::config::GLOBAL_KEY_NAME.to_string());
         let results = check_all_addon_licenses(&vec!["branding".to_string()], &Some(cfg)).await;
-        let status = results.get("branding").unwrap();
+        let status = results.get("branding").must();
         assert!(status.valid);
         assert!(status.is_trial);
     }

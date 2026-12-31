@@ -979,6 +979,30 @@ impl EntryAction {
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
 
     #[test]
@@ -1080,17 +1104,17 @@ key = "0"
 label = "Back"
 action = { type = "menu", menu = "root" }
 "##;
-        let config: IvrFileConfig = toml::from_str(toml_str).expect("parse TOML");
+        let config: IvrFileConfig = toml::from_str(toml_str).must();
         let ivr = &config.ivr;
         assert_eq!(ivr.name, "main");
-        let root = ivr.root.as_ref().expect("root menu");
+        let root = ivr.root.as_ref().must();
         assert_eq!(root.greeting, "sounds/ivr/welcome.wav");
         assert_eq!(root.entries.len(), 2);
         assert_eq!(root.timeout_ms, Some(5000));
         assert_eq!(root.max_retries, 3);
-        let sales = ivr.menus.get("sales").expect("sales menu");
+        let sales = ivr.menus.get("sales").must();
         assert_eq!(sales.entries.len(), 3);
-        ivr.validate().expect("validation should pass");
+        ivr.validate().must();
     }
 
     #[test]
@@ -1106,11 +1130,11 @@ timeout_ms = 0
 timeout_action = { type = "start_app", app = "csat_survey" }
 entries = []
 "#;
-        let config: IvrFileConfig = toml::from_str(toml_str).expect("parse TOML");
-        let root = config.ivr.root.as_ref().expect("root menu");
+        let config: IvrFileConfig = toml::from_str(toml_str).must();
+        let root = config.ivr.root.as_ref().must();
         assert_eq!(root.timeout_ms, None);
         assert!(root.timeout_action.is_some());
-        config.ivr.validate().expect("validation should pass");
+        config.ivr.validate().must();
     }
 
     #[test]
@@ -1123,8 +1147,8 @@ name = "classic"
 greeting = "hello.wav"
 entries = []
 "#;
-        let config: IvrFileConfig = toml::from_str(toml_str).expect("parse TOML");
-        let root = config.ivr.root.as_ref().expect("root menu");
+        let config: IvrFileConfig = toml::from_str(toml_str).must();
+        let root = config.ivr.root.as_ref().must();
         assert_eq!(root.timeout_ms, Some(5000));
     }
 
@@ -1162,7 +1186,7 @@ entries = []
             }),
             ..Default::default()
         };
-        let rendered = toml::to_string_pretty(&IvrFileConfig { ivr: def }).expect("serialize TOML");
+        let rendered = toml::to_string_pretty(&IvrFileConfig { ivr: def }).must();
         assert!(
             !rendered.contains("timeout_ms"),
             "None must be omitted: {rendered}"
@@ -1190,7 +1214,7 @@ entries = []
                 return_target: None,
             }),
         );
-        let json = serde_json::to_value(&node).unwrap();
+        let json = serde_json::to_value(&node).must();
         assert_eq!(json["type"], "prompt");
         assert_eq!(json["file"], "welcome.wav");
         assert_eq!(json["interruptible"], true);
@@ -1213,7 +1237,7 @@ entries = []
                 }
             }
         });
-        let node: ActionNode = serde_json::from_value(json).unwrap();
+        let node: ActionNode = serde_json::from_value(json).must();
         match &node.action {
             EntryAction::Prompt {
                 file,
@@ -1225,7 +1249,7 @@ entries = []
             }
             _ => panic!("expected Prompt"),
         }
-        let next = node.next.expect("expected next");
+        let next = node.next.must();
         match &next.action {
             EntryAction::Transfer {
                 target, headers, ..
@@ -1243,7 +1267,7 @@ entries = []
             "type": "hangup",
             "prompt": "goodbye.wav"
         });
-        let node: ActionNode = serde_json::from_value(json).unwrap();
+        let node: ActionNode = serde_json::from_value(json).must();
         assert!(node.next.is_none());
         match &node.action {
             EntryAction::Hangup { prompt, .. } => {
@@ -1287,7 +1311,7 @@ entries = []
             invalid_action: Some(Box::new(ActionNode::new(EntryAction::Repeat))),
             greeting_api_url: None,
         });
-        let json = serde_json::to_value(&menu).unwrap();
+        let json = serde_json::to_value(&menu).must();
         assert_eq!(json["type"], "dtmf_menu");
         assert_eq!(json["greeting"], "menu.wav");
         assert_eq!(json["entries"]["1"]["type"], "transfer");
@@ -1305,7 +1329,7 @@ entries = []
             success: None,
             failure: None,
         });
-        let json = serde_json::to_value(&node).unwrap();
+        let json = serde_json::to_value(&node).must();
         assert_eq!(json["type"], "bridge");
         assert_eq!(json["create_room_uri"], "https://voip.example.com/rooms");
         assert_eq!(json["headers"]["Authorization"], "Bearer token123");
@@ -1314,7 +1338,7 @@ entries = []
     #[test]
     fn test_voip_bridge_alias_deserialize() {
         let json = r#"{"type":"voip_bridge","create_room_uri":"wss://voip.example.com/ws"}"#;
-        let node: ActionNode = serde_json::from_str(json).unwrap();
+        let node: ActionNode = serde_json::from_str(json).must();
         assert!(matches!(node.action, EntryAction::Bridge { .. }));
     }
 
@@ -1322,7 +1346,7 @@ entries = []
     fn test_bridge_return_to_ivr_alias_deserialize() {
         // Legacy CCF contract: `return_to_ivr` maps onto `return_target`.
         let json = r#"{"type":"bridge","create_room_uri":"wss://voip.example.com/ws","return_to_ivr":"step-ivr"}"#;
-        let node: ActionNode = serde_json::from_str(json).unwrap();
+        let node: ActionNode = serde_json::from_str(json).must();
         match node.action {
             EntryAction::Bridge {
                 return_app,
@@ -1339,7 +1363,7 @@ entries = []
     #[test]
     fn test_transfer_return_to_ivr_alias_deserialize() {
         let json = r#"{"type":"transfer","target":"1001","return_to_ivr":"step-ivr","wait_for_result":true}"#;
-        let node: ActionNode = serde_json::from_str(json).unwrap();
+        let node: ActionNode = serde_json::from_str(json).must();
         assert!(node.wait_for_result);
         match node.action {
             EntryAction::Transfer { return_target, .. } => {
@@ -1352,7 +1376,7 @@ entries = []
     #[test]
     fn test_queue_return_to_ivr_alias_deserialize() {
         let json = r#"{"type":"queue","target":"q1","return_to_ivr":"step-ivr"}"#;
-        let node: ActionNode = serde_json::from_str(json).unwrap();
+        let node: ActionNode = serde_json::from_str(json).must();
         match node.action {
             EntryAction::Queue { return_target, .. } => {
                 assert_eq!(return_target.as_deref(), Some("step-ivr"));
@@ -1413,10 +1437,10 @@ greeting = "sub.wav"
 key = "0"
 action = { type = "menu", menu = "root" }
 "#;
-        let config: IvrFileConfig = toml::from_str(toml_str).expect("parse TOML");
-        let root = config.ivr.root.as_ref().expect("root menu");
+        let config: IvrFileConfig = toml::from_str(toml_str).must();
+        let root = config.ivr.root.as_ref().must();
         assert_eq!(root.entries.len(), 9);
-        config.ivr.validate().expect("all refs valid");
+        config.ivr.validate().must();
     }
 
     #[test]
@@ -1424,7 +1448,7 @@ action = { type = "menu", menu = "root" }
         // prompt
         let node: ActionNode =
             serde_json::from_str(r#"{"type":"prompt","file":"hello.wav","interruptible":true}"#)
-                .unwrap();
+                .must();
         assert!(matches!(
             node.action,
             EntryAction::Prompt {
@@ -1437,20 +1461,20 @@ action = { type = "menu", menu = "root" }
         let node: ActionNode = serde_json::from_str(
             r#"{"type":"api","url":"https://api.example.com","method":"POST"}"#,
         )
-        .unwrap();
+        .must();
         assert!(
             matches!(node.action, EntryAction::Api { url, .. } if url == "https://api.example.com")
         );
 
         // dtmf_menu
-        let node: ActionNode = serde_json::from_str(r#"{"type":"dtmf_menu","greeting":"m.wav","entries":{"1":{"type":"transfer","target":"2001"}}}"#).unwrap();
+        let node: ActionNode = serde_json::from_str(r#"{"type":"dtmf_menu","greeting":"m.wav","entries":{"1":{"type":"transfer","target":"2001"}}}"#).must();
         assert!(matches!(node.action, EntryAction::DtmfMenu { entries, .. } if entries.len() == 1));
 
         // route_to_agent
         let node: ActionNode = serde_json::from_str(
             r#"{"type":"route_to_agent","target":"9200","skill_group_id":"sales"}"#,
         )
-        .unwrap();
+        .must();
         assert!(
             matches!(node.action, EntryAction::RouteToAgent { target, skill_group_id, .. }
             if target == "9200" && skill_group_id.as_deref() == Some("sales"))
@@ -1460,7 +1484,7 @@ action = { type = "menu", menu = "root" }
         let node: ActionNode = serde_json::from_str(
             r#"{"type":"jump_ivr","route_point":"39290","params":{"businessType":"7"}}"#,
         )
-        .unwrap();
+        .must();
         assert!(
             matches!(node.action, EntryAction::JumpIvr { route_point, params, .. }
             if route_point == "39290" && params.get("businessType") == Some(&"7".into()))
@@ -1470,7 +1494,7 @@ action = { type = "menu", menu = "root" }
         let node: ActionNode = serde_json::from_str(
             r#"{"type":"input_voice","scene":"order_scene","timeout_ms":8000}"#,
         )
-        .unwrap();
+        .must();
         assert!(
             matches!(node.action, EntryAction::InputVoice { scene, .. } if scene == "order_scene")
         );
@@ -1478,7 +1502,7 @@ action = { type = "menu", menu = "root" }
         // torecord
         let node: ActionNode =
             serde_json::from_str(r#"{"type":"torecord","prompt":"leave_msg.wav","beep":true}"#)
-                .unwrap();
+                .must();
         assert!(matches!(
             node.action,
             EntryAction::Torecord { beep: true, .. }
@@ -1487,7 +1511,7 @@ action = { type = "menu", menu = "root" }
         // record_start / record_stop
         let node: ActionNode =
             serde_json::from_str(r#"{"type":"record_start","segment_type":"ivr","id":"seg1"}"#)
-                .unwrap();
+                .must();
         assert!(matches!(
             node.action,
             EntryAction::RecordStart {
@@ -1497,7 +1521,7 @@ action = { type = "menu", menu = "root" }
             } if t == "ivr" && i == "seg1"
         ));
         let node: ActionNode =
-            serde_json::from_str(r#"{"type":"record_stop","reason":"before_transfer"}"#).unwrap();
+            serde_json::from_str(r#"{"type":"record_stop","reason":"before_transfer"}"#).must();
         assert!(matches!(
             node.action,
             EntryAction::RecordStop {
@@ -1506,7 +1530,7 @@ action = { type = "menu", menu = "root" }
         ));
 
         // bridge (with legacy alias)
-        let node: ActionNode = serde_json::from_str(r#"{"type":"bridge","create_room_uri":"https://voip.example.com/room","headers":{"Authorization":"Bearer x"}}"#).unwrap();
+        let node: ActionNode = serde_json::from_str(r#"{"type":"bridge","create_room_uri":"https://voip.example.com/room","headers":{"Authorization":"Bearer x"}}"#).must();
         assert!(
             matches!(node.action, EntryAction::Bridge { create_room_uri, headers, .. }
             if create_room_uri == "https://voip.example.com/room"
@@ -1516,7 +1540,7 @@ action = { type = "menu", menu = "root" }
         // collect_dtmf
         let node: ActionNode =
             serde_json::from_str(r#"{"type":"collect_dtmf","min_digits":1,"max_digits":4}"#)
-                .unwrap();
+                .must();
         assert!(matches!(
             node.action,
             EntryAction::CollectDtmf { min_digits: 1, .. }
@@ -1526,7 +1550,7 @@ action = { type = "menu", menu = "root" }
         let node: ActionNode = serde_json::from_str(
             r##"{"type":"input_phone","prompt":"input_phone.wav","timeout_ms":25000,"inter_digit_timeout_ms":4000,"terminator":"#"}"##,
         )
-        .unwrap();
+        .must();
         assert!(matches!(
             node.action,
             EntryAction::InputPhone {
@@ -1548,13 +1572,13 @@ action = { type = "menu", menu = "root" }
         let node: ActionNode = serde_json::from_str(
             r#"{"type":"start_app","app":"check_voicemail","return_target":"main"}"#,
         )
-        .unwrap();
+        .must();
         assert!(
             matches!(node.action, EntryAction::StartApp { app, return_target, .. }
             if app == "check_voicemail" && return_target.as_deref() == Some("main"))
         );
 
-        let node: ActionNode = serde_json::from_str(r#"{"type":"exit"}"#).unwrap();
+        let node: ActionNode = serde_json::from_str(r#"{"type":"exit"}"#).must();
         assert!(matches!(node.action, EntryAction::Exit));
     }
 
@@ -1574,8 +1598,8 @@ key = "1"
 label = "Bridge"
 action = { type = "bridge", create_room_uri = "wss://voip.example.com/ws", headers = { Authorization = "Bearer token" }, timeout_ms = 30000, return_app = "ivr", return_target = "bridge-tree" }
 "#;
-        let config: IvrFileConfig = toml::from_str(toml_str).expect("parse TOML");
-        let root = config.ivr.root.as_ref().expect("root menu");
+        let config: IvrFileConfig = toml::from_str(toml_str).must();
+        let root = config.ivr.root.as_ref().must();
         assert_eq!(root.entries.len(), 1);
         let entry = &root.entries[0];
         match &entry.action {
@@ -1614,8 +1638,8 @@ timeout_ms = 5000
 key = "1"
 action = { type = "play_and_hangup", prompt = "goodbye.wav", delay_before_ms = 150, delay_after_ms = 500 }
 "##;
-        let config: IvrFileConfig = toml::from_str(toml_str).expect("parse TOML");
-        let root = config.ivr.root.as_ref().expect("root menu");
+        let config: IvrFileConfig = toml::from_str(toml_str).must();
+        let root = config.ivr.root.as_ref().must();
         match &root.entries[0].action {
             EntryAction::PlayAndHangup {
                 delay_before_ms,
@@ -1640,8 +1664,8 @@ greeting = "welcome.wav"
 key = "1"
 action = { type = "prompt", file = "hello.wav" }
 "##;
-        let config: IvrFileConfig = toml::from_str(toml_str).expect("parse TOML");
-        let root = config.ivr.root.as_ref().expect("root menu");
+        let config: IvrFileConfig = toml::from_str(toml_str).must();
+        let root = config.ivr.root.as_ref().must();
         match &root.entries[0].action {
             EntryAction::Prompt {
                 delay_before_ms,

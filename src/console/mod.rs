@@ -804,6 +804,44 @@ impl ConsoleState {
         }
     }
 
+    /// Whether `user` is a platform administrator.
+    ///
+    /// Platform-level configuration (network/proxy/storage/security/rwi/
+    /// cluster settings, logs, addons, licenses, diagnostics, metrics, IP
+    /// bans, tenant management) is restricted to administrators of the
+    /// platform tenant (`tenant_id = 1`). Real non-superuser accounts never
+    /// qualify, even when a role grants `system:write`: those permissions
+    /// only matter inside their own tenant. Synthetic API-token principals
+    /// (negative ids) qualify when they carry full (`*`) or platform system
+    /// write access, preserving the existing scoped platform token contract.
+    pub async fn is_platform_admin(&self, user: &crate::models::user::Model) -> bool {
+        if user.tenant_id != rustpbx_tenant::PLATFORM_TENANT_ID {
+            return false;
+        }
+        if user.is_superuser {
+            return true;
+        }
+        if user.id < 0 {
+            let perms = self.user_permissions(user).await;
+            return perms.contains("*") || perms.contains("system:write");
+        }
+        false
+    }
+
+    pub async fn require_platform_admin(
+        &self,
+        user: &crate::models::user::Model,
+    ) -> Result<(), Response> {
+        if self.is_platform_admin(user).await {
+            Ok(())
+        } else {
+            Err(crate::console::config_helpers::json_error(
+                axum::http::StatusCode::FORBIDDEN,
+                "Platform administrator privileges are required",
+            ))
+        }
+    }
+
     pub async fn build_current_user_ctx(
         &self,
         user: &crate::models::user::Model,
@@ -814,6 +852,7 @@ impl ConsoleState {
         } else {
             perms.iter().cloned().collect()
         };
+        let is_platform_admin = self.is_platform_admin(user).await;
         serde_json::json!({
             "id": user.id,
             "tenant_id": user.tenant_id,
@@ -822,9 +861,10 @@ impl ConsoleState {
             "is_superuser": user.is_superuser,
             "is_staff": user.is_staff,
             "is_active": user.is_active,
+            "is_platform_admin": is_platform_admin,
             "permissions": perm_list,
             "can_manage_users": user.is_superuser || perms.contains("users:manage"),
-            "can_write_system": user.is_superuser || perms.contains("system:write"),
+            "can_write_system": is_platform_admin && (user.is_superuser || perms.contains("system:write")),
         })
     }
 
@@ -1128,6 +1168,30 @@ fn normalize_api_prefix(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use crate::console::handlers::test_helpers::setup_state;
 
     use super::*;
@@ -1189,8 +1253,8 @@ mod tests {
         let state = setup_state().await;
         let db = state.db();
 
-        let roles = rbac::Entity::find().all(db).await.expect("query roles");
-        let viewer = roles.iter().find(|r| r.name == "viewer").expect("viewer");
+        let roles = rbac::Entity::find().all(db).await.must();
+        let viewer = roles.iter().find(|r| r.name == "viewer").must();
 
         let user = make_user(200, false);
         user_role::Entity::insert(user_role::ActiveModel {
@@ -1201,7 +1265,7 @@ mod tests {
         })
         .exec(db)
         .await
-        .expect("assign viewer role");
+        .must();
 
         let perms = state.user_permissions(&user).await;
         assert!(perms.contains("extensions:read"));
@@ -1219,7 +1283,7 @@ mod tests {
         assert_eq!(ctx["is_superuser"], true);
         assert_eq!(ctx["can_manage_users"], true);
         assert_eq!(ctx["can_write_system"], true);
-        let perms = ctx["permissions"].as_array().expect("permissions array");
+        let perms = ctx["permissions"].as_array().must();
         assert!(perms.iter().any(|p| p == "*"));
     }
 
@@ -1228,7 +1292,7 @@ mod tests {
         let state = setup_state().await;
         let user = make_user(300, false);
         state.user_permissions(&user).await;
-        let cache = state.perm_cache.lock().expect("lock cache");
+        let cache = state.perm_cache.lock().must();
         assert!(cache.contains(&300));
     }
 
@@ -1244,7 +1308,7 @@ mod tests {
             let user = make_user(id, false);
             state.user_permissions(&user).await;
         }
-        let cache = state.perm_cache.lock().expect("lock cache");
+        let cache = state.perm_cache.lock().must();
         assert_eq!(cache.len(), PERM_CACHE_CAP, "cache should be at capacity");
         // The very first user we inserted (id=0) must have been evicted.
         assert!(
@@ -1295,8 +1359,8 @@ mod tests {
     async fn base_path_and_api_prefix_work_correctly() {
         let db = Database::connect("sqlite::memory:")
             .await
-            .expect("connect sqlite memory");
-        Migrator::up(&db, None).await.expect("run migrations");
+            .must();
+        Migrator::up(&db, None).await.must();
 
         // Test with custom paths
         let mut config = ConsoleConfig::default();
@@ -1305,7 +1369,7 @@ mod tests {
 
         let state = ConsoleState::initialize(db, config, None)
             .await
-            .expect("initialize console state");
+            .must();
 
         // Test base_path
         assert_eq!(state.base_path(), "/admin");
@@ -1327,11 +1391,11 @@ mod tests {
     fn request_host_prefers_forwarded_host_and_falls_back() {
         let mut headers = HeaderMap::new();
         assert!(request_host(&headers).is_none());
-        headers.insert("host", "pbx.example.com".parse().unwrap());
+        headers.insert("host", "pbx.example.com".parse().must());
         assert_eq!(request_host(&headers).as_deref(), Some("pbx.example.com"));
-        headers.insert("x-forwarded-host", "proxy.example.com".parse().unwrap());
+        headers.insert("x-forwarded-host", "proxy.example.com".parse().must());
         assert_eq!(request_host(&headers).as_deref(), Some("proxy.example.com"));
-        headers.insert("x-forwarded-host", "   ".parse().unwrap());
+        headers.insert("x-forwarded-host", "   ".parse().must());
         assert_eq!(request_host(&headers).as_deref(), Some("pbx.example.com"));
     }
 
@@ -1339,7 +1403,7 @@ mod tests {
     async fn inject_request_host_adds_and_preserves() {
         let state = setup_state().await;
         let mut headers = HeaderMap::new();
-        headers.insert("host", "pbx.example.com:8443".parse().unwrap());
+        headers.insert("host", "pbx.example.com:8443".parse().must());
 
         let ctx = state.inject_request_host(serde_json::json!({}), &headers);
         assert_eq!(ctx["request_host"], "pbx.example.com:8443");
@@ -1360,8 +1424,8 @@ mod tests {
             .uri(format!("{base_path}/login"))
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(Body::from("identifier=admin&password=password123"))
-            .expect("build login request");
-        let response = app.clone().oneshot(request).await.expect("login request");
+            .must();
+        let response = app.clone().oneshot(request).await.must();
         assert!(
             response.status().is_redirection(),
             "expected login redirect, got {}",
@@ -1376,13 +1440,13 @@ mod tests {
             .map(|part| part.trim())
             .find(|part| part.starts_with("rustpbx_session="))
             .map(|part| part.to_string())
-            .expect("session cookie set on login")
+            .must()
     }
 
     async fn response_body(response: Response) -> String {
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .expect("read response body");
+            .must();
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
@@ -1392,7 +1456,7 @@ mod tests {
         state
             .create_user("admin@example.com", "admin", "password123")
             .await
-            .expect("seed admin user");
+            .must();
         let app = router(state.clone());
         let cookie = login_cookie(&app, state.base_path()).await;
 
@@ -1400,8 +1464,8 @@ mod tests {
             .uri(format!("{}/", state.base_path()))
             .header(header::COOKIE, cookie)
             .body(Body::empty())
-            .expect("build dashboard request");
-        let response = app.oneshot(request).await.expect("dashboard request");
+            .must();
+        let response = app.oneshot(request).await.must();
         assert_eq!(response.status(), StatusCode::OK);
         let html = response_body(response).await;
         assert!(!html.is_empty(), "dashboard body should not be empty");
@@ -1414,7 +1478,7 @@ mod tests {
         state
             .create_user("edition@example.com", "admin", "password123")
             .await
-            .expect("seed admin user");
+            .must();
         assert!(state.app_state().is_none());
         let app = router(state.clone());
         let cookie = login_cookie(&app, state.base_path()).await;
@@ -1423,8 +1487,8 @@ mod tests {
             .uri(format!("{}/", state.base_path()))
             .header(header::COOKIE, cookie)
             .body(Body::empty())
-            .expect("build dashboard request");
-        let response = app.oneshot(request).await.expect("dashboard request");
+            .must();
+        let response = app.oneshot(request).await.must();
         assert_eq!(response.status(), StatusCode::OK);
         let html = response_body(response).await;
         assert!(
@@ -1465,7 +1529,7 @@ mod tests {
         state
             .create_user("admin@example.com", "admin", "password123")
             .await
-            .expect("seed admin user");
+            .must();
         let app = router(state.clone());
         let cookie = login_cookie(&app, state.base_path()).await;
 
@@ -1477,10 +1541,10 @@ mod tests {
                     .header(header::COOKIE, cookie.clone())
                     .header(header::HOST, "tenant.example.com")
                     .body(Body::empty())
-                    .expect("build tenant request"),
+                    .must(),
             )
             .await
-            .expect("tenant request");
+            .must();
         assert_eq!(tenant.status(), StatusCode::OK);
         let tenant_html = response_body(tenant).await;
         assert!(
@@ -1495,10 +1559,10 @@ mod tests {
                     .header(header::COOKIE, cookie)
                     .header(header::HOST, "other.example.com")
                     .body(Body::empty())
-                    .expect("build fallback request"),
+                    .must(),
             )
             .await
-            .expect("fallback request");
+            .must();
         assert_eq!(other.status(), StatusCode::OK);
         let other_html = response_body(other).await;
         assert!(
@@ -1539,10 +1603,10 @@ mod tests {
                     Request::builder()
                         .uri(format!("{base_path}/login"))
                         .body(Body::empty())
-                        .expect("build login request"),
+                        .must(),
                 )
                 .await
-                .expect("login request");
+                .must();
             response_body(response).await
         }
 
@@ -1590,17 +1654,17 @@ mod tests {
         state
             .create_user("admin@example.com", "admin", "password123")
             .await
-            .expect("seed admin user");
+            .must();
         let app = router(state.clone());
         let page = format!("{}/extensions/new?from=test&step=2", state.base_path());
 
         let response = app
             .clone()
-            .oneshot(Request::builder().uri(&page).body(Body::empty()).unwrap())
+            .oneshot(Request::builder().uri(&page).body(Body::empty()).must())
             .await
-            .expect("page request");
+            .must();
         assert!(response.status().is_redirection());
-        let login = response.headers()[header::LOCATION].to_str().unwrap().to_string();
+        let login = response.headers()[header::LOCATION].to_str().must().to_string();
         assert_eq!(
             login,
             format!(
@@ -1617,12 +1681,12 @@ mod tests {
                     .uri(&login)
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from("identifier=admin&password=password123"))
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .expect("login request");
+            .must();
         assert!(response.status().is_redirection());
-        assert_eq!(response.headers()[header::LOCATION].to_str().unwrap(), page);
+        assert_eq!(response.headers()[header::LOCATION].to_str().must(), page);
     }
 }
 

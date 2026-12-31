@@ -6,6 +6,28 @@
 //! process, `recorder-worker` threads, drain on service shutdown); main runs
 //! recorder tasks on the configured media runtime instead, so only the
 //! backend-facing contract is asserted here.
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use anyhow::Result;
 use async_trait::async_trait;
 use rustpbx_media::ingress_tap::PacketDirection;
@@ -44,7 +66,7 @@ impl MediaRecorder for SlowFile {
         }
         self.captured
             .lock()
-            .unwrap()
+            .must()
             .push(packet.header.sequence_number);
         self.file.write_rtp(channel, packet, when, peer).await
     }
@@ -61,13 +83,13 @@ fn slow_recording_preserves_wire_cadence_and_finalizes_the_fifo_tail() {
         .worker_threads(2)
         .thread_name("test-media-worker")
         .build()
-        .unwrap();
-    let dir = tempfile::tempdir().unwrap();
+        .must();
+    let dir = tempfile::tempdir().must();
     let path = dir.path().join("slow.wav");
     let output = path.to_string_lossy().into_owned();
     let (max_gap, captured, result) = media.block_on(async move {
         let mut session = RecordingSession::default();
-        let capture = session.setup_recorder_task().unwrap();
+        let capture = session.setup_recorder_task().must();
         let captured = Arc::new(Mutex::new(Vec::new()));
         let profile = NegotiatedLegProfile {
             audio: Some(NegotiatedCodec {
@@ -89,14 +111,14 @@ fn slow_recording_preserves_wire_cadence_and_finalizes_the_fifo_tail() {
                 None,
             )
             .await
-            .unwrap();
+            .must();
 
         // A relay tapped by the recorder: every packet is captured and
         // forwarded; the sender also reads its echo back in order.
-        let relay = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let relay_addr = relay.local_addr().unwrap();
-        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let relay = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+        let relay_addr = relay.local_addr().must();
+        let peer = std::net::UdpSocket::bind("127.0.0.1:0").must();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).must();
         let sender = std::thread::spawn(move || {
             let start = Instant::now();
             for seq in 0..25u16 {
@@ -106,13 +128,13 @@ fn slow_recording_preserves_wire_cadence_and_finalizes_the_fifo_tail() {
                     RtpHeader::new(0, seq, u32::from(seq) * 160, 1234),
                     vec![0x80; 160],
                 );
-                peer.send_to(&packet.marshal().unwrap(), relay_addr).unwrap();
+                peer.send_to(&packet.marshal().must(), relay_addr).must();
             }
             let mut buf = [0u8; 256];
             for seq in 0..25u16 {
-                let (size, _) = peer.recv_from(&mut buf).unwrap();
+                let (size, _) = peer.recv_from(&mut buf).must();
                 assert_eq!(
-                    RtpPacket::parse(&buf[..size]).unwrap().header.sequence_number,
+                    RtpPacket::parse(&buf[..size]).must().header.sequence_number,
                     seq
                 );
             }
@@ -124,23 +146,23 @@ fn slow_recording_preserves_wire_cadence_and_finalizes_the_fifo_tail() {
         for _ in 0..25 {
             let (size, peer) = tokio::time::timeout(Duration::from_secs(2), relay.recv_from(&mut buf))
                 .await
-                .unwrap()
-                .unwrap();
+                .must()
+                .must();
             let now = Instant::now();
             if let Some(previous) = previous {
                 max_gap = max_gap.max(now.duration_since(previous));
             }
             previous = Some(now);
-            let packet = RtpPacket::parse(&buf[..size]).unwrap();
+            let packet = RtpPacket::parse(&buf[..size]).must();
             capture.write_sample(PacketDirection::Ingress, &packet);
-            relay.send_to(&buf[..size], peer).await.unwrap();
+            relay.send_to(&buf[..size], peer).await.must();
         }
-        let result = session.stop_recording().await.unwrap().unwrap();
-        sender.join().unwrap();
+        let result = session.stop_recording().await.must().must();
+        sender.join().must();
         (max_gap, captured, result)
     });
-    let captured = Arc::try_unwrap(captured).ok().unwrap().into_inner().unwrap();
-    let wav = std::fs::read(&path).unwrap();
+    let captured = Arc::try_unwrap(captured).ok().must().into_inner().must();
+    let wav = std::fs::read(&path).must();
     assert_eq!(&wav[..4], b"RIFF");
     assert_eq!(result.file_size, wav.len() as u64);
     assert!(wav.len() > 25 * 160);

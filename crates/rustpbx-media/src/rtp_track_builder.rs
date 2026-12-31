@@ -216,6 +216,29 @@ impl RtpTrackBuilder {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use rustrtc::{IceServer, IceTransportPolicy};
 
@@ -230,7 +253,7 @@ mod tests {
                 urls.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
             )])
             .build();
-        let pc = track.get_peer_connection().await.expect("peer connection");
+        let pc = track.get_peer_connection().await.must();
         pc.config().ice_transport_policy.clone()
     }
 

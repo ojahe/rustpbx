@@ -693,6 +693,30 @@ impl Drop for ClusterEventHub {
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use crate::proxy::presence::{PresenceManager, PresenceStatus};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -736,10 +760,10 @@ mod tests {
 
 
         let body = ClusterMessageBody::Locator(msg);
-        let json = serde_json::to_string(&body).unwrap();
+        let json = serde_json::to_string(&body).must();
 
         // Parse back
-        let parsed: ClusterMessageBody = serde_json::from_str(&json).unwrap();
+        let parsed: ClusterMessageBody = serde_json::from_str(&json).must();
         match parsed {
             ClusterMessageBody::Locator(m) => {
                 assert_eq!(m.event, "registered");
@@ -783,7 +807,7 @@ mod tests {
                     let dest = loc
                         .destination
                         .as_ref()
-                        .expect("destination must survive the relay");
+                        .must();
                     assert_eq!(dest.addr.to_string(), "192.0.2.1:51200", "{transport}");
                     // The bridge's source-IP extraction sees the client IP
                     // regardless of the transport prefix.
@@ -799,10 +823,10 @@ mod tests {
 
         // Full roundtrip from a real SipAddr (Display serialization).
         let mut loc = Location::default();
-        loc.aor = "sip:1002@cluster.local".parse().unwrap();
+        loc.aor = "sip:1002@cluster.local".parse().must();
         loc.destination = Some(rsipstack::transport::SipAddr {
             r#type: Some(rsipstack::sip::Transport::Wss),
-            addr: rsipstack::sip::HostWithPort::try_from("192.0.2.9:51200").unwrap(),
+            addr: rsipstack::sip::HostWithPort::try_from("192.0.2.9:51200").must(),
         });
         let wire =
             ClusterLocatorMessage::from(&LocatorEvent::Registered(loc));
@@ -813,7 +837,7 @@ mod tests {
         );
         match wire.to_event() {
             Some(LocatorEvent::Registered(loc)) => {
-                let dest = loc.destination.as_ref().expect("roundtrip destination");
+                let dest = loc.destination.as_ref().must();
                 assert_eq!(dest.r#type, Some(rsipstack::sip::Transport::Wss));
                 assert_eq!(
                     crate::proxy::routing::source_addr_ip(dest).map(|ip| ip.to_string()),
@@ -857,9 +881,9 @@ mod tests {
 
 
         let body = ClusterMessageBody::Locator(msg);
-        let json = serde_json::to_string(&body).unwrap();
+        let json = serde_json::to_string(&body).must();
 
-        let parsed: ClusterMessageBody = serde_json::from_str(&json).unwrap();
+        let parsed: ClusterMessageBody = serde_json::from_str(&json).must();
         match parsed {
             ClusterMessageBody::Locator(m) => {
                 assert_eq!(m.event, "unregistered");
@@ -886,7 +910,7 @@ mod tests {
             reason: None,
         };
 
-        let json = serde_json::to_string(&ClusterMessageBody::Locator(msg)).unwrap();
+        let json = serde_json::to_string(&ClusterMessageBody::Locator(msg)).must();
         assert!(json.contains("\"type\":\"locator\""));
     }
 
@@ -905,7 +929,7 @@ mod tests {
             reason: None,
         };
 
-        let event = msg.to_event().unwrap();
+        let event = msg.to_event().must();
         match event {
             LocatorEvent::Registered(loc) => {
                 assert_eq!(loc.aor.to_string(), "sip:1001@pbx.local");
@@ -917,7 +941,7 @@ mod tests {
                     Some("sip:1001@pbx.local")
                 );
                 assert_eq!(loc.expires, 3600);
-                assert_eq!(loc.contact_raw.unwrap(), "sip:1001@10.0.0.1:5060");
+                assert_eq!(loc.contact_raw.must(), "sip:1001@10.0.0.1:5060");
             }
             _ => panic!("expected Registered"),
         }
@@ -936,7 +960,7 @@ mod tests {
             reason: None,
         };
 
-        let event = msg.to_event().unwrap();
+        let event = msg.to_event().must();
         assert!(matches!(event, LocatorEvent::Unregistered(_)));
     }
 
@@ -971,9 +995,9 @@ mod tests {
         };
 
         let body = ClusterMessageBody::Presence(msg);
-        let json = serde_json::to_string(&body).unwrap();
+        let json = serde_json::to_string(&body).must();
 
-        let parsed: ClusterMessageBody = serde_json::from_str(&json).unwrap();
+        let parsed: ClusterMessageBody = serde_json::from_str(&json).must();
         match parsed {
             ClusterMessageBody::Presence(m) => {
                 assert_eq!(m.identity, "1001");
@@ -999,9 +1023,9 @@ mod tests {
         };
 
         let body = ClusterMessageBody::Presence(msg);
-        let json = serde_json::to_string(&body).unwrap();
+        let json = serde_json::to_string(&body).must();
 
-        let parsed: ClusterMessageBody = serde_json::from_str(&json).unwrap();
+        let parsed: ClusterMessageBody = serde_json::from_str(&json).must();
         match parsed {
             ClusterMessageBody::Presence(m) => {
                 assert_eq!(m.identity, "2001");
@@ -1025,7 +1049,7 @@ mod tests {
             last_updated: 0,
             offline_reason: None,
         };
-        let json = serde_json::to_string(&ClusterMessageBody::Presence(msg)).unwrap();
+        let json = serde_json::to_string(&ClusterMessageBody::Presence(msg)).must();
         assert!(json.contains("\"type\":\"presence\""));
     }
 
@@ -1042,7 +1066,7 @@ mod tests {
             last_updated: 100,
             offline_reason: None,
         };
-        let state = msg.to_state().unwrap();
+        let state = msg.to_state().must();
         assert_eq!(state.status, PresenceStatus::Idle);
         assert_eq!(state.note.as_deref(), Some("hello"));
         assert_eq!(state.last_updated, 100);
@@ -1060,7 +1084,7 @@ mod tests {
             last_updated: 0,
             offline_reason: None,
         };
-        let state = msg.to_state().unwrap();
+        let state = msg.to_state().must();
         assert_eq!(state.status, PresenceStatus::Idle);
     }
 
@@ -1075,7 +1099,7 @@ mod tests {
             last_updated: 0,
             offline_reason: None,
         };
-        assert_eq!(ringing.to_state().unwrap().status, PresenceStatus::Ringing);
+        assert_eq!(ringing.to_state().must().status, PresenceStatus::Ringing);
 
         let wrapup = ClusterPresenceMessage {
             identity: "1001".to_string(),
@@ -1086,7 +1110,7 @@ mod tests {
             last_updated: 0,
             offline_reason: None,
         };
-        assert_eq!(wrapup.to_state().unwrap().status, PresenceStatus::Wrapup);
+        assert_eq!(wrapup.to_state().must().status, PresenceStatus::Wrapup);
     }
 
     #[test]
@@ -1100,7 +1124,7 @@ mod tests {
             last_updated: 0,
             offline_reason: None,
         };
-        let state = msg.to_state().unwrap();
+        let state = msg.to_state().must();
         assert_eq!(state.status, PresenceStatus::Busy);
     }
 
@@ -1115,7 +1139,7 @@ mod tests {
             last_updated: 0,
             offline_reason: None,
         };
-        let state = msg.to_state().unwrap();
+        let state = msg.to_state().must();
         assert_eq!(state.status, PresenceStatus::Away(String::new()));
     }
 
@@ -1130,7 +1154,7 @@ mod tests {
             last_updated: 0,
             offline_reason: None,
         };
-        let state = msg.to_state().unwrap();
+        let state = msg.to_state().must();
         assert_eq!(state.status, PresenceStatus::Offline);
     }
 
@@ -1145,7 +1169,7 @@ mod tests {
             last_updated: 0,
             offline_reason: None,
         };
-        let state = msg.to_state().unwrap();
+        let state = msg.to_state().must();
         assert_eq!(state.status, PresenceStatus::Away("lunch".to_string()));
     }
 
@@ -1160,7 +1184,7 @@ mod tests {
             last_updated: 0,
             offline_reason: None,
         };
-        let state = msg.to_state().unwrap();
+        let state = msg.to_state().must();
         assert_eq!(state.status, PresenceStatus::Away("lunch".to_string()));
     }
 
@@ -1168,8 +1192,8 @@ mod tests {
 
     #[test]
     fn test_locator_event_to_message_registered() {
-        let aor: Uri = "sip:1001@pbx.local".parse().unwrap();
-        let registered_aor: Uri = "sip:1001@example.com".parse().unwrap();
+        let aor: Uri = "sip:1001@pbx.local".parse().must();
+        let registered_aor: Uri = "sip:1001@example.com".parse().must();
         let loc = Location {
             aor: aor.clone(),
             expires: 3600,
@@ -1189,7 +1213,7 @@ mod tests {
 
     #[test]
     fn test_locator_event_to_message_unregistered() {
-        let aor: Uri = "sip:2001@pbx.local".parse().unwrap();
+        let aor: Uri = "sip:2001@pbx.local".parse().must();
         let loc = Location {
             aor: aor.clone(),
             expires: 0,
@@ -1207,8 +1231,8 @@ mod tests {
 
     #[test]
     fn test_locator_event_offline_to_message() {
-        let aor: Uri = "sip:3001@pbx.local".parse().unwrap();
-        let registered_aor: Uri = "sip:3001@example.com".parse().unwrap();
+        let aor: Uri = "sip:3001@pbx.local".parse().must();
+        let registered_aor: Uri = "sip:3001@example.com".parse().must();
         let loc = Location {
             aor: aor.clone(),
             expires: 0,
@@ -1234,7 +1258,7 @@ mod tests {
             (LocatorOfflineReason::Expired, "expired"),
         ] {
             let loc = Location {
-                aor: "sip:4001@pbx.local".parse().unwrap(),
+                aor: "sip:4001@pbx.local".parse().must(),
                 ..Default::default()
             };
             let event = LocatorEvent::Offline(vec![loc], reason);
@@ -1244,12 +1268,12 @@ mod tests {
 
             // JSON round-trip keeps the reason field.
             let body = ClusterMessageBody::Locator(msg);
-            let json = serde_json::to_string(&body).unwrap();
-            let parsed: ClusterMessageBody = serde_json::from_str(&json).unwrap();
+            let json = serde_json::to_string(&body).must();
+            let parsed: ClusterMessageBody = serde_json::from_str(&json).must();
             let ClusterMessageBody::Locator(m) = parsed else {
                 panic!("expected Locator variant");
             };
-            match m.to_event().unwrap() {
+            match m.to_event().must() {
                 LocatorEvent::Offline(locs, got) => {
                     assert_eq!(got, reason);
                     assert_eq!(locs.len(), 1);
@@ -1271,11 +1295,11 @@ mod tests {
             "aor": "sip:5001@pbx.local",
             "expires": 0,
         });
-        let parsed: ClusterMessageBody = serde_json::from_value(json).unwrap();
+        let parsed: ClusterMessageBody = serde_json::from_value(json).must();
         let ClusterMessageBody::Locator(m) = parsed else {
             panic!("expected Locator variant");
         };
-        assert!(matches!(m.to_event().unwrap(), LocatorEvent::Unregistered(_)));
+        assert!(matches!(m.to_event().must(), LocatorEvent::Unregistered(_)));
     }
 
     /// Unknown reason spellings must not fabricate an offline reason either.
@@ -1288,11 +1312,11 @@ mod tests {
             "expires": 0,
             "reason": "banished",
         });
-        let parsed: ClusterMessageBody = serde_json::from_value(json).unwrap();
+        let parsed: ClusterMessageBody = serde_json::from_value(json).must();
         let ClusterMessageBody::Locator(m) = parsed else {
             panic!("expected Locator variant");
         };
-        assert!(matches!(m.to_event().unwrap(), LocatorEvent::Unregistered(_)));
+        assert!(matches!(m.to_event().must(), LocatorEvent::Unregistered(_)));
     }
 
     // ── PresenceState → ClusterPresenceMessage conversion ───────────────────
@@ -1340,7 +1364,7 @@ mod tests {
         impl ClusterEventHandler for DummyHandler {}
 
         let handler: Arc<dyn ClusterEventHandler> = Arc::new(DummyHandler);
-        let aor: Uri = "sip:test@x".parse().unwrap();
+        let aor: Uri = "sip:test@x".parse().must();
         let loc = Location {
             aor,
             ..Default::default()
@@ -1376,7 +1400,7 @@ mod tests {
     #[async_trait::async_trait]
     impl ClusterEventHandler for CountingHandler {
         async fn on_locator_event(&self, _event: &LocatorEvent, _source: &EventSource) {
-            *self.locator_count.lock().unwrap() += 1;
+            *self.locator_count.lock().must() += 1;
         }
         async fn on_presence_event(
             &self,
@@ -1385,7 +1409,7 @@ mod tests {
             _state: &PresenceState,
             _source: &EventSource,
         ) {
-            *self.presence_count.lock().unwrap() += 1;
+            *self.presence_count.lock().must() += 1;
         }
     }
 
@@ -1400,7 +1424,7 @@ mod tests {
     }
 
     fn make_test_location(user: &str) -> (Location, LocatorEvent) {
-        let aor: Uri = format!("sip:{}@pbx.local", user).parse().unwrap();
+        let aor: Uri = format!("sip:{}@pbx.local", user).parse().must();
         let loc = Location {
             aor,
             expires: 3600,
@@ -1419,8 +1443,8 @@ mod tests {
         let (_, event) = make_test_location("1001");
         hub.on_remote_locator_event(event, EventSource::Local).await;
 
-        assert_eq!(*handler.locator_count.lock().unwrap(), 1);
-        assert_eq!(*handler.presence_count.lock().unwrap(), 0);
+        assert_eq!(*handler.locator_count.lock().must(), 1);
+        assert_eq!(*handler.presence_count.lock().must(), 0);
     }
 
     #[tokio::test]
@@ -1436,8 +1460,8 @@ mod tests {
         };
         hub.emit_presence_change("1001", None, &state).await;
 
-        assert_eq!(*handler.presence_count.lock().unwrap(), 1);
-        assert_eq!(*handler.locator_count.lock().unwrap(), 0);
+        assert_eq!(*handler.presence_count.lock().must(), 1);
+        assert_eq!(*handler.locator_count.lock().must(), 0);
     }
 
     #[tokio::test]
@@ -1451,8 +1475,8 @@ mod tests {
         let (_, event) = make_test_location("2001");
         hub.on_remote_locator_event(event, EventSource::Local).await;
 
-        assert_eq!(*h1.locator_count.lock().unwrap(), 1);
-        assert_eq!(*h2.locator_count.lock().unwrap(), 1);
+        assert_eq!(*h1.locator_count.lock().must(), 1);
+        assert_eq!(*h2.locator_count.lock().must(), 1);
     }
 
     #[tokio::test]
@@ -1505,7 +1529,7 @@ mod tests {
     #[tokio::test]
     async fn test_hub_remote_offline_prunes_watcher_subscriptions() {
         let hub = make_test_hub();
-        let watcher: Uri = "sip:4001@pbx.local".parse().unwrap();
+        let watcher: Uri = "sip:4001@pbx.local".parse().must();
         hub.presence_manager.add_subscriber(
             "4001",
             crate::proxy::presence::Subscriber {
@@ -1558,7 +1582,7 @@ mod tests {
             .await;
 
         // Handler got notified
-        assert_eq!(*handler.locator_count.lock().unwrap(), 1);
+        assert_eq!(*handler.locator_count.lock().must(), 1);
 
         // But presence should NOT have changed (no handle_locator_event called)
         assert_eq!(
@@ -1589,11 +1613,11 @@ mod tests {
 
         // Send an Offline event with 2 locations.
         let loc1 = Location {
-            aor: "sip:5001@pbx.local".parse().unwrap(),
+            aor: "sip:5001@pbx.local".parse().must(),
             ..Default::default()
         };
         let loc2 = Location {
-            aor: "sip:5002@pbx.local".parse().unwrap(),
+            aor: "sip:5002@pbx.local".parse().must(),
             ..Default::default()
         };
         let _ = locator_tx.send(LocatorEvent::Offline(
@@ -1606,7 +1630,7 @@ mod tests {
 
         // Each location should be delivered exactly once as Unregistered.
         // Before the fix this would be 3 (1 Offline batch + 2 individual).
-        let count = *handler.locator_count.lock().unwrap();
+        let count = *handler.locator_count.lock().must();
         assert_eq!(
             count, 2,
             "Offline event with 2 locations must notify handlers exactly 2 times, got {}",
@@ -1618,8 +1642,8 @@ mod tests {
 
     #[test]
     fn test_locator_event_full_round_trip() {
-        let aor: Uri = "sip:1001@pbx.local".parse().unwrap();
-        let registered_aor: Uri = "sip:1001@example.com".parse().unwrap();
+        let aor: Uri = "sip:1001@pbx.local".parse().must();
+        let registered_aor: Uri = "sip:1001@example.com".parse().must();
         let original_loc = Location {
             aor: aor.clone(),
             expires: 3600,
@@ -1633,12 +1657,12 @@ mod tests {
         // Serialize
         let cluster_msg = ClusterLocatorMessage::from(&original_event);
         let body = ClusterMessageBody::Locator(cluster_msg);
-        let json = serde_json::to_vec(&body).unwrap();
+        let json = serde_json::to_vec(&body).must();
 
         // Deserialize
-        let parsed: ClusterMessageBody = serde_json::from_slice(&json).unwrap();
+        let parsed: ClusterMessageBody = serde_json::from_slice(&json).must();
         let reconstructed = match parsed {
-            ClusterMessageBody::Locator(m) => m.to_event().unwrap(),
+            ClusterMessageBody::Locator(m) => m.to_event().must(),
             _ => panic!("wrong variant"),
         };
 
@@ -1678,12 +1702,12 @@ mod tests {
         // Serialize
         let cluster_msg = ClusterPresenceMessage::from(("1001", &original));
         let body = ClusterMessageBody::Presence(cluster_msg);
-        let json = serde_json::to_vec(&body).unwrap();
+        let json = serde_json::to_vec(&body).must();
 
         // Deserialize
-        let parsed: ClusterMessageBody = serde_json::from_slice(&json).unwrap();
+        let parsed: ClusterMessageBody = serde_json::from_slice(&json).must();
         let reconstructed = match parsed {
-            ClusterMessageBody::Presence(m) => m.to_state().unwrap(),
+            ClusterMessageBody::Presence(m) => m.to_state().must(),
             _ => panic!("wrong variant"),
         };
 
@@ -1731,7 +1755,7 @@ mod tests {
             last_updated: 0,
             offline_reason: None,
         };
-        let state = msg.to_state().unwrap();
+        let state = msg.to_state().must();
         assert_eq!(state.status, PresenceStatus::Offline); // unknown -> offline
     }
 
@@ -1751,8 +1775,8 @@ mod tests {
             revision: 1,
         };
         let body = ClusterMessageBody::AgentStatus(msg.clone());
-        let json = serde_json::to_string(&body).unwrap();
-        let parsed: ClusterMessageBody = serde_json::from_str(&json).unwrap();
+        let json = serde_json::to_string(&body).must();
+        let parsed: ClusterMessageBody = serde_json::from_str(&json).must();
         match parsed {
             ClusterMessageBody::AgentStatus(m) => {
                 assert_eq!(m.agent_id, "agent-001");
@@ -1777,7 +1801,7 @@ mod tests {
             instance_id: "node-b".to_string(),
             revision: 2,
         };
-        let json = serde_json::to_string(&ClusterMessageBody::AgentStatus(msg)).unwrap();
+        let json = serde_json::to_string(&ClusterMessageBody::AgentStatus(msg)).must();
         assert!(
             json.contains("\"type\":\"agent_status\""),
             "JSON should contain type=agent_status tag, got: {}",
@@ -1799,8 +1823,8 @@ mod tests {
             priority: 0,
         };
         let body = ClusterMessageBody::QueueEvent(msg.clone());
-        let json = serde_json::to_string(&body).unwrap();
-        let parsed: ClusterMessageBody = serde_json::from_str(&json).unwrap();
+        let json = serde_json::to_string(&body).must();
+        let parsed: ClusterMessageBody = serde_json::from_str(&json).must();
         match parsed {
             ClusterMessageBody::QueueEvent(m) => {
                 assert_eq!(m.action, "enqueue");
@@ -1823,7 +1847,7 @@ mod tests {
             required_skills: vec![],
             priority: 5,
         };
-        let json = serde_json::to_string(&ClusterMessageBody::QueueEvent(msg)).unwrap();
+        let json = serde_json::to_string(&ClusterMessageBody::QueueEvent(msg)).must();
         assert!(
             json.contains("\"type\":\"queue_event\""),
             "JSON should contain type=queue_event tag, got: {}",
@@ -1861,7 +1885,7 @@ mod tests {
         };
         let url = peer.ami_url(broadcast_etag);
         // "http://host/cluster/event/<etag>" → "/cluster/event/<etag>"
-        let url_path = format!("/{}", url.splitn(4, '/').nth(3).unwrap().to_string());
+        let url_path = format!("/{}", url.splitn(4, '/').nth(3).must().to_string());
 
         // ── Production receiver side (route as registered in ami.rs) ────
         let route_path = format!("/cluster/event/{}", event_etags::QUEUE);
@@ -1892,18 +1916,18 @@ mod tests {
                     .method("POST")
                     .uri(&url_path)
                     .header("content-type", "application/json")
-                    .body(axum::body::Body::from(serde_json::to_vec(&msg).unwrap()))
-                    .unwrap(),
+                    .body(axum::body::Body::from(serde_json::to_vec(&msg).must()))
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(
             resp.status(),
             StatusCode::OK,
             "broadcast URL must hit the AMI route — a 404 here means the peer \
              silently drops the event (handler never runs)"
         );
-        let received = rx.recv().await.expect("handler must deliver the event");
+        let received = rx.recv().await.must();
         assert_eq!(received.action, "ringing");
         assert_eq!(received.call_id, "sess-r1");
         assert_eq!(received.agent_id.as_deref(), Some("bob"));
@@ -1918,12 +1942,12 @@ mod tests {
             data: Some(serde_json::json!({"crm_id": "C-1"})),
         };
         let body = ClusterMessageBody::UserData(msg.clone());
-        let json = serde_json::to_string(&body).unwrap();
-        let parsed: ClusterMessageBody = serde_json::from_str(&json).unwrap();
+        let json = serde_json::to_string(&body).must();
+        let parsed: ClusterMessageBody = serde_json::from_str(&json).must();
         match parsed {
             ClusterMessageBody::UserData(m) => {
                 assert_eq!(m.session_id, "sess-1");
-                assert_eq!(m.data.unwrap()["crm_id"], "C-1");
+                assert_eq!(m.data.must()["crm_id"], "C-1");
             }
             _ => panic!("expected UserData variant"),
         }
@@ -1935,7 +1959,7 @@ mod tests {
             session_id: "sess-1".to_string(),
             data: None,
         };
-        let json = serde_json::to_string(&ClusterMessageBody::UserData(msg)).unwrap();
+        let json = serde_json::to_string(&ClusterMessageBody::UserData(msg)).must();
         assert!(
             json.contains("\"type\":\"user_data\""),
             "JSON should contain type=user_data tag, got: {json}"
@@ -1965,7 +1989,7 @@ mod tests {
             sip_addr: "10.0.0.9".to_string(),
         };
         let url = peer.ami_url(broadcast_etag);
-        let url_path = format!("/{}", url.splitn(4, '/').nth(3).unwrap().to_string());
+        let url_path = format!("/{}", url.splitn(4, '/').nth(3).must().to_string());
 
         let route_path = format!("/cluster/event/{}", event_etags::USER_DATA);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1990,20 +2014,20 @@ mod tests {
                     .method("POST")
                     .uri(&url_path)
                     .header("content-type", "application/json")
-                    .body(axum::body::Body::from(serde_json::to_vec(&msg).unwrap()))
-                    .unwrap(),
+                    .body(axum::body::Body::from(serde_json::to_vec(&msg).must()))
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(
             resp.status(),
             StatusCode::OK,
             "broadcast URL must hit the AMI route — a 404 here means the peer \
              silently drops the replication"
         );
-        let received = rx.recv().await.expect("handler must deliver the event");
+        let received = rx.recv().await.must();
         assert_eq!(received.session_id, "sess-u1");
-        assert_eq!(received.data.unwrap()["ticket"], "T-9");
+        assert_eq!(received.data.must()["ticket"], "T-9");
     }
 
     /// End-to-end: node A's hub broadcasts a user-data update over
@@ -2030,8 +2054,8 @@ mod tests {
         let app: Router = Router::new()
             .route("/cluster/event/user_data", post(apply))
             .with_state(gw_for_handler);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let port = listener.local_addr().must().port();
         tokio::spawn(async move {
             axum::serve(listener, app).await.ok();
         });

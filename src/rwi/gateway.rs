@@ -1487,6 +1487,30 @@ impl std::fmt::Display for SetUserDataError {
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use crate::rwi::auth::RwiIdentity;
 
@@ -1567,7 +1591,7 @@ mod tests {
                 agent_name: None,
             leg_role: None,
             });
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert!(v.to_string().contains("call_ringing"));
     }
 
@@ -1578,14 +1602,14 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         gw.set_session_event_sender(&sid, tx);
         gw.claim_call_ownership(&sid, "c1".into(), OwnershipMode::Control)
-            .unwrap();
+            .must();
         gw.meta_store.insert("c1".into(), Default::default());
         gw.send_to_owner(&crate::rwi::CallAnswered {
             leg_id: None,
             call_id: "c1".into(),
             leg_role: None,
             });
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert!(v.to_string().contains("call_answered"));
     }
 
@@ -1600,7 +1624,7 @@ mod tests {
         let (owner_tx, mut owner_rx) = mpsc::unbounded_channel();
         gw.set_session_event_sender(&owner_sid, owner_tx);
         gw.claim_call_ownership(&owner_sid, "c1".into(), OwnershipMode::Control)
-            .unwrap();
+            .must();
         gw.meta_store.insert("c1".into(), Default::default());
 
         let sub_sid = gw.create_session(create_identity()).read().id.clone();
@@ -1628,13 +1652,13 @@ mod tests {
         });
 
         // Owner received the event.
-        let owner_v = owner_rx.recv().await.unwrap();
+        let owner_v = owner_rx.recv().await.must();
         assert!(owner_v.to_string().contains("transcript_final"));
         // Context subscriber mirrored the same event.
-        let sub_v = sub_rx.recv().await.unwrap();
+        let sub_v = sub_rx.recv().await.must();
         assert!(sub_v.to_string().contains("transcript_final"));
         // Exactly one event-tap copy (single cache/webhook pass).
-        let tap_entry = tap.recv().await.unwrap();
+        let tap_entry = tap.recv().await.must();
         assert_eq!(tap_entry.event.event_type, "transcript_final");
         assert!(
             tap.try_recv().is_err(),
@@ -1655,7 +1679,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         gw.set_session_event_sender(&sid, tx);
         gw.claim_call_ownership(&sid, "cti-1".into(), OwnershipMode::Control)
-            .unwrap();
+            .must();
         gw.meta_store.insert(
             "cti-1".into(),
             crate::rwi::proto::CallMeta {
@@ -1684,7 +1708,7 @@ mod tests {
             routing_path: None,
         });
 
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert_eq!(v["event_type"], "call_created");
         assert_eq!(v["direction"], "outbound");
         assert_eq!(v["agent_id"], "1001");
@@ -1703,7 +1727,7 @@ mod tests {
             leg_id: Some("leg-1".into()),
             leg_role: Some("agent".into()),
         };
-        let v = serde_json::to_value(&offered).expect("serialize");
+        let v = serde_json::to_value(&offered).must();
         assert_eq!(
             <crate::rwi::QueueAgentOffered as crate::rwi::RwiEventSpec>::TYPE,
             "queue_agent_offered"
@@ -1719,7 +1743,7 @@ mod tests {
             leg_id: None,
             leg_role: Some("agent".into()),
         };
-        let v = serde_json::to_value(&no_answer).expect("serialize");
+        let v = serde_json::to_value(&no_answer).must();
         assert_eq!(v["leg_role"], "agent");
         assert!(v.get("leg_id").is_none(), "unset leg_id must be omitted");
 
@@ -1731,7 +1755,7 @@ mod tests {
             leg_id: Some("leg-2".into()),
             leg_role: Some("agent".into()),
         };
-        let v = serde_json::to_value(&rejected).expect("serialize");
+        let v = serde_json::to_value(&rejected).must();
         assert_eq!(
             <crate::rwi::QueueAgentRejected as crate::rwi::RwiEventSpec>::TYPE,
             "queue_agent_rejected"
@@ -1752,7 +1776,7 @@ mod tests {
             sip_status: None,
             duration_secs: None,
         };
-        let v = serde_json::to_value(&session_hangup).expect("serialize");
+        let v = serde_json::to_value(&session_hangup).must();
         assert!(
             v.get("leg_role").is_none(),
             "session-scoped events must not carry leg_role"
@@ -1768,7 +1792,7 @@ mod tests {
             leg_role: None,
             call_id: "c1".into(),
         };
-        let v = serde_json::to_value(&session_answered).expect("serialize");
+        let v = serde_json::to_value(&session_answered).must();
         assert!(
             v.get("leg_id").is_none() && v.get("leg_role").is_none(),
             "session-scoped call_answered must not carry leg fields, got {v}"
@@ -1788,7 +1812,7 @@ mod tests {
             sip_status: None,
             duration_secs: Some(48),
         };
-        let v = serde_json::to_value(&leg_hangup).expect("serialize");
+        let v = serde_json::to_value(&leg_hangup).must();
         assert_eq!(v["leg_role"], "agent");
         assert_eq!(v["leg_id"], "callee");
         assert_eq!(v["hangup_by"], "agent");
@@ -1829,7 +1853,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         gw.set_session_event_sender(&sid, tx);
         gw.claim_call_ownership(&sid, "c1".into(), OwnershipMode::Control)
-            .unwrap();
+            .must();
         gw.meta_store.insert(
             "c1".into(),
             crate::rwi::proto::CallMeta {
@@ -1859,7 +1883,7 @@ mod tests {
             }),
         });
 
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert_eq!(v["event_type"], "call_transferred");
         assert_eq!(v["agent_id"], "2002");
         assert_eq!(v["transfer_source"]["source_type"], "agent");
@@ -1877,9 +1901,9 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         gw.set_session_event_sender(&sid, tx);
         gw.claim_call_ownership(&sid, "transferred".into(), OwnershipMode::Control)
-            .unwrap();
+            .must();
         gw.claim_call_ownership(&sid, "plain".into(), OwnershipMode::Control)
-            .unwrap();
+            .must();
         gw.meta_store.insert(
             "transferred".into(),
             crate::rwi::proto::CallMeta {
@@ -1908,14 +1932,14 @@ mod tests {
             });
         }
 
-        let transferred = rx.recv().await.unwrap();
+        let transferred = rx.recv().await.must();
         assert_eq!(transferred["event_type"], "call_hangup");
         assert_eq!(transferred["call_id"], "transferred");
         assert_eq!(transferred["transfer_source"]["source_type"], "queue");
         assert_eq!(transferred["transfer_source"]["name"], "support");
         assert_eq!(transferred["transfer_source"]["agent_id"], "1001");
 
-        let plain = rx.recv().await.unwrap();
+        let plain = rx.recv().await.must();
         assert_eq!(plain["event_type"], "call_hangup");
         assert_eq!(plain["call_id"], "plain");
         assert!(
@@ -1936,7 +1960,7 @@ mod tests {
         gw.set_session_event_sender(&sid, tx);
         for call_id in ["root-call", "consult-leg", "own-origin-leg"] {
             gw.claim_call_ownership(&sid, call_id.into(), OwnershipMode::Control)
-                .unwrap();
+                .must();
         }
         let root_source = crate::rwi::TransferSource {
             source_type: "agent".into(),
@@ -1983,7 +2007,7 @@ mod tests {
             });
         }
 
-        let inherited = rx.recv().await.unwrap();
+        let inherited = rx.recv().await.must();
         assert_eq!(inherited["call_id"], "consult-leg");
         assert_eq!(
             inherited["transfer_source"]["source_type"], "agent",
@@ -1991,7 +2015,7 @@ mod tests {
         );
         assert_eq!(inherited["transfer_source"]["agent_id"], "1001");
 
-        let own = rx.recv().await.unwrap();
+        let own = rx.recv().await.must();
         assert_eq!(own["call_id"], "own-origin-leg");
         assert_eq!(
             own["transfer_source"]["source_type"], "ivr",
@@ -2006,7 +2030,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         gw.set_session_event_sender(&sid, tx);
         gw.claim_call_ownership(&sid, "c1".into(), OwnershipMode::Control)
-            .unwrap();
+            .must();
 
         // The final SipSession event is routed before the finished
         // notification removes ownership.
@@ -2020,7 +2044,7 @@ mod tests {
             duration_secs: None,
             leg_role: None,
             });
-        assert_eq!(rx.recv().await.unwrap()["event_type"], "call_hangup");
+        assert_eq!(rx.recv().await.must()["event_type"], "call_hangup");
 
         assert!(gw.call_finished(&"c1".to_string()));
         assert!(!gw.call_ownership.contains_key("c1"));
@@ -2039,7 +2063,7 @@ mod tests {
         let (tx, rx) = mpsc::unbounded_channel();
         gw.set_session_event_sender(&sid, tx);
         gw.claim_call_ownership(&sid, call_id.to_string(), OwnershipMode::Control)
-            .unwrap();
+            .must();
         gw.meta_store
             .insert(call_id.to_string(), Default::default());
         rx
@@ -2062,10 +2086,10 @@ mod tests {
                 "ticket": "must-not-overwrite", "context": "context_test"
             })
             .as_object()
-            .unwrap()
+            .must()
             .clone(),
         )
-        .unwrap();
+        .must();
         assert!(
             rx.try_recv().is_err(),
             "initialization must not announce an update"
@@ -2075,14 +2099,14 @@ mod tests {
             call_id: session_id.clone(),
             leg_role: None,
         });
-        let event = rx.recv().await.unwrap();
+        let event = rx.recv().await.must();
         assert_eq!(event["user_data"]["ticket"], "");
         assert_eq!(event["user_data"]["context"], "context_test");
         gw.call_finished(&session_id);
         assert!(gw.get_user_data(&session_id).is_empty());
         let entries = log.lock();
         assert_eq!(entries.len(), 2, "one initialization and one removal");
-        assert_eq!(entries[0].1.as_ref().unwrap()["context"], "context_test");
+        assert_eq!(entries[0].1.as_ref().must()["context"], "context_test");
         assert!(entries[1].1.is_none());
     }
 
@@ -2094,7 +2118,7 @@ mod tests {
         let mut data = serde_json::Map::new();
         data.insert("crm_id".to_string(), serde_json::json!("C-1001"));
         data.insert("nested".to_string(), serde_json::json!({"tier": "gold"}));
-        gw.set_user_data(&"sess-1".to_string(), data).unwrap();
+        gw.set_user_data(&"sess-1".to_string(), data).must();
 
         // Stored wholesale, keyed by session_id.
         let stored = gw.get_user_data(&"sess-1".to_string());
@@ -2107,7 +2131,7 @@ mod tests {
         let mut replacement = serde_json::Map::new();
         replacement.insert("ticket_id".to_string(), serde_json::json!("T-9"));
         gw.set_user_data(&"sess-1".to_string(), replacement)
-            .unwrap();
+            .must();
         let stored = gw.get_user_data(&"sess-1".to_string());
         assert!(stored.get("crm_id").is_none(), "old keys must not survive");
         assert_eq!(
@@ -2116,10 +2140,10 @@ mod tests {
         );
 
         // Both updates announced with the full new value.
-        let first = rx.recv().await.unwrap();
+        let first = rx.recv().await.must();
         assert_eq!(first["event_type"], "call_userdata_updated");
         assert_eq!(first["user_data"]["crm_id"], "C-1001");
-        let second = rx.recv().await.unwrap();
+        let second = rx.recv().await.must();
         assert_eq!(second["event_type"], "call_userdata_updated");
         assert_eq!(second["user_data"]["ticket_id"], "T-9");
         assert!(second["user_data"].get("crm_id").is_none());
@@ -2155,7 +2179,7 @@ mod tests {
 
         let mut data = serde_json::Map::new();
         data.insert("crm_id".to_string(), serde_json::json!("C-7"));
-        gw.set_user_data(&"sess-root".to_string(), data).unwrap();
+        gw.set_user_data(&"sess-root".to_string(), data).must();
         let _ = rx.try_recv();
 
         // Child has no entry of its own but resolves through its root meta.
@@ -2198,8 +2222,8 @@ mod tests {
 
         let mut data = serde_json::Map::new();
         data.insert("customer_id".to_string(), serde_json::json!(42));
-        gw.set_user_data(&"sess-1".to_string(), data).unwrap();
-        let _ = rx.recv().await.unwrap(); // consume the call_userdata_updated event
+        gw.set_user_data(&"sess-1".to_string(), data).must();
+        let _ = rx.recv().await.must(); // consume the call_userdata_updated event
 
         // A subsequent call-scoped event carries user_data via enrichment.
         gw.send_to_owner(&crate::rwi::CallAnswered {
@@ -2207,7 +2231,7 @@ mod tests {
             call_id: "sess-1".into(),
             leg_role: None,
             });
-        let event = rx.recv().await.unwrap();
+        let event = rx.recv().await.must();
         assert_eq!(event["event_type"], "call_answered");
         assert_eq!(event["user_data"]["customer_id"], 42);
     }
@@ -2221,8 +2245,8 @@ mod tests {
         let mut rx = setup_owned_call(&mut gw, "root-1");
         let mut data = serde_json::Map::new();
         data.insert("context_id".to_string(), serde_json::json!("root-value"));
-        gw.set_user_data(&"root-1".to_string(), data).unwrap();
-        let _ = rx.recv().await.unwrap(); // consume call_userdata_updated
+        gw.set_user_data(&"root-1".to_string(), data).must();
+        let _ = rx.recv().await.must(); // consume call_userdata_updated
 
         // A transfer-target leg: its CallMeta points back at the root session.
         gw.meta_store.insert(
@@ -2255,17 +2279,17 @@ mod tests {
             &"child-1".into(),
             serde_json::json!({"context_id": "child-value"})
                 .as_object()
-                .unwrap()
+                .must()
                 .clone(),
         )
-        .unwrap();
+        .must();
         assert_eq!(gw.get_user_data(&"child-1".into())["context_id"], "child-value");
         assert_eq!(
             gw.enrich_flat_event(flat.clone()).payload["user_data"]["context_id"],
             "child-value"
         );
         gw.set_user_data(&"child-1".into(), serde_json::Map::new())
-            .unwrap();
+            .must();
         assert!(gw.get_user_data(&"child-1".into()).is_empty());
         assert_eq!(
             gw.enrich_flat_event(flat.clone()).payload["user_data"],
@@ -2288,13 +2312,13 @@ mod tests {
 
         let mut data = serde_json::Map::new();
         data.insert("crm_id".to_string(), serde_json::json!("C-1"));
-        gw.set_user_data(&"sess-1".to_string(), data).unwrap();
+        gw.set_user_data(&"sess-1".to_string(), data).must();
         gw.call_finished(&"sess-1".to_string());
 
         let entries = log.lock();
         assert_eq!(entries.len(), 2, "one upsert + one removal");
         assert_eq!(entries[0].0, "sess-1");
-        assert_eq!(entries[0].1.as_ref().unwrap()["crm_id"], "C-1");
+        assert_eq!(entries[0].1.as_ref().must()["crm_id"], "C-1");
         assert!(entries[1].1.is_none(), "removal must replicate as null");
     }
 
@@ -2315,19 +2339,19 @@ mod tests {
         gw.apply_remote_user_data(&"root_test".into(), None);
         assert_eq!(
             gw.get_user_data(&"child_one_test".into()),
-            data.as_object().unwrap().clone()
+            data.as_object().must().clone()
         );
         gw.call_finished(&"child_one_test".into());
         assert_eq!(
             gw.get_user_data(&"child_two_test".into()),
-            data.as_object().unwrap().clone()
+            data.as_object().must().clone()
         );
         gw.call_finished(&"child_two_test".into());
         assert!(gw.get_user_data(&"root_test".into()).is_empty());
     }
 
     fn user_data_object(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
-        value.as_object().expect("user data must be an object").clone()
+        value.as_object().must().clone()
     }
 
     /// Root + queue routing session + peer-dispatched agent leg. The root
@@ -2354,7 +2378,7 @@ mod tests {
                 "kz_GVPID": "session-1_1700000000", "kz_connid": "conn-1"
             })),
         )
-        .unwrap();
+        .must();
         let current_access = serde_json::json!({
             "kz_GVPID": "session-1_1700000634", "kz_connid": "conn-1"
         });
@@ -2362,7 +2386,7 @@ mod tests {
             &"queue-1".to_string(),
             user_data_object(current_access.clone()),
         )
-        .unwrap();
+        .must();
         current_access
     }
 
@@ -2441,7 +2465,7 @@ mod tests {
             &"root-1".to_string(),
             user_data_object(serde_json::json!({"context_id": "root-value"})),
         )
-        .unwrap();
+        .must();
 
         assert_eq!(
             gw.enrich_flat_event(agent_leg_event("agent-leg-1")).payload["user_data"]["context_id"],
@@ -2465,14 +2489,14 @@ mod tests {
             &"agent-leg-1".to_string(),
             user_data_object(serde_json::json!({"kz_uuid": "rec-1"})),
         )
-        .unwrap();
+        .must();
 
         let own = serde_json::json!({"kz_uuid": "rec-1"});
         assert_eq!(gw.get_user_data(&"agent-leg-1".to_string()), user_data_object(own.clone()));
         assert_eq!(gw.enrich_flat_event(agent_leg_event("agent-leg-1")).payload["user_data"], own);
 
         gw.set_user_data(&"agent-leg-1".to_string(), serde_json::Map::new())
-            .unwrap();
+            .must();
         assert!(gw.get_user_data(&"agent-leg-1".to_string()).is_empty());
         assert_eq!(
             gw.enrich_flat_event(agent_leg_event("agent-leg-1")).payload["user_data"],
@@ -2530,7 +2554,7 @@ mod tests {
             call_id: "sess-1".into(),
             leg_role: None,
             });
-        let event = rx.recv().await.unwrap();
+        let event = rx.recv().await.must();
         assert_eq!(event["user_data"]["crm_id"], "C-9");
 
         gw.apply_remote_user_data(&"sess-1".to_string(), None);
@@ -2539,7 +2563,7 @@ mod tests {
             call_id: "sess-1".into(),
             leg_role: None,
             });
-        let event = rx.recv().await.unwrap();
+        let event = rx.recv().await.must();
         assert_eq!(event["user_data"]["crm_id"], "C-9");
         gw.call_finished(&"sess-1".to_string());
         assert!(gw.get_user_data(&"sess-1".to_string()).is_empty());
@@ -2562,19 +2586,19 @@ mod tests {
                 agent_name: None,
             leg_role: None,
             });
-        let _ = rx.recv().await.unwrap();
+        let _ = rx.recv().await.must();
 
         // User data set afterwards.
         let mut data = serde_json::Map::new();
         data.insert("crm_id".to_string(), serde_json::json!("C-1"));
-        gw.set_user_data(&"sess-1".to_string(), data).unwrap();
-        let _ = rx.recv().await.unwrap();
+        gw.set_user_data(&"sess-1".to_string(), data).must();
+        let _ = rx.recv().await.must();
 
         let replayed = gw.resume_call(&"sess-1".to_string());
         let ringing = replayed
             .iter()
             .find(|e| e.event.event_type == "call_ringing")
-            .expect("cached call_ringing must be replayed");
+            .must();
         assert_eq!(ringing.event.payload["user_data"]["crm_id"], "C-1");
     }
 
@@ -2585,7 +2609,7 @@ mod tests {
 
         let mut data = serde_json::Map::new();
         data.insert("k".to_string(), serde_json::json!("v"));
-        gw.set_user_data(&"sess-1".to_string(), data).unwrap();
+        gw.set_user_data(&"sess-1".to_string(), data).must();
         assert!(gw.get_user_data(&"sess-1".to_string()).contains_key("k"));
 
         gw.call_finished(&"sess-1".to_string());
@@ -2607,7 +2631,7 @@ mod tests {
             let sid = gw.create_session(create_identity()).read().id.clone();
             gw.set_session_event_sender(&sid, tx);
             gw.claim_call_ownership(&sid, "c1".into(), OwnershipMode::Control)
-                .unwrap();
+                .must();
             gw.meta_store.insert(
                 "c1".into(),
                 crate::rwi::proto::CallMeta {
@@ -2617,7 +2641,7 @@ mod tests {
             );
             let mut data = serde_json::Map::new();
             data.insert("crm_id".to_string(), serde_json::json!("C-1"));
-            gw.set_user_data(&"c1".to_string(), data).unwrap();
+            gw.set_user_data(&"c1".to_string(), data).must();
         }
 
         // One guard instance, two handles: record-side + session-side.
@@ -2630,14 +2654,14 @@ mod tests {
         // State must still be alive: events stay enriched with user_data and
         // context. (Drain the `call_userdata_updated` emitted during setup
         // first.)
-        let setup_evt = rx.recv().await.expect("setup event");
+        let setup_evt = rx.recv().await.must();
         assert_eq!(setup_evt["event_type"], "call_userdata_updated");
         gateway.read().send_to_owner(&crate::rwi::CallAnswered {
             leg_id: None,
             call_id: "c1".into(),
             leg_role: None,
             });
-        let event = rx.recv().await.expect("final event must still flow");
+        let event = rx.recv().await.must();
         assert_eq!(event["event_type"], "call_answered");
         assert_eq!(
             event["user_data"]["crm_id"],
@@ -2664,7 +2688,7 @@ mod tests {
             gateway.set_session_event_sender(&sid, tx);
             gateway
                 .claim_call_ownership(&sid, "c1".into(), OwnershipMode::Control)
-                .unwrap();
+                .must();
             gateway.meta_store.insert(
                 "c1".into(),
                 crate::rwi::proto::CallMeta {
@@ -2683,7 +2707,7 @@ mod tests {
             file_size: 1024,
         });
 
-        let event = rx.recv().await.expect("final event must reach RWI session");
+        let event = rx.recv().await.must();
         assert_eq!(event["event_type"], "record_end");
         assert_eq!(event["caller"], "sip:caller@example.com");
 
@@ -2719,7 +2743,7 @@ mod tests {
             file_size: 1024,
         });
 
-        let entry = rx.recv().await.expect("webhook must receive record_end");
+        let entry = rx.recv().await.must();
         assert_eq!(entry.event.event_type, "record_end");
         assert_eq!(
             entry.event.payload["url"].as_str(),
@@ -2743,7 +2767,7 @@ mod tests {
             file_size: 0,
         });
 
-        let entry = rx.recv().await.unwrap();
+        let entry = rx.recv().await.must();
         assert_eq!(entry.event.event_type, "record_end");
         assert!(
             entry.event.payload.get("agent_id").is_none(),
@@ -2783,7 +2807,7 @@ mod tests {
             None,
         ));
 
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert_eq!(v["caller"].as_str(), Some("sip:alice@localhost"));
         assert_eq!(v["callee"].as_str(), Some("sip:4000@localhost"));
         assert_eq!(v["caller_name"].as_str(), Some("alice"));
@@ -2808,7 +2832,7 @@ mod tests {
             None,
         ));
 
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert!(v.get("caller").is_none(), "no caller injected without meta");
         assert!(v.get("callee").is_none(), "no callee injected without meta");
     }
@@ -2849,7 +2873,7 @@ mod tests {
             None,
         ));
 
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert_eq!(v["root"]["call_id"].as_str(), Some("c1"));
         assert_eq!(v["root"]["caller"].as_str(), Some("sip:alice@localhost"));
         assert_eq!(v["root"]["callee_name"].as_str(), Some("4000"));
@@ -2887,7 +2911,7 @@ mod tests {
             None,
         ));
 
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert_eq!(v["call_id"].as_str(), Some("leg-child"));
         assert_eq!(
             v["session_id"].as_str(),
@@ -2935,7 +2959,7 @@ mod tests {
             None,
         ));
 
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert_eq!(
             v["caller"].as_str(),
             Some("sip:explicit-caller@localhost"),
@@ -2967,7 +2991,7 @@ mod tests {
             None,
         ));
 
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert_eq!(v["node_ip"].as_str(), Some("10.0.0.1"));
     }
 
@@ -2980,7 +3004,7 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         gw.set_session_event_sender(&sid, tx);
         gw.claim_call_ownership(&sid, "c1".into(), OwnershipMode::Control)
-            .unwrap();
+            .must();
 
         gw.send_to_owner(&crate::rwi::CallRinging {
             leg_id: None,
@@ -2991,7 +3015,7 @@ mod tests {
             leg_role: None,
             });
 
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert_eq!(v["node_ip"].as_str(), Some("10.0.0.2"));
     }
 
@@ -3012,7 +3036,7 @@ mod tests {
             None,
         ));
 
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert!(v.get("node_ip").is_none());
     }
 
@@ -3040,7 +3064,7 @@ mod tests {
             payload,
         });
 
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert_eq!(
             v["node_ip"].as_str(),
             Some("192.168.1.9"),
@@ -3082,7 +3106,7 @@ mod tests {
             }),
         });
 
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert_eq!(v["client_ip"].as_str(), Some("192.168.1.100"));
         assert_eq!(v["agent_id"].as_str(), Some("agent-1"));
     }
@@ -3109,7 +3133,7 @@ mod tests {
             }),
         });
 
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert!(
             v.get("client_ip").is_none(),
             "no client_ip injected for unknown agent"
@@ -3138,7 +3162,7 @@ mod tests {
             }),
         });
 
-        let v = rx.recv().await.unwrap();
+        let v = rx.recv().await.must();
         assert_eq!(
             v["client_ip"].as_str(),
             Some("192.168.1.50"),
@@ -3172,7 +3196,7 @@ mod tests {
                 ..Default::default()
             }),
         };
-        let release = gw.blind_transfer_release(&transfer).unwrap();
+        let release = gw.blind_transfer_release(&transfer).must();
         assert_eq!(release.root, "root");
         assert_eq!(release.event["recording_id"], "recording-a");
         assert_eq!(release.event["agent_id"], "2002");

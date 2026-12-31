@@ -1,6 +1,6 @@
 [package]
 name = "rustpbx-testkit"
-version = "0.5.2"
+version = "1.0.0"
 edition = "2024"
 description = "SIP interoperability matrix, protocol conformance vectors and release gate for RustPBX"
 license = "MIT"

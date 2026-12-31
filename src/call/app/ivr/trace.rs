@@ -167,6 +167,28 @@ impl IvrTraceCollector {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use chrono::Utc;
 
@@ -281,7 +303,7 @@ mod tests {
         let s = sessions
             .iter()
             .find(|s| s.session_id == "call_001")
-            .unwrap();
+            .must();
         assert!(s.ended_at.is_some());
         assert_eq!(s.status, "completed");
     }
@@ -313,7 +335,7 @@ mod tests {
                 .await
                 .iter()
                 .find(|s| s.session_id == "call_001")
-                .unwrap()
+                .must()
                 .total_steps,
             0
         );
@@ -324,7 +346,7 @@ mod tests {
                 .await
                 .iter()
                 .find(|s| s.session_id == "call_001")
-                .unwrap()
+                .must()
                 .total_steps,
             1
         );
@@ -335,7 +357,7 @@ mod tests {
                 .await
                 .iter()
                 .find(|s| s.session_id == "call_001")
-                .unwrap()
+                .must()
                 .total_steps,
             2
         );

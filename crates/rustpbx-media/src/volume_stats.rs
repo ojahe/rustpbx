@@ -321,6 +321,28 @@ fn summarize<'a>(
 
 #[cfg(test)]
 pub(crate) mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use tracing::field::{Field, Visit};
     use tracing::span::{Attributes, Id, Record};
@@ -344,7 +366,7 @@ pub(crate) mod tests {
             impl Visit for Fields {
                 fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
                     if field.name() == "volume" {
-                        self.0 = Some(serde_json::from_str(&format!("{value:?}")).unwrap());
+                        self.0 = Some(serde_json::from_str(&format!("{value:?}")).must());
                     }
                 }
             }
@@ -428,14 +450,14 @@ pub(crate) mod tests {
         for key in ["peak", "clipped_count", "min_attenuation_dbov", "max_attenuation_dbov"] {
             assert!(values[0].get(key).is_none(), "unexpected statistic {key}");
         }
-        assert!((values[0]["rms"].as_f64().unwrap() - 223.60679774997897).abs() < 1e-9);
+        assert!((values[0]["rms"].as_f64().must() - 223.60679774997897).abs() < 1e-9);
         assert_eq!(values[1]["sample_count"], 160);
         assert_eq!(values[1]["observed_ms"], 20);
         assert_eq!(values[1]["rms"], 200.0);
         assert_eq!(
             values
                 .iter()
-                .map(|row| row["sample_count"].as_u64().unwrap())
+                .map(|row| row["sample_count"].as_u64().must())
                 .sum::<u64>(),
             164
         );

@@ -142,6 +142,76 @@ fn resolve_role_permissions(payload: &RolePayload) -> Result<Vec<PermissionEntry
     Ok(resolved)
 }
 
+const TENANT_ASSIGNABLE_SYSTEM_ROLES: &[&str] = &[
+    "admin",
+    "supervisor",
+    "operator",
+    "viewer",
+    "ivr_editor",
+    "cc_supervisor",
+    "cc_manager",
+    "organisation_admin",
+];
+
+const PLATFORM_ONLY_PERMISSION_RESOURCES: &[&str] = &["system", "tenant", "token", "audit"];
+const PLATFORM_ONLY_PERMISSION_GROUPS: &[&str] = &["system", "api_control"];
+
+fn role_visible(role: &rbac::Model, user: &UserModel, is_platform_admin: bool) -> bool {
+    if role.tenant_id == user.tenant_id {
+        return true;
+    }
+    !is_platform_admin
+        && role.is_system
+        && TENANT_ASSIGNABLE_SYSTEM_ROLES.contains(&role.name.as_str())
+}
+
+fn resolve_role_permissions_for_actor(
+    payload: &RolePayload,
+    is_platform_admin: bool,
+) -> Result<Vec<PermissionEntry>, String> {
+    if !is_platform_admin {
+        for group in &payload.permission_groups {
+            if PLATFORM_ONLY_PERMISSION_GROUPS.contains(&group.trim()) {
+                return Err(format!(
+                    "permission group '{}' is reserved for the platform administrator",
+                    group.trim()
+                ));
+            }
+        }
+    }
+    let resolved = resolve_role_permissions(payload)?;
+    if !is_platform_admin {
+        for entry in &resolved {
+            if PLATFORM_ONLY_PERMISSION_RESOURCES.contains(&entry.resource.as_str()) {
+                return Err(format!(
+                    "permission '{}:{}' is reserved for the platform administrator",
+                    entry.resource, entry.action
+                ));
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+async fn role_name_taken(
+    db: &sea_orm::DatabaseConnection,
+    tenant_id: i64,
+    name: &str,
+    exclude_id: Option<i64>,
+    is_platform_admin: bool,
+) -> Result<bool, sea_orm::DbErr> {
+    let roles = RoleEntity::find()
+        .filter(RoleColumn::Name.eq(name))
+        .all(db)
+        .await?;
+    Ok(roles.iter().any(|role| {
+        Some(role.id) != exclude_id
+            && (is_platform_admin
+                || role.tenant_id == tenant_id
+                || role.tenant_id == crate::models::tenant_management::PLATFORM_TENANT_ID)
+    }))
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct PermissionEntry {
     pub resource: String,
@@ -426,7 +496,16 @@ pub async fn page_settings(
     headers: HeaderMap,
     AuthRequired(user): AuthRequired,
 ) -> Response {
-    let settings = build_settings_payload(&state).await;
+    // Platform-level configuration (proxy/network/storage/security/RWI/
+    // cluster/logs) is only rendered for platform administrators; tenant
+    // administrators only get the tenant-scoped tabs (departments, users,
+    // roles) and must never receive platform config in the page payload.
+    let is_platform_admin = state.is_platform_admin(&user).await;
+    let settings = if is_platform_admin {
+        build_settings_payload(&state).await
+    } else {
+        serde_json::json!({})
+    };
     let current_user = state.build_current_user_ctx(&user).await;
 
     state.render_with_headers(
@@ -1545,6 +1624,7 @@ async fn create_user(
 
     let now = Utc::now();
     let tenant_id = tenant::user_tenant_id(&user);
+    let is_platform_admin = state.is_platform_admin(&user).await;
     if email_exists(state.db(), tenant_id, email, None).await {
         return (
             StatusCode::BAD_REQUEST,
@@ -1579,8 +1659,10 @@ async fn create_user(
         created_at: Set(now),
         updated_at: Set(now),
         is_active: Set(payload.is_active.unwrap_or(true)),
-        is_staff: Set(payload.is_staff.unwrap_or(false)),
-        is_superuser: Set(payload.is_superuser.unwrap_or(false)),
+        // Only platform administrators can mint privileged accounts; tenant
+        // administrators manage their own tenant without platform powers.
+        is_staff: Set(is_platform_admin && payload.is_staff.unwrap_or(false)),
+        is_superuser: Set(is_platform_admin && payload.is_superuser.unwrap_or(false)),
         ..Default::default()
     };
 
@@ -1700,13 +1782,26 @@ async fn update_user(
             .into_response();
     }
 
+    let is_platform_admin = state.is_platform_admin(&user).await;
+    if model.is_superuser && !is_platform_admin {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "Platform administrator privileges are required",
+        );
+    }
     let mut active: UserActiveModel = model.into();
     active.tenant_id = Set(tenant_id);
     active.email = Set(email.to_lowercase());
     active.username = Set(username.to_string());
     active.is_active = Set(payload.is_active.unwrap_or(true));
-    active.is_staff = Set(payload.is_staff.unwrap_or(false));
-    active.is_superuser = Set(payload.is_superuser.unwrap_or(false));
+    if is_platform_admin {
+        active.is_staff = Set(payload.is_staff.unwrap_or(false));
+        active.is_superuser = Set(payload.is_superuser.unwrap_or(false));
+    } else {
+        // Non-platform actors can never grant privileges or touch superusers.
+        active.is_staff = Set(false);
+        active.is_superuser = Set(false);
+    }
     active.updated_at = Set(Utc::now());
 
     if let Some(password) = payload
@@ -1967,15 +2062,16 @@ async fn reset_user_mfa(
     tenant::mark_audited(Json(json!({"status": "ok"})).into_response())
 }
 
+/// Console login takes a single email/username, so identifiers are unique
+/// across all tenants even though tenant-scoped rows live in separate data
+/// partitions (ambient identifier lookup would otherwise be ambiguous).
 async fn email_exists(
     db: &sea_orm::DatabaseConnection,
-    tenant_id: i64,
+    _tenant_id: i64,
     email: &str,
     exclude: Option<i64>,
 ) -> bool {
-    let mut selector = UserEntity::find()
-        .filter(UserColumn::Email.eq(email))
-        .filter(UserColumn::TenantId.eq(tenant_id));
+    let mut selector = UserEntity::find().filter(UserColumn::Email.eq(email));
     if let Some(id) = exclude {
         selector = selector.filter(UserColumn::Id.ne(id));
     }
@@ -1984,13 +2080,11 @@ async fn email_exists(
 
 async fn username_exists(
     db: &sea_orm::DatabaseConnection,
-    tenant_id: i64,
+    _tenant_id: i64,
     username: &str,
     exclude: Option<i64>,
 ) -> bool {
-    let mut selector = UserEntity::find()
-        .filter(UserColumn::Username.eq(username))
-        .filter(UserColumn::TenantId.eq(tenant_id));
+    let mut selector = UserEntity::find().filter(UserColumn::Username.eq(username));
     if let Some(id) = exclude {
         selector = selector.filter(UserColumn::Id.ne(id));
     }
@@ -2314,7 +2408,7 @@ pub(crate) async fn update_platform_settings(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<PlatformSettingsPayload>,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let config_path = match get_config_path(&state) {
@@ -2654,7 +2748,7 @@ pub(crate) async fn update_network_profiles(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<NetworkProfilesUpdatePayload>,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let config_path = match get_config_path(&state) {
@@ -2827,7 +2921,7 @@ pub(crate) async fn update_proxy_settings(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<ProxySettingsPayload>,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let config_path = match get_config_path(&state) {
@@ -3038,7 +3132,7 @@ pub(crate) async fn update_storage_settings(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<StorageSettingsPayload>,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let config_path = match get_config_path(&state) {
@@ -3168,7 +3262,7 @@ pub(crate) async fn update_security_settings(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<SecuritySettingsPayload>,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let config_path = match get_config_path(&state) {
@@ -3457,7 +3551,7 @@ pub(crate) async fn update_cluster_settings(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<ClusterSettingsPayload>,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let config_path = match get_config_path(&state) {
@@ -4242,7 +4336,7 @@ pub(crate) async fn test_storage_connection(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<TestStoragePayload>,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     use crate::storage::{Storage, StorageConfig};
@@ -4309,7 +4403,7 @@ pub(crate) async fn test_locator_webhook(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<TestLocatorWebhookPayload>,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let opts = crate::http_util::HttpFetchOptions::new()
@@ -4341,7 +4435,7 @@ pub(crate) async fn test_rwi_webhook(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<TestRwiWebhookPayload>,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
 
@@ -4363,7 +4457,7 @@ pub(crate) async fn test_http_router(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<TestHttpRouterPayload>,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let opts = crate::http_util::HttpFetchOptions::new()
@@ -4398,7 +4492,7 @@ pub(crate) async fn test_auto_external_ip(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<TestAutoExternalIpPayload>,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
 
@@ -4421,7 +4515,7 @@ pub(crate) async fn test_user_backend(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<TestUserBackendPayload>,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     match payload.backend {
@@ -4492,12 +4586,19 @@ async fn list_roles(
     if let Err(resp) = state.require_permission(&user, "users", "manage").await {
         return resp;
     }
+    let is_platform_admin = state.is_platform_admin(&user).await;
     match RoleEntity::find()
         .order_by_asc(RoleColumn::Name)
         .all(state.db())
         .await
     {
-        Ok(roles) => Json(json!({ "items": roles })).into_response(),
+        Ok(roles) => {
+            let items: Vec<rbac::Model> = roles
+                .into_iter()
+                .filter(|role| role_visible(role, &user, is_platform_admin))
+                .collect();
+            Json(json!({ "items": items })).into_response()
+        }
         Err(err) => {
             warn!("failed to list roles: {}", err);
             json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
@@ -4514,9 +4615,10 @@ async fn get_role(
         return resp;
     }
     let db = state.db();
+    let is_platform_admin = state.is_platform_admin(&user).await;
     let role = match RoleEntity::find_by_id(id).one(db).await {
-        Ok(Some(r)) => r,
-        Ok(None) => return json_error(StatusCode::NOT_FOUND, "Role not found"),
+        Ok(Some(r)) if role_visible(&r, &user, is_platform_admin) => r,
+        Ok(_) => return json_error(StatusCode::NOT_FOUND, "Role not found"),
         Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     };
     let perms = match role_permission::Entity::find()
@@ -4537,8 +4639,12 @@ async fn list_permission_groups(
     if let Err(resp) = state.require_permission(&user, "users", "manage").await {
         return resp;
     }
+    let is_platform_admin = state.is_platform_admin(&user).await;
     let items: Vec<JsonValue> = rbac::PERMISSION_GROUPS
         .iter()
+        .filter(|(name, _, _)| {
+            is_platform_admin || !PLATFORM_ONLY_PERMISSION_GROUPS.contains(name)
+        })
         .map(|(name, description, permissions)| {
             let permissions: Vec<JsonValue> = permissions
                 .iter()
@@ -4566,11 +4672,19 @@ async fn create_role(
     if name.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "Role name is required");
     }
-    let permissions = match resolve_role_permissions(&payload) {
+    let is_platform_admin = state.is_platform_admin(&user).await;
+    let permissions = match resolve_role_permissions_for_actor(&payload, is_platform_admin) {
         Ok(perms) => perms,
         Err(msg) => return json_error(StatusCode::BAD_REQUEST, msg),
     };
     let db = state.db();
+    match role_name_taken(db, user.tenant_id, name, None, is_platform_admin).await {
+        Ok(true) => {
+            return json_error(StatusCode::CONFLICT, "Role name already exists");
+        }
+        Ok(false) => {}
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
     let now = Utc::now();
     let txn = match db.begin().await {
         Ok(txn) => txn,
@@ -4580,6 +4694,7 @@ async fn create_role(
         name: Set(name.to_string()),
         description: Set(Some(payload.description.clone().unwrap_or_default())),
         is_system: Set(false),
+        tenant_id: Set(user.tenant_id),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()
@@ -4643,7 +4758,8 @@ async fn update_role(
     if let Err(resp) = state.require_permission(&user, "users", "manage").await {
         return resp;
     }
-    let permissions = match resolve_role_permissions(&payload) {
+    let is_platform_admin = state.is_platform_admin(&user).await;
+    let permissions = match resolve_role_permissions_for_actor(&payload, is_platform_admin) {
         Ok(perms) => perms,
         Err(msg) => return json_error(StatusCode::BAD_REQUEST, msg),
     };
@@ -4652,13 +4768,28 @@ async fn update_role(
     if model.is_system {
         return json_error(StatusCode::FORBIDDEN, "Cannot modify system roles");
     }
+    if model.tenant_id != user.tenant_id {
+        return json_error(StatusCode::NOT_FOUND, "Role not found");
+    }
     let txn = match db.begin().await {
         Ok(txn) => txn,
         Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     };
+    let previous_name = model.name.clone();
     let mut active: RoleActiveModel = model.into();
     let name = payload.name.trim();
     if !name.is_empty() {
+        if name != previous_name {
+            match role_name_taken(db, user.tenant_id, name, Some(id), is_platform_admin).await {
+                Ok(true) => {
+                    return json_error(StatusCode::CONFLICT, "Role name already exists");
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+                }
+            }
+        }
         active.name = Set(name.to_string());
     }
     if let Some(desc) = payload.description {
@@ -4726,6 +4857,9 @@ async fn delete_role_handler(
     let model = crate::console::config_helpers::find_or_404!(RoleEntity, id, db, "Role");
     if model.is_system {
         return json_error(StatusCode::FORBIDDEN, "Cannot delete system roles");
+    }
+    if model.tenant_id != user.tenant_id {
+        return json_error(StatusCode::NOT_FOUND, "Role not found");
     }
     let txn = match db.begin().await {
         Ok(txn) => txn,
@@ -4801,12 +4935,16 @@ async fn get_user_roles(
         Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     };
     let role_ids: Vec<i64> = assignments.iter().map(|r| r.role_id).collect();
-    let roles = match RoleEntity::find()
+    let is_platform_admin = state.is_platform_admin(&user).await;
+    let roles: Vec<rbac::Model> = match RoleEntity::find()
         .filter(RoleColumn::Id.is_in(role_ids))
         .all(db)
         .await
     {
-        Ok(r) => r,
+        Ok(r) => r
+            .into_iter()
+            .filter(|role| role_visible(role, &user, is_platform_admin))
+            .collect(),
         Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     };
     Json(json!({ "items": roles })).into_response()
@@ -4833,6 +4971,27 @@ async fn assign_user_roles(
         Ok(None) => return json_error(StatusCode::NOT_FOUND, "User not found"),
         Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     };
+    let is_platform_admin = state.is_platform_admin(&user).await;
+    let requested_roles = match RoleEntity::find()
+        .filter(RoleColumn::Id.is_in(payload.role_ids.clone()))
+        .all(db)
+        .await
+    {
+        Ok(roles) => roles,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    if requested_roles.len() != payload.role_ids.len() {
+        return json_error(StatusCode::BAD_REQUEST, "Unknown role id");
+    }
+    if requested_roles
+        .iter()
+        .any(|role| !role_visible(role, &user, is_platform_admin))
+    {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "Role is not assignable by this administrator",
+        );
+    }
     let _ = &target;
     let txn = match db.begin().await {
         Ok(txn) => txn,
@@ -4883,6 +5042,30 @@ async fn assign_user_roles(
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use crate::console::handlers::test_helpers::{setup_state, superuser};
 
     use super::*;
@@ -4893,7 +5076,7 @@ mod tests {
     async fn log_nodes_pin_collection_to_configured_cluster_addresses() {
         let app = crate::app::AppStateBuilder::new()
             .with_config(Config { database_url: "sqlite::memory:".into(), ..Default::default() })
-            .with_skip_sip_bind().build().await.unwrap();
+            .with_skip_sip_bind().build().await.must();
         let peers = vec![
             crate::config::ClusterPeer { addr: "127.0.0.1".into(), sip_port: 5060, ami_port: 8080 },
             crate::config::ClusterPeer { addr: "127.0.0.2".into(), sip_port: 5060, ami_port: 8081 },
@@ -4905,21 +5088,21 @@ mod tests {
         state.set_app_state(Some(Arc::downgrade(&app)));
         let response = logs_nodes(State(state.clone()), AuthRequired(superuser())).await;
         assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let body: JsonValue = serde_json::from_slice(&body).unwrap();
-        let nodes = body["nodes"].as_array().unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
+        let body: JsonValue = serde_json::from_slice(&body).must();
+        let nodes = body["nodes"].as_array().must();
         assert_eq!(nodes.len(), peers.len(), "cluster collection must not include a load-balanced local alias");
         for (node, peer) in nodes.iter().zip(peers) {
             let id = format!("{}:{}", peer.addr, peer.sip_port);
             assert_eq!(node["id"], id);
-            let target = resolve_log_node_target(&state, node["id"].as_str().unwrap()).unwrap().unwrap();
+            let target = resolve_log_node_target(&state, node["id"].as_str().must()).must().must();
             assert_eq!(target.base_url, format!("http://{}:{}{}", peer.addr, peer.ami_port,
                 crate::config::DEFAULT_AMI_PATH));
         }
         state.set_app_state(None);
         let response = logs_nodes(State(state), AuthRequired(superuser())).await;
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let body: JsonValue = serde_json::from_slice(&body).unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
+        let body: JsonValue = serde_json::from_slice(&body).must();
         assert_eq!(body["nodes"][0]["id"], "local");
     }
 
@@ -4944,7 +5127,7 @@ mod tests {
                 .with_skip_sip_bind()
                 .build()
                 .await
-                .unwrap();
+                .must();
             let state = setup_state().await;
             state.set_app_state(Some(Arc::downgrade(&app)));
             let router = api_urls().with_state(state).layer(axum::Extension(
@@ -4973,28 +5156,28 @@ mod tests {
                     axum::http::Request::builder()
                         .uri(url)
                         .body(axum::body::Body::empty())
-                        .unwrap(),
+                        .must(),
                 )
                 .await
-                .unwrap();
+                .must();
             assert_eq!(response.status(), StatusCode::OK);
             let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
                 .await
-                .unwrap();
-            serde_json::from_slice(&bytes).unwrap()
+                .must();
+            serde_json::from_slice(&bytes).must()
         }
         for new_text in ["new-1\n", "new-1\nnew-2\nnew-3\n"] {
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = tempfile::tempdir().must();
             let base = dir.path().join("runtime.log");
-            let first_old = chrono::NaiveDate::from_ymd_opt(2026, 7, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
+            let first_old = chrono::NaiveDate::from_ymd_opt(2026, 7, 1).must().and_hms_opt(0, 0, 0).must();
             for hour in 0..1100 {
                 let time = first_old + chrono::Duration::hours(hour);
                 std::fs::write(dir.path().join(format!("runtime.log.{}", time.format("%Y-%m-%d-%H"))),
-                    "historical-row\n").expect("write old hourly archive");
+                    "historical-row\n").must();
             }
-            std::fs::write(&base, "old-prefix\n").expect("write old prefix");
-            let metadata = std::fs::metadata(&base).expect("old metadata");
-            let identity = crate::file_identity::of_path(&base, &metadata).expect("identity");
+            std::fs::write(&base, "old-prefix\n").must();
+            let metadata = std::fs::metadata(&base).must();
+            let identity = crate::file_identity::of_path(&base, &metadata).must();
             let position = metadata.len();
             let (_app, router) = router_for(&base).await;
             let recent = get(&router, None, 1, None).await;
@@ -5006,21 +5189,21 @@ mod tests {
             std::fs::OpenOptions::new()
                 .append(true)
                 .open(&base)
-                .expect("open old")
+                .must()
                 .write_all(b"old-tail\n")
-                .expect("write old tail");
-            std::fs::rename(&base, dir.path().join("runtime.log.2026-10-04-08")).expect("rotate");
-            std::fs::write(&base, new_text).expect("write new active log");
+                .must();
+            std::fs::rename(&base, dir.path().join("runtime.log.2026-10-04-08")).must();
+            std::fs::write(&base, new_text).must();
             std::fs::write(
                 dir.path().join("runtime.log.2026-10-04-08.2"),
                 "collision-2\n",
             )
-            .expect("write first collision");
+            .must();
             std::fs::write(
                 dir.path().join("runtime.log.2026-10-04-08.10"),
                 "collision-10\n",
             )
-            .expect("write next collision");
+            .must();
             let first = get(&router, Some(position), 200, Some(&identity)).await;
             assert_eq!(first["lines"], json!(["old-tail"]));
             assert_eq!(recent["file_identity"], identity);
@@ -5034,7 +5217,7 @@ mod tests {
                 json!(["collision-10"]),
                 json!(new_text.lines().collect::<Vec<_>>()),
             ] {
-                let next_identity = cursor["file_identity"].as_str().expect("next identity");
+                let next_identity = cursor["file_identity"].as_str().must();
                 cursor = get(&router, Some(0), 200, Some(next_identity)).await;
                 assert_eq!(cursor["lines"], expected);
                 assert_eq!(cursor["reset"], false);
@@ -5043,45 +5226,45 @@ mod tests {
             assert_eq!(cursor["truncated"], false);
         }
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let base = dir.path().join("runtime.log");
-        std::fs::write(&base, "old-1\n").expect("write old");
+        std::fs::write(&base, "old-1\n").must();
         let (_app, router) = router_for(&base).await;
         let recent = get(&router, None, 1, None).await;
         std::fs::rename(&base, dir.path().join("runtime.log.2026-10-04-08"))
-            .expect("rename before create");
-        let identity = recent["file_identity"].as_str().expect("old identity");
+            .must();
+        let identity = recent["file_identity"].as_str().must();
         let waiting = get(&router, Some(6), 200, Some(identity)).await;
         assert_eq!(waiting["file_identity"], identity);
         assert_eq!(waiting["next_position"], 6);
         assert_eq!(waiting["gaps"], json!([]));
-        std::fs::write(&base, "new-1\n").expect("create active");
+        std::fs::write(&base, "new-1\n").must();
         let switched = get(&router, Some(6), 200, Some(identity)).await;
         assert_eq!(switched["next_position"], 0);
         assert_eq!(switched["reset"], false);
         assert_eq!(switched["gaps"], json!([]));
 
         for loss in ["file_unavailable", "file_truncated", "directory_limit"] {
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = tempfile::tempdir().must();
             let base = dir.path().join("runtime.log");
-            std::fs::write(&base, "old-prefix-that-is-longer-than-new-file\n").expect("write old");
-            let metadata = std::fs::metadata(&base).expect("metadata");
-            let identity = crate::file_identity::of_path(&base, &metadata).expect("identity");
+            std::fs::write(&base, "old-prefix-that-is-longer-than-new-file\n").must();
+            let metadata = std::fs::metadata(&base).must();
+            let identity = crate::file_identity::of_path(&base, &metadata).must();
             if loss != "file_truncated" {
                 let archive = dir.path().join("runtime.log.2026-10-04-08");
-                std::fs::rename(&base, &archive).expect("rotate old");
-                std::fs::write(&base, "new-1\nnew-2\n").expect("write new");
+                std::fs::rename(&base, &archive).must();
+                std::fs::write(&base, "new-1\nnew-2\n").must();
                 if loss == "file_unavailable" {
-                    std::fs::remove_file(archive).expect("delete old");
+                    std::fs::remove_file(archive).must();
                 }
                 if loss == "directory_limit" {
                     for index in 0..1024 {
                         std::fs::write(dir.path().join(format!("runtime.log.2026-10-04-08.{}", index + 1)), "")
-                            .expect("write pending segment");
+                            .must();
                     }
                 }
             } else {
-                std::fs::write(&base, "new-1\nnew-2\n").expect("truncate same file");
+                std::fs::write(&base, "new-1\nnew-2\n").must();
             }
             let (_app, router) = router_for(&base).await;
             let recovered = get(&router, Some(metadata.len()), 1, Some(&identity)).await;
@@ -5102,7 +5285,7 @@ mod tests {
         use tower::ServiceExt;
         for attempt in 0..60 {
             let response = router.clone().oneshot(axum::http::Request::builder().uri(url.clone())
-                .body(axum::body::Body::empty()).unwrap()).await.unwrap();
+                .body(axum::body::Body::empty()).must()).await.must();
             if response.status() != StatusCode::TOO_MANY_REQUESTS || attempt == 59 {
                 return response;
             }
@@ -5113,15 +5296,15 @@ mod tests {
 
     #[tokio::test]
     async fn historical_log_search_accepts_bare_relative_path() {
-        let file = tempfile::NamedTempFile::new_in(".").unwrap();
-        let path = file.path().file_name().unwrap().to_str().unwrap().to_owned();
+        let file = tempfile::NamedTempFile::new_in(".").must();
+        let path = file.path().file_name().must().to_str().must().to_owned();
         let line = "2026-10-04T10:00:01+00:00 INFO call_id=call-abcdef relative";
-        std::fs::write(file.path(), format!("{line}\n")).unwrap();
+        std::fs::write(file.path(), format!("{line}\n")).must();
         let app = crate::app::AppStateBuilder::new().with_config(Config {
             database_url: "sqlite::memory:".into(),
             log_file: Some(path),
             ..Default::default()
-        }).with_skip_sip_bind().build().await.unwrap();
+        }).with_skip_sip_bind().build().await.must();
         let state = setup_state().await;
         state.set_app_state(Some(Arc::downgrade(&app)));
         let router = api_urls().with_state(state).layer(axum::Extension(
@@ -5130,15 +5313,15 @@ mod tests {
             "/settings/logs/search?node=local&start=2026-10-04T10%3A00%3A00Z&end=2026-10-04T10%3A01%3A00Z&callIds=%5B%22call-abcdef%22%5D".to_string())
             .await;
         assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let body: JsonValue = serde_json::from_slice(&body).unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
+        let body: JsonValue = serde_json::from_slice(&body).must();
         assert_eq!(body["lines"], json!([line]));
         assert_eq!(body["complete"], true);
     }
 
     #[tokio::test]
     async fn historical_log_search_matches_span_and_session_delimiters() {
-        let file = tempfile::NamedTempFile::new().unwrap();
+        let file = tempfile::NamedTempFile::new().must();
         let expected = [
             "2026-10-04T10:00:01Z DEBUG pc{label=call-abcdef}: transport ready",
             "2026-10-04T10:00:02Z DEBUG session{call_id=call-abcdef}: receiver registered",
@@ -5176,12 +5359,12 @@ mod tests {
             .chain(logs.text().lines().map(|line| format!("2026-10-04T10:00:15Z {line}")))
             .collect();
         std::fs::write(file.path(), expected.iter().map(String::as_str).chain(excluded)
-            .collect::<Vec<_>>().join("\n") + "\n").unwrap();
+            .collect::<Vec<_>>().join("\n") + "\n").must();
         let app = crate::app::AppStateBuilder::new().with_config(Config {
             database_url: "sqlite::memory:".into(),
             log_file: Some(file.path().to_string_lossy().into_owned()),
             ..Default::default()
-        }).with_skip_sip_bind().build().await.unwrap();
+        }).with_skip_sip_bind().build().await.must();
         let state = setup_state().await;
         state.set_app_state(Some(Arc::downgrade(&app)));
         let router = api_urls().with_state(state).layer(axum::Extension(
@@ -5190,8 +5373,8 @@ mod tests {
             "/settings/logs/search?node=local&start=2026-10-04T10%3A00%3A00Z&end=2026-10-04T10%3A01%3A00Z&callIds=%5B%22call-abcdef%22%5D".to_string())
             .await;
         assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let body: JsonValue = serde_json::from_slice(&body).unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
+        let body: JsonValue = serde_json::from_slice(&body).must();
         // Failure forensics for the load-only flake (fixed rounds observed:
         // sqlite pool `ConnectionAcquire(Timeout)` in setup_state; a muted
         // LogCapture from parallel callsite-interest registration). If it
@@ -5212,7 +5395,7 @@ mod tests {
     #[tokio::test]
     async fn historical_log_search_reads_rotated_files_and_resumes_without_duplicates() {
         use tower::ServiceExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("runtime.log");
         // Rotation suffixes are interpreted in LOCAL time (tracing-appender
         // rolls by the local clock), so derive them from the query window
@@ -5221,24 +5404,24 @@ mod tests {
             use chrono::TimeZone;
             chrono::Utc
                 .with_ymd_and_hms(2026, 10, 4, utc_hour, 0, 0)
-                .unwrap()
+                .single().must()
                 .with_timezone(&chrono::Local)
                 .format("%Y-%m-%d-%H")
                 .to_string()
         };
         std::fs::write(dir.path().join(format!("runtime.log.{}", local_suffix(10u32))),
-            "2026-10-04T10:00:01+00:00 INFO call_id=call-abcdef first\n2026-10-04T10:00:03+00:00 INFO call_id=call-other unrelated\n2026-10-04T10:00:02+00:00 INFO call_id=call-abcdef second\n").unwrap();
+            "2026-10-04T10:00:01+00:00 INFO call_id=call-abcdef first\n2026-10-04T10:00:03+00:00 INFO call_id=call-other unrelated\n2026-10-04T10:00:02+00:00 INFO call_id=call-abcdef second\n").must();
         std::fs::write(dir.path().join(format!("runtime.log.{}", local_suffix(11u32))),
-            "2026-10-04T11:00:00+00:00 INFO call_id=call-other unrelated\n").unwrap();
+            "2026-10-04T11:00:00+00:00 INFO call_id=call-other unrelated\n").must();
         std::fs::write(dir.path().join(format!("runtime.log.{}", local_suffix(12u32))),
-            "2026-10-04T12:00:00+00:00 INFO call_id=call-abcdef third\n").unwrap();
+            "2026-10-04T12:00:00+00:00 INFO call_id=call-abcdef third\n").must();
         std::fs::write(&path,
-            "2026-10-04T13:00:04+00:00 INFO call_id=call-abcdef fourth\n2026-10-04T13:00:05+00:00 INFO call_id=xcall-abcdef prefix\n").unwrap();
+            "2026-10-04T13:00:04+00:00 INFO call_id=call-abcdef fourth\n2026-10-04T13:00:05+00:00 INFO call_id=xcall-abcdef prefix\n").must();
         let app = crate::app::AppStateBuilder::new().with_config(Config {
             database_url: "sqlite::memory:".into(),
             log_file: Some(path.to_string_lossy().into_owned()),
             ..Default::default()
-        }).with_skip_sip_bind().build().await.unwrap();
+        }).with_skip_sip_bind().build().await.must();
         let state = setup_state().await;
         state.set_app_state(Some(Arc::downgrade(&app)));
         let router = api_urls().with_state(state.clone()).layer(axum::Extension(
@@ -5250,11 +5433,11 @@ mod tests {
             if let Some(value) = &cursor { url.push_str(&format!("&cursor={value}")); }
             let response = search_with_retry(&router, url).await;
             assert_eq!(response.status(), StatusCode::OK, "historical search must be a public authenticated API");
-            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-            let body: JsonValue = serde_json::from_slice(&body).unwrap();
-            lines.extend(body["lines"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()));
+            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
+            let body: JsonValue = serde_json::from_slice(&body).must();
+            lines.extend(body["lines"].as_array().must().iter().map(|v| v.as_str().must().to_owned()));
             if body["complete"] == true { cursor = None; break; }
-            cursor = Some(body["nextCursor"].as_str().unwrap().to_owned());
+            cursor = Some(body["nextCursor"].as_str().must().to_owned());
         }
         assert!(cursor.is_none(), "bounded continuation must finish");
         assert_eq!(lines.len(), 4);
@@ -5265,115 +5448,115 @@ mod tests {
         let search_url = |suffix: &str| format!(
             "/settings/logs/search?node=local&start=2026-10-04T10%3A00%3A00Z&end=2026-10-04T13%3A01%3A00Z&callIds=%5B%22call-abcdef%22%5D{suffix}");
         let request = |url: String| axum::http::Request::builder().uri(url)
-            .body(axum::body::Body::empty()).unwrap();
-        let denied = api_urls().with_state(state.clone()).oneshot(request(search_url(""))).await.unwrap();
+            .body(axum::body::Body::empty()).must();
+        let denied = api_urls().with_state(state.clone()).oneshot(request(search_url(""))).await.must();
         assert_eq!(denied.status(), StatusCode::SEE_OTHER, "existing authentication must protect log data");
         let mut user = superuser(); user.is_superuser = false;
         let denied = api_urls().with_state(state.clone()).layer(axum::Extension(
-            crate::console::middleware::ApiTokenAuth(user))).oneshot(request(search_url(""))).await.unwrap();
+            crate::console::middleware::ApiTokenAuth(user))).oneshot(request(search_url(""))).await.must();
         assert_eq!(denied.status(), StatusCode::FORBIDDEN);
         let malformed = search_with_retry(&router, search_url("&limit=201")).await;
         assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
         let first_page = search_with_retry(&router, search_url("&limit=1")).await;
-        let body = axum::body::to_bytes(first_page.into_body(), 1024 * 1024).await.unwrap();
-        let body: JsonValue = serde_json::from_slice(&body).unwrap();
-        let continuation = format!("&cursor={}", body["nextCursor"].as_str().unwrap());
+        let body = axum::body::to_bytes(first_page.into_body(), 1024 * 1024).await.must();
+        let body: JsonValue = serde_json::from_slice(&body).must();
+        let continuation = format!("&cursor={}", body["nextCursor"].as_str().must());
         let rotated = dir.path().join("runtime.log.2026-10-04-21");
-        std::fs::rename(&path, &rotated).unwrap();
+        std::fs::rename(&path, &rotated).must();
         std::fs::write(&path,
-            "2026-10-04T13:00:09+00:00 INFO call_id=call-abcdef new-file\n").unwrap();
+            "2026-10-04T13:00:09+00:00 INFO call_id=call-abcdef new-file\n").must();
         let response = search_with_retry(&router, search_url(&continuation)).await;
         assert_eq!(response.status(), StatusCode::CONFLICT,
             "rotation must not silently omit a new base file and claim complete");
-        std::fs::remove_file(&path).unwrap();
-        std::fs::rename(rotated, &path).unwrap();
+        std::fs::remove_file(&path).must();
+        std::fs::rename(rotated, &path).must();
         // Enqueue delay can put an earlier event in a later write period.
         let delayed = dir.path().join("runtime.log.2026-10-04-23");
         std::fs::write(&delayed,
-            "2026-10-04T10:00:01+00:00 INFO call_id=call-abcdef delayed\n").unwrap();
+            "2026-10-04T10:00:01+00:00 INFO call_id=call-abcdef delayed\n").must();
         let mut suffix = String::new();
         let mut found_delayed = false;
         for _ in 0..4 {
             let response = search_with_retry(&router, search_url(&suffix)).await;
-            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-            let body: JsonValue = serde_json::from_slice(&body).unwrap();
-            found_delayed |= body["lines"].as_array().unwrap().iter().any(|line| line.as_str().unwrap().ends_with("delayed"));
+            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
+            let body: JsonValue = serde_json::from_slice(&body).must();
+            found_delayed |= body["lines"].as_array().must().iter().any(|line| line.as_str().must().ends_with("delayed"));
             if body["complete"] == true { break; }
-            suffix = format!("&cursor={}", body["nextCursor"].as_str().unwrap());
+            suffix = format!("&cursor={}", body["nextCursor"].as_str().must());
         }
         assert!(found_delayed, "later write periods must retain delayed matching events");
-        std::fs::remove_file(delayed).unwrap();
+        std::fs::remove_file(delayed).must();
         // Large files remain bounded and require explicit continuation.
 
         use std::io::Write;
-        let mut output = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut output = std::fs::OpenOptions::new().append(true).open(&path).must();
         let unrelated = format!("2026-10-04T09:00:00+00:00 INFO unrelated {}\n", "x".repeat(1000));
-        for _ in 0..5000 { output.write_all(unrelated.as_bytes()).unwrap(); }
-        output.write_all(b"2026-10-04T13:00:06+00:00 INFO call_id=call-abcdef last\n").unwrap();
+        for _ in 0..5000 { output.write_all(unrelated.as_bytes()).must(); }
+        output.write_all(b"2026-10-04T13:00:06+00:00 INFO call_id=call-abcdef last\n").must();
         drop(output);
         let mut suffix = String::new();
         let mut found_last = false;
         for _ in 0..6 {
             let response = search_with_retry(&router, search_url(&suffix)).await;
             assert_eq!(response.status(), StatusCode::OK);
-            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-            let body: JsonValue = serde_json::from_slice(&body).unwrap();
-            assert!(body["scannedBytes"].as_u64().unwrap() <= 4 * 1024 * 1024);
-            found_last |= body["lines"].as_array().unwrap().iter().any(|line| line.as_str().unwrap().ends_with("last"));
+            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
+            let body: JsonValue = serde_json::from_slice(&body).must();
+            assert!(body["scannedBytes"].as_u64().must() <= 4 * 1024 * 1024);
+            found_last |= body["lines"].as_array().must().iter().any(|line| line.as_str().must().ends_with("last"));
             if body["complete"] == true { break; }
-            suffix = format!("&cursor={}", body["nextCursor"].as_str().unwrap());
+            suffix = format!("&cursor={}", body["nextCursor"].as_str().must());
         }
         assert!(found_last, "scan-budget continuation must reach a match beyond the first page");
         let response = search_with_retry(&router, search_url("")).await;
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let body: JsonValue = serde_json::from_slice(&body).unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
+        let body: JsonValue = serde_json::from_slice(&body).must();
         assert_eq!(body["complete"], false, "a fresh stateless query must disclose unscanned bytes");
         assert!(body["nextCursor"].is_string());
-        assert!(body["scannedBytes"].as_u64().unwrap() <= 4 * 1024 * 1024);
+        assert!(body["scannedBytes"].as_u64().must() <= 4 * 1024 * 1024);
         // The same continuation contract applies when no rotation has ever happened.
         for hour in [10u32, 11, 12] {
             std::fs::remove_file(dir.path().join(format!("runtime.log.{}", local_suffix(hour))))
-                .unwrap();
+                .must();
         }
         let response = search_with_retry(&router, search_url("")).await;
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let body: JsonValue = serde_json::from_slice(&body).unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
+        let body: JsonValue = serde_json::from_slice(&body).must();
         assert_eq!(body["complete"], false);
-        let suffix = format!("&cursor={}", body["nextCursor"].as_str().unwrap());
+        let suffix = format!("&cursor={}", body["nextCursor"].as_str().must());
         let response = search_with_retry(&router, search_url(&suffix)).await;
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let body: JsonValue = serde_json::from_slice(&body).unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
+        let body: JsonValue = serde_json::from_slice(&body).must();
         assert_eq!(body["complete"], true);
-        assert!(body["lines"].as_array().unwrap().iter().any(|line| line.as_str().unwrap().ends_with("last")));
+        assert!(body["lines"].as_array().must().iter().any(|line| line.as_str().must().ends_with("last")));
         // A full response page must stop at its result budget, without rescanning the same line.
-        let mut output = std::fs::File::create(&path).unwrap();
+        let mut output = std::fs::File::create(&path).must();
         for index in 0..20 {
             writeln!(output, "2026-10-04T13:00:00+00:00 INFO call_id=call-abcdef {} item-{index}",
-                "x".repeat(40000)).unwrap();
+                "x".repeat(40000)).must();
         }
         drop(output);
         let response = search_with_retry(&router, search_url("")).await;
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let body: JsonValue = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["files"].as_array().unwrap().len(), 1,
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
+        let body: JsonValue = serde_json::from_slice(&body).must();
+        assert_eq!(body["files"].as_array().must().len(), 1,
             "a result budget must end the page rather than rescan its unread line");
-        let mut matches = body["lines"].as_array().unwrap().clone();
-        let suffix = format!("&cursor={}", body["nextCursor"].as_str().unwrap());
+        let mut matches = body["lines"].as_array().must().clone();
+        let suffix = format!("&cursor={}", body["nextCursor"].as_str().must());
         let response = search_with_retry(&router, search_url(&suffix)).await;
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let body: JsonValue = serde_json::from_slice(&body).unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
+        let body: JsonValue = serde_json::from_slice(&body).must();
         assert_eq!(body["complete"], true);
-        matches.extend(body["lines"].as_array().unwrap().iter().cloned());
+        matches.extend(body["lines"].as_array().must().iter().cloned());
         assert_eq!(matches.len(), 20, "response-byte continuation must neither omit nor duplicate matches");
         // All correlated IDs share one bounded file traversal; metacharacters remain literal.
         let mut ids: Vec<String> = (0..72).map(|index| format!("alias-{index}")).collect();
         ids[0] = "call-a".into(); ids[1] = "call-a-long".into();
         ids[2] = "call.+[literal]".into(); ids[71] = "call-final".into();
-        let encoded_ids = urlencoding::encode(&serde_json::to_string(&ids).unwrap()).into_owned();
+        let encoded_ids = urlencoding::encode(&serde_json::to_string(&ids).must()).into_owned();
         let batch_url = format!("/settings/logs/search?node=local&start=2026-10-04T10%3A00%3A00Z&end=2026-10-04T13%3A01%3A00Z&callIds={encoded_ids}");
-        let mut output = std::fs::File::create(&path).unwrap();
-        for _ in 0..5000 { output.write_all(unrelated.as_bytes()).unwrap(); }
-        output.write_all(b"2026-10-04T13:00:00Z INFO call_id=xcall-a excluded-prefix\n2026-10-04T13:00:00Z INFO call_id=other/call-a excluded-token\n2026-10-04T13:00:00Z INFO call_id=call-a-long long\n2026-10-04T13:00:00Z INFO call_id=call-a peer_id=call-a-long both\n2026-10-04T13:00:00Z INFO call_id=call.+[literal] literal\n2026-10-04T13:00:00Z INFO call_id=callXxLliteralZ excluded-regex\n2026-10-04T13:00:00Z INFO call_id=call-final final\n").unwrap();
+        let mut output = std::fs::File::create(&path).must();
+        for _ in 0..5000 { output.write_all(unrelated.as_bytes()).must(); }
+        output.write_all(b"2026-10-04T13:00:00Z INFO call_id=xcall-a excluded-prefix\n2026-10-04T13:00:00Z INFO call_id=other/call-a excluded-token\n2026-10-04T13:00:00Z INFO call_id=call-a-long long\n2026-10-04T13:00:00Z INFO call_id=call-a peer_id=call-a-long both\n2026-10-04T13:00:00Z INFO call_id=call.+[literal] literal\n2026-10-04T13:00:00Z INFO call_id=callXxLliteralZ excluded-regex\n2026-10-04T13:00:00Z INFO call_id=call-final final\n").must();
         drop(output);
         let started = std::time::Instant::now();
         let mut scanned = 0;
@@ -5384,34 +5567,34 @@ mod tests {
         for _ in 0..4 {
             let response = search_with_retry(&router, format!("{batch_url}{suffix}")).await;
             assert_eq!(response.status(), StatusCode::OK, "batch Call-IDs must enter the same public search API");
-            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
             response_bytes += body.len();
-            let body: JsonValue = serde_json::from_slice(&body).unwrap();
-            let page_bytes = body["scannedBytes"].as_u64().unwrap();
+            let body: JsonValue = serde_json::from_slice(&body).must();
+            let page_bytes = body["scannedBytes"].as_u64().must();
             assert!(page_bytes <= 4 * 1024 * 1024);
             scanned += page_bytes;
-            matches.extend(body["lines"].as_array().unwrap().iter().cloned());
+            matches.extend(body["lines"].as_array().must().iter().cloned());
             if body["complete"] == true { finished = true; break; }
-            suffix = format!("&cursor={}", body["nextCursor"].as_str().unwrap());
+            suffix = format!("&cursor={}", body["nextCursor"].as_str().must());
         }
         assert!(finished);
         assert_eq!(matches.len(), 4, "full IDs must match literally, and each line appears only once");
-        assert!(matches.iter().any(|line| line.as_str().unwrap().ends_with("literal")));
-        assert!(scanned <= path.metadata().unwrap().len() + 64 * 1024,
+        assert!(matches.iter().any(|line| line.as_str().must().ends_with("literal")));
+        assert!(scanned <= path.metadata().must().len() + 64 * 1024,
             "72 IDs must not multiply physical file reads");
         println!("batch history: ids=72 scannedBytes={scanned} responseBytes={response_bytes} elapsedMs={}",
             started.elapsed().as_millis());
-        let encoded = urlencoding::encode(&serde_json::to_string(&vec!["too-many"; 73]).unwrap()).into_owned();
+        let encoded = urlencoding::encode(&serde_json::to_string(&vec!["too-many"; 73]).must()).into_owned();
         let response = search_with_retry(&router, batch_url.replace(&encoded_ids, &encoded)).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         // Old closed periods cannot contain newer events under the writer's normal clock ordering.
-        let first_old = chrono::NaiveDate::from_ymd_opt(2026, 7, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
+        let first_old = chrono::NaiveDate::from_ymd_opt(2026, 7, 1).must().and_hms_opt(0, 0, 0).must();
         let mut old_paths = Vec::new();
         for hour in 0..1100 {
             let time = first_old + chrono::Duration::hours(hour);
             let old = dir.path().join(format!("runtime.log.{}", time.format("%Y-%m-%d-%H")));
             std::fs::write(&old, format!("{}+08:00 INFO call_id=old-call outside\n",
-                time.format("%Y-%m-%dT%H:%M:%S"))).unwrap();
+                time.format("%Y-%m-%dT%H:%M:%S"))).must();
             old_paths.push(old);
         }
         let mut suffix = String::new();
@@ -5420,127 +5603,127 @@ mod tests {
         for _ in 0..4 {
             let response = search_with_retry(&router, format!("{batch_url}{suffix}")).await;
             assert_eq!(response.status(), StatusCode::OK);
-            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-            let body: JsonValue = serde_json::from_slice(&body).unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
+            let body: JsonValue = serde_json::from_slice(&body).must();
             assert_eq!(body["gaps"], json!([]),
                 "irrelevant old archives must not consume candidate or directory limits");
-            assert!(body["files"].as_array().unwrap().iter().all(|file| file["name"] == "runtime.log"),
+            assert!(body["files"].as_array().must().iter().all(|file| file["name"] == "runtime.log"),
                 "older closed periods must not be read for a newer query");
-            returned += body["lines"].as_array().unwrap().len();
+            returned += body["lines"].as_array().must().len();
             if body["complete"] == true { finished = true; break; }
-            suffix = format!("&cursor={}", body["nextCursor"].as_str().unwrap());
+            suffix = format!("&cursor={}", body["nextCursor"].as_str().must());
         }
         assert!(finished, "1100 irrelevant archives must not prevent complete bounded search");
         assert_eq!(returned, 4);
-        for old in old_paths { std::fs::remove_file(old).unwrap(); }
+        for old in old_paths { std::fs::remove_file(old).must(); }
         // Candidate limits must preserve the active file after prioritizing relevant archives.
         for index in 0..33 {
             std::fs::write(dir.path().join(format!("runtime.log.2026-10-04-18.{index}")),
-                "2026-10-04T10:00:00Z INFO unrelated\n").unwrap();
+                "2026-10-04T10:00:00Z INFO unrelated\n").must();
         }
         let mut suffix = String::new();
         let mut found_base = false;
         let mut saw_limit = false;
         for _ in 0..16 {
             let response = search_with_retry(&router, format!("{batch_url}{suffix}")).await;
-            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-            let body: JsonValue = serde_json::from_slice(&body).unwrap();
-            found_base |= body["lines"].as_array().unwrap().iter().any(|line| line.as_str().unwrap().ends_with("final"));
-            saw_limit |= body["gaps"].as_array().unwrap().iter().any(|gap| gap == "candidate_file_limit_exceeded");
+            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
+            let body: JsonValue = serde_json::from_slice(&body).must();
+            found_base |= body["lines"].as_array().must().iter().any(|line| line.as_str().must().ends_with("final"));
+            saw_limit |= body["gaps"].as_array().must().iter().any(|gap| gap == "candidate_file_limit_exceeded");
             if let Some(cursor) = body["nextCursor"].as_str() { suffix = format!("&cursor={cursor}"); } else { break; }
         }
         assert!(found_base, "the bounded catalogue must include the base file");
         assert!(saw_limit, "omitted archives must remain an explicit evidence gap");
         for index in 0..33 {
-            std::fs::remove_file(dir.path().join(format!("runtime.log.2026-10-04-18.{index}"))).unwrap();
+            std::fs::remove_file(dir.path().join(format!("runtime.log.2026-10-04-18.{index}"))).must();
         }
-        for index in 0..1050 { std::fs::write(dir.path().join(format!("noise-{index}")), b"").unwrap(); }
+        for index in 0..1050 { std::fs::write(dir.path().join(format!("noise-{index}")), b"").must(); }
         let mut suffix = String::new();
         let mut found_base = false;
         let mut saw_directory_gap = false;
         for _ in 0..4 {
             let response = search_with_retry(&router, format!("{batch_url}{suffix}")).await;
-            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-            let body: JsonValue = serde_json::from_slice(&body).unwrap();
-            found_base |= body["lines"].as_array().unwrap().iter().any(|line| line.as_str().unwrap().ends_with("final"));
-            saw_directory_gap |= body["gaps"].as_array().unwrap().iter().any(|gap| gap == "directory_enumeration_incomplete");
+            let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.must();
+            let body: JsonValue = serde_json::from_slice(&body).must();
+            found_base |= body["lines"].as_array().must().iter().any(|line| line.as_str().must().ends_with("final"));
+            saw_directory_gap |= body["gaps"].as_array().must().iter().any(|gap| gap == "directory_enumeration_incomplete");
             if let Some(cursor) = body["nextCursor"].as_str() { suffix = format!("&cursor={cursor}"); } else { break; }
         }
         assert!(found_base, "a bounded directory scan must not hide its configured base file");
         assert!(!saw_directory_gap, "unrelated directory entries must not make collection partial");
-        for index in 0..1050 { std::fs::remove_file(dir.path().join(format!("noise-{index}"))).unwrap(); }
+        for index in 0..1050 { std::fs::remove_file(dir.path().join(format!("noise-{index}"))).must(); }
         // Exercise cancellation with an actually queued blocking worker. The HTTP handler
         // must wait for its worker to exit before releasing the node's search slot.
         let queued_router = router.clone();
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all()
-                .max_blocking_threads(1).build().unwrap();
+                .max_blocking_threads(1).build().must();
             runtime.block_on(async move {
                 let (release, blocked) = std::sync::mpsc::channel();
                 let (ready, running) = std::sync::mpsc::channel();
                 let blocker = tokio::task::spawn_blocking(move || {
-                    ready.send(()).unwrap(); blocked.recv().unwrap();
+                    ready.send(()).must(); blocked.recv().must();
                 });
-                running.recv().unwrap();
+                running.recv().must();
                 let query_url = "/settings/logs/search?node=local&start=2026-10-04T10%3A00%3A00Z&end=2026-10-04T13%3A01%3A00Z&callIds=%5B%22call-abcdef%22%5D";
                 let request = || axum::http::Request::builder().uri(query_url)
-                    .body(axum::body::Body::empty()).unwrap();
+                    .body(axum::body::Body::empty()).must();
                 let pending = tokio::spawn(queued_router.clone().oneshot(request()));
                 tokio::task::yield_now().await;
-                let busy = queued_router.clone().oneshot(request()).await.unwrap();
+                let busy = queued_router.clone().oneshot(request()).await.must();
                 assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
                 tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
                 assert!(!pending.is_finished(), "timeout must not detach its still-queued worker");
-                release.send(()).unwrap(); blocker.await.unwrap();
-                let response = pending.await.unwrap().unwrap();
+                release.send(()).must(); blocker.await.must();
+                let response = pending.await.must().must();
                 assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY,
                     "the cancelled worker must stop before enumerating/reading logs");
-                let response = queued_router.oneshot(request()).await.unwrap();
+                let response = queued_router.oneshot(request()).await.must();
                 assert_eq!(response.status(), StatusCode::OK, "the stopped worker must release capacity");
             });
-        }).join().unwrap();
+        }).join().must();
         // Creating symlinks on Windows needs extra privileges, so this check runs on Unix only.
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(&path, dir.path().join("runtime.log.2026-10-04.1")).unwrap();
-            let response = router.oneshot(request(search_url(""))).await.unwrap();
+            std::os::unix::fs::symlink(&path, dir.path().join("runtime.log.2026-10-04.1")).must();
+            let response = router.oneshot(request(search_url(""))).await.must();
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "a discovered symlink must never be followed");
         }
     }
 
     #[tokio::test]
     async fn quality_settings_persist_reload_and_reject_invalid_values() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().must();
         let path = temp.path().join("config.toml");
         let config = crate::config::Config { database_url: "sqlite::memory:".into(), ..Default::default() };
-        std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+        std::fs::write(&path, toml::to_string(&config).must()).must();
         let app = crate::app::AppStateBuilder::new().with_config(config)
             .with_config_metadata(Some(path.to_string_lossy().into_owned()), chrono::Utc::now())
-            .with_skip_sip_bind().build().await.unwrap();
+            .with_skip_sip_bind().build().await.must();
         let state = setup_state().await;
         state.set_app_state(Some(Arc::downgrade(&app)));
         let quality = json!({"enabled":true, "url":"ws://127.0.0.1:8095/v1/quality",
             "sides":"callee", "start_when":"early_media", "receive_timeout_secs":15, "headers":[["Authorization","Bearer example"]],
             "parameters":{"beep_enabled":true,"asr_languages":["en","id"]}});
         let response = update_proxy_settings(State(state.clone()), AuthRequired(superuser()),
-            Json(serde_json::from_value(json!({"quality":quality})).unwrap())).await;
+            Json(serde_json::from_value(json!({"quality":quality})).must())).await;
         assert_eq!(response.status(), StatusCode::OK);
-        let saved = crate::config::Config::load(path.to_str().unwrap()).unwrap();
-        assert_eq!(serde_json::to_value(saved.proxy.quality.unwrap()).unwrap(), quality);
-        assert_eq!(serde_json::to_value(app.sip_server().inner.proxy_config.load().quality.clone().unwrap()).unwrap(), quality);
+        let saved = crate::config::Config::load(path.to_str().must()).must();
+        assert_eq!(serde_json::to_value(saved.proxy.quality.must()).must(), quality);
+        assert_eq!(serde_json::to_value(app.sip_server().inner.proxy_config.load().quality.clone().must()).must(), quality);
         for invalid in [json!({"enabled":true,"url":"https://invalid"}),
             json!({"receive_timeout_secs":0}), json!({"headers":[["Bad Header","x"]]})] {
             let response = update_proxy_settings(State(state.clone()), AuthRequired(superuser()),
-                Json(serde_json::from_value(json!({"quality":invalid})).unwrap())).await;
+                Json(serde_json::from_value(json!({"quality":invalid})).must())).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-            let saved = crate::config::Config::load(path.to_str().unwrap()).unwrap();
-            assert_eq!(serde_json::to_value(saved.proxy.quality.unwrap()).unwrap(), quality);
+            let saved = crate::config::Config::load(path.to_str().must()).must();
+            assert_eq!(serde_json::to_value(saved.proxy.quality.must()).must(), quality);
         }
     }
 
     #[tokio::test]
     async fn platform_external_ip_modes_can_be_cleared() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().must();
         let path = temp.path().join("config.toml");
         let config = crate::config::Config {
             database_url: "sqlite::memory:".into(),
@@ -5548,12 +5731,12 @@ mod tests {
             sip_external_ip: Some("203.0.113.11".into()),
             ..Default::default()
         };
-        std::fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+        std::fs::write(&path, toml::to_string(&config).must()).must();
         let app = crate::app::AppStateBuilder::new()
             .with_config(config)
             .with_config_metadata(Some(path.to_string_lossy().into_owned()), chrono::Utc::now())
             .with_skip_sip_bind()
-            .build().await.unwrap();
+            .build().await.must();
         let state = setup_state().await;
         state.set_app_state(Some(Arc::downgrade(&app)));
 
@@ -5570,11 +5753,11 @@ mod tests {
         ] {
             let response = update_platform_settings(
                 State(state.clone()), AuthRequired(superuser()),
-                Json(serde_json::from_value(body.clone()).unwrap()),
+                Json(serde_json::from_value(body.clone()).must()),
             ).await;
             assert_eq!(response.status(), StatusCode::OK);
-            let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            if body.as_object().unwrap().is_empty() {
+            let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&path).must()).must();
+            if body.as_object().must().is_empty() {
                 assert_eq!(saved["external_ip"].as_str(), Some("203.0.113.10"));
                 assert_eq!(saved["sip_external_ip"].as_str(), Some("203.0.113.11"));
             }
@@ -5595,9 +5778,9 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .expect("read body");
-        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("parse json");
-        let items = parsed["items"].as_array().expect("items");
+            .must();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).must();
+        let items = parsed["items"].as_array().must();
         assert_eq!(items.len(), rbac::SYSTEM_ROLES.len());
     }
 
@@ -5624,9 +5807,9 @@ mod tests {
         assert_eq!(create_resp.status(), StatusCode::CREATED);
         let body = axum::body::to_bytes(create_resp.into_body(), usize::MAX)
             .await
-            .expect("read body");
-        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("parse json");
-        let role_id = parsed["id"].as_i64().expect("role id");
+            .must();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).must();
+        let role_id = parsed["id"].as_i64().must();
 
         let del_resp =
             delete_role_handler(AxumPath(role_id), State(state.clone()), AuthRequired(user)).await;
@@ -5654,15 +5837,15 @@ mod tests {
         assert_eq!(create_resp.status(), StatusCode::CREATED);
         let body = axum::body::to_bytes(create_resp.into_body(), usize::MAX)
             .await
-            .expect("read body");
-        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("parse json");
-        let role_id = parsed["id"].as_i64().expect("role id");
+            .must();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).must();
+        let role_id = parsed["id"].as_i64().must();
 
         let perms = role_permission::Entity::find()
             .filter(role_permission::Column::RoleId.eq(role_id))
             .all(state.db())
             .await
-            .expect("query role perms");
+            .must();
         let keys: std::collections::HashSet<(String, String)> = perms
             .iter()
             .map(|p| (p.resource.clone(), p.action.clone()))
@@ -5700,7 +5883,7 @@ mod tests {
                 .filter(rbac::Column::Name.eq("bad_grouped"))
                 .one(state.db())
                 .await
-                .expect("query bad role")
+                .must()
                 .is_none()
         );
 
@@ -5721,7 +5904,7 @@ mod tests {
             .filter(role_permission::Column::RoleId.eq(role_id))
             .all(state.db())
             .await
-            .expect("query role perms after failed update");
+            .must();
         assert_eq!(remaining.len(), perms.len());
     }
 
@@ -5734,17 +5917,17 @@ mod tests {
         assert_eq!(groups_resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(groups_resp.into_body(), usize::MAX)
             .await
-            .expect("read groups");
-        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("parse groups");
-        let items = parsed["items"].as_array().expect("group items");
+            .must();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).must();
+        let items = parsed["items"].as_array().must();
         let extensions = items
             .iter()
             .find(|item| item["name"] == "extensions")
-            .expect("extensions group");
+            .must();
         assert!(
             extensions["permissions"]
                 .as_array()
-                .unwrap()
+                .must()
                 .iter()
                 .any(|p| p["resource"] == "extensions" && p["action"] == "delete")
         );
@@ -5753,11 +5936,11 @@ mod tests {
         assert_eq!(roles_resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(roles_resp.into_body(), usize::MAX)
             .await
-            .expect("read roles");
-        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("parse roles");
+            .must();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).must();
         let names: std::collections::HashSet<String> = parsed["items"]
             .as_array()
-            .unwrap()
+            .must()
             .iter()
             .filter_map(|r| r["name"].as_str().map(str::to_string))
             .collect();
@@ -5768,14 +5951,14 @@ mod tests {
             .filter(rbac::Column::Name.eq("organisation_admin"))
             .one(state.db())
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         let org_perms: std::collections::HashSet<(String, String)> =
             role_permission::Entity::find()
                 .filter(role_permission::Column::RoleId.eq(org_admin.id))
                 .all(state.db())
                 .await
-                .unwrap()
+                .must()
                 .into_iter()
                 .map(|p| (p.resource, p.action))
                 .collect();
@@ -5790,14 +5973,14 @@ mod tests {
             .filter(rbac::Column::Name.eq("operator"))
             .one(state.db())
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         let operator_perms: std::collections::HashSet<(String, String)> =
             role_permission::Entity::find()
                 .filter(role_permission::Column::RoleId.eq(operator.id))
                 .all(state.db())
                 .await
-                .unwrap()
+                .must()
                 .into_iter()
                 .map(|p| (p.resource, p.action))
                 .collect();
@@ -5812,8 +5995,8 @@ mod tests {
         let roles = rbac::Entity::find()
             .all(state.db())
             .await
-            .expect("query roles");
-        let system_role = roles.first().expect("at least one role");
+            .must();
+        let system_role = roles.first().must();
         let resp =
             delete_role_handler(AxumPath(system_role.id), State(state), AuthRequired(user)).await;
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
@@ -5826,12 +6009,12 @@ mod tests {
         let roles = rbac::Entity::find()
             .all(state.db())
             .await
-            .expect("query roles");
-        let viewer = roles.iter().find(|r| r.name == "viewer").expect("viewer");
+            .must();
+        let viewer = roles.iter().find(|r| r.name == "viewer").must();
         let target = state
             .create_user("role-target@rustpbx.com", "roletarget", "password123")
             .await
-            .expect("seed role target");
+            .must();
         let target_id = target.id;
 
         let assign_resp = assign_user_roles(
@@ -5863,9 +6046,9 @@ mod tests {
         assert_eq!(fetch_resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(fetch_resp.into_body(), usize::MAX)
             .await
-            .expect("read body");
-        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("parse json");
-        let items = parsed["items"].as_array().expect("items");
+            .must();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).must();
+        let items = parsed["items"].as_array().must();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["name"], "viewer");
     }
@@ -5877,17 +6060,17 @@ mod tests {
         state
             .create_user("mfa-target@rustpbx.com", "mfatarget", "password123")
             .await
-            .expect("seed target user");
+            .must();
         let target = state
             .find_user_by_email("mfa-target@rustpbx.com")
             .await
-            .expect("lookup target")
-            .expect("target exists");
+            .must()
+            .must();
 
         let secret = totp_rs::Secret::generate_secret().to_encoded().to_string();
         let code = {
             use totp_rs::{Algorithm, Secret, TOTP};
-            let bytes = Secret::Encoded(secret.clone()).to_bytes().expect("bytes");
+            let bytes = Secret::Encoded(secret.clone()).to_bytes().must();
             let totp = TOTP::new(
                 Algorithm::SHA1,
                 6,
@@ -5897,13 +6080,13 @@ mod tests {
                 Some(crate::config::BRAND_NAME.to_string()),
                 target.email.clone(),
             )
-            .expect("totp");
-            totp.generate_current().expect("code")
+            .must();
+            totp.generate_current().must()
         };
         state
             .enable_mfa(&target, &secret, &code)
             .await
-            .expect("enable mfa");
+            .must();
 
         let query_resp = query_users(
             State(state.clone()),
@@ -5914,13 +6097,13 @@ mod tests {
         assert_eq!(query_resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(query_resp.into_body(), usize::MAX)
             .await
-            .expect("read body");
-        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("parse json");
-        let items = parsed["items"].as_array().expect("items");
+            .must();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).must();
+        let items = parsed["items"].as_array().must();
         let row = items
             .iter()
             .find(|item| item["username"] == "mfatarget")
-            .expect("target row");
+            .must();
         assert_eq!(row["mfa_enabled"], true);
 
         let detail_resp =
@@ -5928,8 +6111,8 @@ mod tests {
         assert_eq!(detail_resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(detail_resp.into_body(), usize::MAX)
             .await
-            .expect("read body");
-        let parsed: serde_json::Value = serde_json::from_slice(&body).expect("parse json");
+            .must();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).must();
         assert_eq!(parsed["mfa_enabled"], true);
 
         let reset_resp =
@@ -5939,8 +6122,8 @@ mod tests {
         let reloaded = state
             .find_user_by_email("mfa-target@rustpbx.com")
             .await
-            .expect("reload target")
-            .expect("target exists");
+            .must()
+            .must();
         assert!(!reloaded.mfa_enabled);
         assert!(reloaded.mfa_secret.is_none());
     }
@@ -5976,7 +6159,7 @@ mod tests {
         let profile = profiles
             .iter()
             .find(|profile| profile["id"] == "callrecord-s3")
-            .expect("s3 profile");
+            .must();
         assert_eq!(profile["config"]["access_key"], "");
         assert_eq!(profile["config"]["secret_key"], "");
     }
@@ -5994,7 +6177,7 @@ mod tests {
             with_media: None,
             keep_media_copy: None,
         };
-        let item = serialize_to_item(&payload, "callrecord").expect("serialize");
+        let item = serialize_to_item(&payload, "callrecord").must();
         let text = item.to_string();
         assert!(!text.contains("access_key"), "unexpected credentials: {text}");
         assert!(!text.contains("secret_key"), "unexpected credentials: {text}");
@@ -6012,7 +6195,7 @@ mod tests {
         let profile = profiles
             .iter()
             .find(|profile| profile["id"] == "callrecord-database")
-            .expect("default database profile");
+            .must();
         assert_eq!(profile["config"]["type"], "database");
         assert_eq!(profile["config"]["table_name"], "rustpbx_call_records");
     }
@@ -6031,7 +6214,7 @@ retry_interval_secs = 30
 subdir = "daily"
 "#
         .parse()
-        .expect("parse doc");
+        .must();
 
         let payload = RecordingPolicyPayload {
             enabled: Some(true),
@@ -6071,7 +6254,7 @@ subdir = "daily"
                 },
             )])),
         };
-        let mut item = serialize_to_item(&payload, "recording_policy").expect("serialize");
+        let mut item = serialize_to_item(&payload, "recording_policy").must();
         preserve_unmanaged_recording_keys(&doc, &mut item);
         doc["recording"] = item;
 
@@ -6098,7 +6281,7 @@ subdir = "daily"
     #[test]
     fn console_save_without_prior_table_starts_clean() {
         // No existing `[recording]` table (first save): nothing to preserve.
-        let doc: DocumentMut = "".parse().expect("empty doc");
+        let doc: DocumentMut = "".parse().must();
         let payload = RecordingPolicyPayload {
             enabled: Some(false),
             directions: None,
@@ -6126,7 +6309,7 @@ subdir = "daily"
             root: None,
             sources: None,
         };
-        let mut item = serialize_to_item(&payload, "recording_policy").expect("serialize");
+        let mut item = serialize_to_item(&payload, "recording_policy").must();
         preserve_unmanaged_recording_keys(&doc, &mut item);
         assert!(item.is_table());
     }
@@ -6141,7 +6324,7 @@ bucket = "isc_sr"
 endpoint = "https://v2-isc.example.com"
 "#
         .parse()
-        .expect("parse doc");
+        .must();
 
         let empty = || RecordingPolicyPayload {
             enabled: Some(true),
@@ -6172,7 +6355,7 @@ endpoint = "https://v2-isc.example.com"
         };
 
         // Omitting sources → the override table is removed.
-        let mut item = serialize_to_item(&empty(), "recording_policy").expect("serialize");
+        let mut item = serialize_to_item(&empty(), "recording_policy").must();
         preserve_unmanaged_recording_keys(&doc, &mut item);
         doc["recording"] = item;
         assert!(
@@ -6194,7 +6377,7 @@ endpoint = "https://v2-isc.example.com"
                 root: Some("agent".to_string()),
             },
         )]));
-        let mut item = serialize_to_item(&payload, "recording_policy").expect("serialize");
+        let mut item = serialize_to_item(&payload, "recording_policy").must();
         preserve_unmanaged_recording_keys(&doc, &mut item);
         doc["recording"] = item;
         assert_eq!(
@@ -6209,5 +6392,143 @@ endpoint = "https://v2-isc.example.com"
             doc["recording"]["sources"]["agent"]["root"].as_str(),
             Some("agent")
         );
+    }
+
+    #[tokio::test]
+    async fn tenant_admin_role_isolation_and_no_privilege_escalation() {
+        let state = setup_state().await;
+        let db = state.db();
+        let now = Utc::now();
+        let hashed = hash_password("Passw0rd!").must();
+        let admin = UserActiveModel {
+            tenant_id: Set(2),
+            email: Set("tenant-admin@example.com".into()),
+            username: Set("tenant-admin".into()),
+            password_hash: Set(hashed),
+            created_at: Set(now),
+            updated_at: Set(now),
+            is_active: Set(true),
+            is_staff: Set(false),
+            is_superuser: Set(false),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .must();
+        let org_role = RoleEntity::find()
+            .filter(RoleColumn::TenantId.eq(crate::models::tenant_management::PLATFORM_TENANT_ID))
+            .filter(RoleColumn::Name.eq("organisation_admin"))
+            .one(db)
+            .await
+            .must()
+            .must();
+        user_role::Entity::insert(user_role::ActiveModel {
+            user_id: Set(admin.id),
+            role_id: Set(org_role.id),
+            created_at: Set(now),
+            ..Default::default()
+        })
+        .exec(db)
+        .await
+        .must();
+
+        // A tenant administrator cannot mint a superuser or staff account.
+        let response = create_user(
+            State(state.clone()),
+            AuthRequired(admin.clone()),
+            Json(UserPayload {
+                email: "staff@example.com".into(),
+                username: "staff".into(),
+                password: Some("Passw0rd!".into()),
+                is_active: Some(true),
+                is_staff: Some(true),
+                is_superuser: Some(true),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let staff = UserEntity::find()
+            .filter(UserColumn::Username.eq("staff"))
+            .one(db)
+            .await
+            .must()
+            .must();
+        assert_eq!(staff.tenant_id, 2);
+        assert!(!staff.is_superuser);
+        assert!(!staff.is_staff);
+
+        // Platform-only permission groups are rejected for tenant roles.
+        let response = create_role(
+            State(state.clone()),
+            AuthRequired(admin.clone()),
+            Json(RolePayload {
+                name: "platformish".into(),
+                description: None,
+                permissions: vec![],
+                permission_groups: vec!["system".into()],
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        // Tenant-created roles are owned by the tenant and listed for it.
+        let response = create_role(
+            State(state.clone()),
+            AuthRequired(admin.clone()),
+            Json(RolePayload {
+                name: "floor_manager".into(),
+                description: None,
+                permissions: vec![],
+                permission_groups: vec!["extensions".into()],
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let created = RoleEntity::find()
+            .filter(RoleColumn::TenantId.eq(2))
+            .filter(RoleColumn::Name.eq("floor_manager"))
+            .one(db)
+            .await
+            .must()
+            .must();
+        assert_eq!(created.tenant_id, 2);
+
+        let list = list_roles(State(state.clone()), AuthRequired(admin.clone())).await;
+        assert_eq!(list.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(list.into_body(), 1024 * 1024)
+            .await
+            .must();
+        let value: JsonValue = serde_json::from_slice(&body).must();
+        let names: Vec<&str> = value["items"]
+            .as_array()
+            .must()
+            .iter()
+            .filter_map(|row| row["name"].as_str())
+            .collect();
+        assert!(names.contains(&"floor_manager"));
+        assert!(names.contains(&"organisation_admin"));
+        assert!(
+            !names.contains(&"superadmin"),
+            "platform superadmin role must not be visible to tenants"
+        );
+
+        // A tenant admin cannot assign the platform superadmin role.
+        let super_role = RoleEntity::find()
+            .filter(RoleColumn::TenantId.eq(crate::models::tenant_management::PLATFORM_TENANT_ID))
+            .filter(RoleColumn::Name.eq("superadmin"))
+            .one(db)
+            .await
+            .must()
+            .must();
+        let response = assign_user_roles(
+            AxumPath(staff.id),
+            State(state.clone()),
+            AuthRequired(admin),
+            Json(AssignRolesPayload {
+                role_ids: vec![super_role.id],
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 }

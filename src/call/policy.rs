@@ -1060,6 +1060,28 @@ impl FrequencyLimiter for DbFrequencyLimiter {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::models::policy::{ConcurrencyLimit, DailyLimit, FrequencyLimit};
     use std::collections::HashMap;
@@ -1078,7 +1100,7 @@ mod tests {
         }
 
         fn get_last_policy_id(&self) -> Option<String> {
-            self.last_policy_id.read().unwrap().clone()
+            self.last_policy_id.read().must().clone()
         }
     }
 
@@ -1092,7 +1114,7 @@ mod tests {
             _limit: u32,
             _window_hours: u32,
         ) -> Result<bool> {
-            *self.last_policy_id.write().unwrap() = Some(policy_id.to_string());
+            *self.last_policy_id.write().must() = Some(policy_id.to_string());
             Ok(true)
         }
 
@@ -1103,7 +1125,7 @@ mod tests {
             _scope_value: &str,
             _limit: u32,
         ) -> Result<bool> {
-            *self.last_policy_id.write().unwrap() = Some(policy_id.to_string());
+            *self.last_policy_id.write().must() = Some(policy_id.to_string());
             Ok(true)
         }
 
@@ -1114,7 +1136,7 @@ mod tests {
             _scope_value: &str,
             _max_concurrency: u32,
         ) -> Result<bool> {
-            *self.last_policy_id.write().unwrap() = Some(policy_id.to_string());
+            *self.last_policy_id.write().must() = Some(policy_id.to_string());
             Ok(true)
         }
 
@@ -1235,7 +1257,7 @@ mod tests {
             .await;
 
         assert!(result.is_ok());
-        assert_eq!(result.unwrap().status, PolicyCheckStatus::Allowed);
+        assert_eq!(result.must().status, PolicyCheckStatus::Allowed);
     }
 
     #[tokio::test]
@@ -1254,7 +1276,7 @@ mod tests {
         let outcome = guard
             .check_policy("hold-policy", &policy, "caller9", "callee9", None)
             .await
-            .unwrap();
+            .must();
 
         assert_eq!(outcome.status, PolicyCheckStatus::Allowed);
         assert_eq!(outcome.concurrency_holds.len(), 1);
@@ -1267,14 +1289,14 @@ mod tests {
         limiter
             .release_concurrency(&hold.policy_id, &hold.scope, &hold.scope_value)
             .await
-            .unwrap();
+            .must();
 
         // Now a second check for the same caller should still be allowed (slot
         // was released), proving the release path works.
         let outcome2 = guard
             .check_policy("hold-policy", &policy, "caller9", "callee9", None)
             .await
-            .unwrap();
+            .must();
         assert_eq!(outcome2.status, PolicyCheckStatus::Allowed);
     }
 }

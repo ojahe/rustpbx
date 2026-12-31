@@ -4412,6 +4412,28 @@ mod caller_exclusion_tests {
 /// arithmetic (see the "Offering call to agent X" entry these close).
 #[cfg(test)]
 mod queue_trace_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn app_with_queue(name: &str) -> QueueApp {
@@ -4442,12 +4464,12 @@ mod queue_trace_tests {
         assert_eq!(ev.severity, Some(crate::call_errors::ErrSeverity::Info));
         let ms = ev
             .duration_ms
-            .expect("connected trace must carry the enqueue→connect duration");
+            .must();
         assert!(
             (41_000..=43_000).contains(&ms),
             "duration_ms should be ≈42s, got {ms}"
         );
-        let detail = ev.detail.expect("connected trace should carry detail");
+        let detail = ev.detail.must();
         assert_eq!(detail["agent_id"].as_str(), Some("1001"));
         assert_eq!(detail["attempt"].as_u64(), Some(2));
         assert_eq!(detail["leg_id"].as_str(), Some("1001-r1"));
@@ -4466,7 +4488,7 @@ mod queue_trace_tests {
             ev.duration_ms.is_none(),
             "no enqueue clock → no fabricated duration"
         );
-        let detail = ev.detail.expect("detail");
+        let detail = ev.detail.must();
         assert!(detail.get("wait_secs").is_none());
     }
 
@@ -4488,7 +4510,7 @@ mod queue_trace_tests {
             attempt: 1,
         };
         let ev = app.connected_trace_event("1001", Some(&offer), std::time::Instant::now());
-        let detail = ev.detail.expect("detail");
+        let detail = ev.detail.must();
         assert_eq!(detail["skill_group"].as_str(), Some("sg-9"));
     }
 
@@ -4502,7 +4524,7 @@ mod queue_trace_tests {
         assert_eq!(ev.message, "Queue wait timed out");
         assert_eq!(ev.severity, Some(crate::call_errors::ErrSeverity::Warn));
         assert!(ev.duration_ms.is_some(), "max wait trace carries duration");
-        let detail = ev.detail.expect("detail");
+        let detail = ev.detail.must();
         assert_eq!(detail["wait_secs"].as_u64(), Some(90));
         assert_eq!(detail["queue_name"].as_str(), Some("support"));
     }
@@ -4519,7 +4541,7 @@ mod queue_trace_tests {
         assert_eq!(ev.kind, crate::call_errors::TraceKind::Queue);
         assert_eq!(ev.message, "Overflowed to skill group 'billing'");
         assert_eq!(ev.severity, Some(crate::call_errors::ErrSeverity::Info));
-        let detail = ev.detail.expect("detail");
+        let detail = ev.detail.must();
         assert_eq!(detail["skill_group"].as_str(), Some("billing"));
         assert_eq!(detail["mode"].as_str(), Some("Sequential"));
         assert_eq!(detail["threshold_secs"].as_u64(), Some(30));

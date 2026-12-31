@@ -181,6 +181,29 @@ pub fn bucket_query_dirs(dir: &Path) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
 
     #[test]
@@ -195,7 +218,7 @@ mod tests {
 
     #[test]
     fn test_detect_bucket_layout() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let base = dir.path();
 
         // Missing dir → Multi (new dirs get sharded).
@@ -205,7 +228,7 @@ mod tests {
         );
 
         // Empty dir → Multi.
-        std::fs::create_dir_all(base.join("empty")).unwrap();
+        std::fs::create_dir_all(base.join("empty")).must();
         assert_eq!(
             detect_bucket_layout(&base.join("empty")),
             BucketLayout::Multi
@@ -213,31 +236,31 @@ mod tests {
 
         // Legacy files, no shard-* → Single.
         let legacy = base.join("legacy");
-        std::fs::create_dir_all(&legacy).unwrap();
-        std::fs::write(legacy.join("sipflow.db"), b"x").unwrap();
+        std::fs::create_dir_all(&legacy).must();
+        std::fs::write(legacy.join("sipflow.db"), b"x").must();
         assert_eq!(detect_bucket_layout(&legacy), BucketLayout::Single);
 
         // shard-* subdir present → Multi (even alongside legacy files).
         let mixed = base.join("mixed");
-        std::fs::create_dir_all(&mixed).unwrap();
-        std::fs::write(mixed.join("sipflow.db"), b"x").unwrap();
-        std::fs::create_dir_all(mixed.join("shard-0")).unwrap();
+        std::fs::create_dir_all(&mixed).must();
+        std::fs::write(mixed.join("sipflow.db"), b"x").must();
+        std::fs::create_dir_all(mixed.join("shard-0")).must();
         assert_eq!(detect_bucket_layout(&mixed), BucketLayout::Multi);
     }
 
     #[test]
     fn test_bucket_query_dirs_expands_shards() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let base = dir.path();
 
         // Legacy-only dir → just itself.
         assert_eq!(bucket_query_dirs(base), vec![base.to_path_buf()]);
 
         // With shards → [base, shard-0, shard-1, ...] sorted.
-        std::fs::create_dir_all(base.join("shard-2")).unwrap();
-        std::fs::create_dir_all(base.join("shard-0")).unwrap();
-        std::fs::create_dir_all(base.join("shard-1")).unwrap();
-        std::fs::write(base.join("sipflow.db"), b"x").unwrap();
+        std::fs::create_dir_all(base.join("shard-2")).must();
+        std::fs::create_dir_all(base.join("shard-0")).must();
+        std::fs::create_dir_all(base.join("shard-1")).must();
+        std::fs::write(base.join("sipflow.db"), b"x").must();
         let dirs = bucket_query_dirs(base);
         assert_eq!(
             dirs,

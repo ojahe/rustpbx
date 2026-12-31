@@ -216,6 +216,28 @@ where
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn params() -> RealtimeParams {
@@ -272,7 +294,7 @@ mod tests {
         let UplinkMessage::Text(text) = &msgs[0] else {
             panic!("expected text");
         };
-        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        let v: serde_json::Value = serde_json::from_str(text).must();
         assert_eq!(v["type"], "session.update");
         assert_eq!(v["session"]["audio"]["output"]["voice"], "alloy");
         assert_eq!(v["session"]["instructions"], "Be brief");
@@ -297,10 +319,10 @@ mod tests {
         let messages = protocol.session_open_messages(&params);
         assert_eq!(messages.len(), 2);
         let UplinkMessage::Text(text) = &messages[0] else { panic!("expected JSON") };
-        let session: serde_json::Value = serde_json::from_str(text).unwrap();
-        assert_eq!(session["session"]["instructions"], params.instructions.unwrap());
+        let session: serde_json::Value = serde_json::from_str(text).must();
+        assert_eq!(session["session"]["instructions"], params.instructions.must());
         let UplinkMessage::Text(text) = &messages[1] else { panic!("expected JSON") };
-        let response: serde_json::Value = serde_json::from_str(text).unwrap();
+        let response: serde_json::Value = serde_json::from_str(text).must();
         assert_eq!(response, serde_json::json!({
             "type": "response.create", "response": {"output_modalities": ["audio"]}
         }));
@@ -314,12 +336,12 @@ mod tests {
         let UplinkMessage::Text(text) = &msgs[0] else {
             panic!("expected text");
         };
-        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        let v: serde_json::Value = serde_json::from_str(text).must();
         assert_eq!(v["type"], "input_audio_buffer.append");
-        let b64 = v["audio"].as_str().expect("base64 audio");
+        let b64 = v["audio"].as_str().must();
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(b64)
-            .unwrap();
+            .must();
         assert_eq!(decoded, pcm_to_bytes(&[1, -2, 3]));
         assert!(p.encode_uplink(&[]).is_empty());
     }
@@ -418,11 +440,11 @@ mod tests {
     #[test]
     fn barge_in_sends_response_cancel() {
         let p = OpenAiRealtime;
-        let msg = p.cancel_response().expect("openai supports cancel");
+        let msg = p.cancel_response().must();
         let UplinkMessage::Text(text) = msg else {
             panic!("expected text");
         };
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).must();
         assert_eq!(v["type"], "response.cancel");
     }
 }

@@ -542,6 +542,28 @@ fn parse_json_event(value: &serde_json::Value) -> AppResult<ControllerEvent> {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -550,7 +572,7 @@ mod tests {
             "type": "dtmf",
             "digit": "5"
         });
-        let event = parse_json_event(&json).unwrap();
+        let event = parse_json_event(&json).must();
         assert!(matches!(event, ControllerEvent::DtmfReceived(d) if d == "5"));
     }
 
@@ -561,7 +583,7 @@ mod tests {
             "track_id": "track-123",
             "interrupted": true
         });
-        let event = parse_json_event(&json).unwrap();
+        let event = parse_json_event(&json).must();
         if let ControllerEvent::AudioComplete {
             track_id,
             interrupted,
@@ -581,7 +603,7 @@ mod tests {
             "name": "webhook",
             "data": {"action": "transfer", "target": "1001"}
         });
-        let event = parse_json_event(&json).unwrap();
+        let event = parse_json_event(&json).must();
         if let ControllerEvent::Custom(name, data) = event {
             assert_eq!(name, "webhook");
             assert_eq!(data["action"], "transfer");
@@ -679,7 +701,7 @@ mod tests {
             _params: Option<serde_json::Value>,
             context: &crate::call::app::ApplicationContext,
         ) -> Result<Option<Box<dyn crate::call::app::CallApp>>, anyhow::Error> {
-            self.contexts.lock().unwrap().push(context.clone());
+            self.contexts.lock().must().push(context.clone());
             Ok(Some(Box::new(HoldApp)))
         }
     }
@@ -723,7 +745,7 @@ mod tests {
         runtime
             .start_app("exit_app", None, false)
             .await
-            .expect("first start must succeed");
+            .must();
         assert_eq!(runtime.current_app().as_deref(), Some("exit_app"));
 
         // Wait (bounded) for the event loop to run, exit and clear the slot.
@@ -751,7 +773,7 @@ mod tests {
         runtime
             .start_app("exit_app", None, false)
             .await
-            .expect("restart after natural exit must succeed directly");
+            .must();
     }
 
     #[tokio::test]
@@ -785,7 +807,7 @@ mod tests {
         runtime
             .start_app("first", None, false)
             .await
-            .expect("first app must start");
+            .must();
         assert!(matches!(
             runtime.start_app("second", None, false).await,
             Err(AppRuntimeError::AlreadyRunning(name)) if name == "first"
@@ -794,8 +816,8 @@ mod tests {
         assert!(runtime.handle.send_app_event(ControllerEvent::Hangup(None)));
         let command = tokio::time::timeout(std::time::Duration::from_secs(1), cmd_rx.recv())
             .await
-            .expect("the first app must still notify its exit")
-            .expect("command channel must remain open");
+            .must()
+            .must();
         assert!(matches!(
             command,
             CallCommand::AppExited {
@@ -814,11 +836,11 @@ mod tests {
         runtime
             .start_app("exit_app", None, false)
             .await
-            .expect("start must succeed");
+            .must();
         runtime
             .stop_app(Some("test".into()))
             .await
-            .expect("stop must succeed");
+            .must();
         assert!(runtime.current_app().is_none());
         assert!(
             runtime.stop_app(None).await.is_err(),
@@ -826,7 +848,7 @@ mod tests {
         );
         let text = logs.text();
         let stopped = text.lines().find(|line| line.contains("App exit_app stopped"))
-            .expect("explicit stop must emit its lifecycle log");
+            .must();
         assert!(stopped.contains("session_id=runtime-test"), "{stopped}");
         assert!(logs.search("runtime-test").await.iter()
             .any(|line| line.contains("App exit_app stopped")));
@@ -881,9 +903,9 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
-        let invocation = runtime.current_app_invocation().await.unwrap();
+        let invocation = runtime.current_app_invocation().await.must();
         assert_eq!(invocation.app_execution_id, 1);
         assert_eq!(invocation.callee, "39230");
         assert_eq!(invocation.sip_headers["x-business-type"], "34");
@@ -892,9 +914,9 @@ mod tests {
             runtime.context.call_info.sip_headers["X-Business-Type"],
             "old"
         );
-        let captured = factory.contexts.lock().unwrap();
+        let captured = factory.contexts.lock().must();
         assert_eq!(
-            captured[0].invocation.as_ref().unwrap().app_execution_id,
+            captured[0].invocation.as_ref().must().app_execution_id,
             invocation.app_execution_id
         );
         drop(captured);
@@ -902,9 +924,9 @@ mod tests {
         runtime
             .stop_app(Some("bridge excursion".into()))
             .await
-            .unwrap();
-        runtime.start_app("hold_app", None, false).await.unwrap();
-        let resumed = runtime.current_app_invocation().await.unwrap();
+            .must();
+        runtime.start_app("hold_app", None, false).await.must();
+        let resumed = runtime.current_app_invocation().await.must();
         assert_eq!(resumed.app_execution_id, 2);
         assert_eq!(resumed.callee, "39230");
         assert_eq!(resumed.sip_headers["x-business-type"], "34");

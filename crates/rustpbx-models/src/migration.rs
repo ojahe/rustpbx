@@ -45,6 +45,7 @@ impl MigratorTrait for Migrator {
             Box::new(super::add_sip_trunk_register_username::Migration),
             Box::new(super::tenant_isolation::Migration),
             Box::new(super::tenant_unique_indexes::Migration),
+            Box::new(super::tenant_management::Migration),
             Box::new(super::rbac_role_hardening::Migration),
             Box::new(super::passkey::Migration),
             Box::new(super::compliance::Migration),

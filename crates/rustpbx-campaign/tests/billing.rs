@@ -1,3 +1,25 @@
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use axum::{
     Json, Router,
     body::{Body, to_bytes},
@@ -7,7 +29,8 @@ use axum::{
 };
 use rustpbx_billing::{RateRule, RateTier, SignedEnvelope, TimeWindow};
 use rustpbx_campaign::{
-    CampaignConfig, billing, config::BootstrapTokenConfig, router, state::CampaignState,
+    CampaignConfig, billing, config::BootstrapTokenConfig, router, router_with_state,
+    state::CampaignState,
 };
 use rustpbx_tenant::any_sql::query as sql_query;
 use serde_json::{Value, json};
@@ -64,14 +87,14 @@ async fn call(
         builder = builder.header("content-type", "application/json");
     }
     let payload = body.map(|v| v.to_string()).unwrap_or_default();
-    let request = builder.body(Body::from(payload)).unwrap();
-    let response = app.clone().oneshot(request).await.unwrap();
+    let request = builder.body(Body::from(payload)).must();
+    let response = app.clone().oneshot(request).await.must();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.must();
     let value = if bytes.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&bytes).unwrap()
+        serde_json::from_slice(&bytes).must()
     };
     (status, value)
 }
@@ -90,7 +113,7 @@ fn script_body() -> Value {
 async fn create_campaign(app: &Router, extra: Value) -> String {
     let (status, script) = call(app, "POST", "/scripts", "tenant2", Some(script_body())).await;
     assert_eq!(status, StatusCode::CREATED, "{script}");
-    let script_id = script["id"].as_str().unwrap();
+    let script_id = script["id"].as_str().must();
     let (_, detail) = call(
         app,
         "GET",
@@ -99,7 +122,7 @@ async fn create_campaign(app: &Router, extra: Value) -> String {
         None,
     )
     .await;
-    let version_id = detail["versions"][0]["id"].as_str().unwrap();
+    let version_id = detail["versions"][0]["id"].as_str().must();
     let mut body = json!({
         "name": "billing campaign",
         "script_version_id": version_id,
@@ -112,7 +135,7 @@ async fn create_campaign(app: &Router, extra: Value) -> String {
     }
     let (status, campaign) = call(app, "POST", "/campaigns", "tenant2", Some(body)).await;
     assert_eq!(status, StatusCode::CREATED, "{campaign}");
-    campaign["id"].as_str().unwrap().to_string()
+    campaign["id"].as_str().must().to_string()
 }
 
 #[tokio::test]
@@ -137,7 +160,7 @@ async fn billing_admin_api_scopes_validation_and_quota_gate() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    let rule_id = created["id"].as_str().unwrap().to_string();
+    let rule_id = created["id"].as_str().must().to_string();
     let (status, duplicate) =
         call(&app, "POST", "/billing/rate-rules", "tenant2", Some(rule)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{duplicate}");
@@ -156,7 +179,7 @@ async fn billing_admin_api_scopes_validation_and_quota_gate() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
     let (status, listed) = call(&app, "GET", "/billing/rate-rules", "tenant2", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(listed["rate_rules"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["rate_rules"].as_array().must().len(), 1);
     let (status, _) = call(&app, "GET", "/billing/rate-rules", "no-billing", None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = call(
@@ -256,7 +279,7 @@ async fn billing_admin_api_scopes_validation_and_quota_gate() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, cdrs) = call(&app, "GET", "/billing/cdrs", "tenant2", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(cdrs["cdrs"].as_array().unwrap().is_empty());
+    assert!(cdrs["cdrs"].as_array().must().is_empty());
 }
 
 async fn dial_handler() -> Response {
@@ -278,8 +301,8 @@ async fn webhook_handler(
 
 #[tokio::test]
 async fn answered_campaign_call_freezes_cdr_charges_quota_and_delivers_signed_webhook() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let addr = listener.local_addr().must();
     let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
     let mock = Router::new()
         .route("/ami/v1/outbound/dial", post(dial_handler))
@@ -360,7 +383,7 @@ async fn answered_campaign_call_freezes_cdr_charges_quota_and_delivers_signed_we
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        if !body["cdrs"].as_array().unwrap().is_empty() {
+        if !body["cdrs"].as_array().must().is_empty() {
             cdrs = body;
             break;
         }
@@ -373,8 +396,8 @@ async fn answered_campaign_call_freezes_cdr_charges_quota_and_delivers_signed_we
     assert_eq!(cdr["rate_per_minute_micros"], 2_000_000);
     assert_eq!(cdr["connection_fee_micros"], 500_000);
     assert!(cdr["rate_rule_id"].is_string());
-    assert!(cdr["duration_secs"].as_i64().unwrap() >= 1);
-    assert!(cdr["ended_at_ms"].as_i64().unwrap() >= cdr["answered_at_ms"].as_i64().unwrap());
+    assert!(cdr["duration_secs"].as_i64().must() >= 1);
+    assert!(cdr["ended_at_ms"].as_i64().must() >= cdr["answered_at_ms"].as_i64().must());
 
     let (status, quota) = call(&app, "GET", "/billing/quota", "tenant2", None).await;
     assert_eq!(status, StatusCode::OK);
@@ -398,10 +421,10 @@ async fn answered_campaign_call_freezes_cdr_charges_quota_and_delivers_signed_we
     // The outbox worker delivers a signed envelope; receiver verifies HMAC.
     let envelope_value = tokio::time::timeout(Duration::from_secs(10), rx.recv())
         .await
-        .expect("webhook delivered before timeout")
-        .expect("webhook body present");
-    let envelope: SignedEnvelope = serde_json::from_value(envelope_value.clone()).unwrap();
-    let payload: Value = envelope.verify("whsec-test").expect("valid signature");
+        .must()
+        .must();
+    let envelope: SignedEnvelope = serde_json::from_value(envelope_value.clone()).must();
+    let payload: Value = envelope.verify("whsec-test").must();
     assert_eq!(payload["event_type"], "cdr.frozen");
     assert_eq!(payload["tenant_id"], 2);
     assert_eq!(payload["cdr"]["id"], cdr["id"]);
@@ -465,18 +488,18 @@ async fn answered_campaign_call_freezes_cdr_charges_quota_and_delivers_signed_we
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{exported}");
-    assert_eq!(exported["cdrs"].as_array().unwrap().len(), 1);
+    assert_eq!(exported["cdrs"].as_array().must().len(), 1);
 
     let csv_request = Request::builder()
         .method("GET")
         .uri("/billing/mediation/export?format=csv")
         .header("x-campaign-token", "tenant2")
         .body(Body::empty())
-        .unwrap();
-    let csv_response = app.clone().oneshot(csv_request).await.unwrap();
+        .must();
+    let csv_response = app.clone().oneshot(csv_request).await.must();
     assert_eq!(csv_response.status(), StatusCode::OK);
-    let csv_bytes = to_bytes(csv_response.into_body(), usize::MAX).await.unwrap();
-    let csv = String::from_utf8(csv_bytes.to_vec()).unwrap();
+    let csv_bytes = to_bytes(csv_response.into_body(), usize::MAX).await.must();
+    let csv = String::from_utf8(csv_bytes.to_vec()).must();
     assert!(csv.starts_with("tenant_id,campaign_id,"), "{csv}");
     assert!(csv.contains("carrier-a"), "{csv}");
     assert!(csv.contains("2500000"), "{csv}");
@@ -494,8 +517,8 @@ async fn answered_campaign_call_freezes_cdr_charges_quota_and_delivers_signed_we
 
 #[tokio::test]
 async fn settle_is_idempotent_and_transactional() {
-    let state = CampaignState::new(config()).unwrap();
-    state.ensure_migrated().await.unwrap();
+    let state = CampaignState::new(config()).must();
+    state.ensure_migrated().await.must();
     let rule = RateRule {
         trunk: "carrier-a".to_string(),
         called_prefix: "138".to_string(),
@@ -510,10 +533,10 @@ async fn settle_is_idempotent_and_transactional() {
     };
     billing::insert_rate_rule(&state.pool, 2, &rule)
         .await
-        .unwrap();
+        .must();
     billing::set_quota(&state.pool, 2, 10_000_000, "CNY")
         .await
-        .unwrap();
+        .must();
 
     let input = || billing::SettleCall {
         tenant_id: 2,
@@ -529,19 +552,19 @@ async fn settle_is_idempotent_and_transactional() {
     };
     let first = billing::settle_answered_call(&state, input())
         .await
-        .unwrap();
+        .must();
     let second = billing::settle_answered_call(&state, input())
         .await
-        .unwrap();
+        .must();
     assert_eq!(first.id, second.id);
     assert_eq!(first.amount_micros, 2_100_000);
     assert_eq!(first.billable_secs, 120);
-    let quota = billing::get_quota(&state.pool, 2).await.unwrap().unwrap();
+    let quota = billing::get_quota(&state.pool, 2).await.must().must();
     assert_eq!(quota.used_micros, 2_100_000, "retry must not double charge");
     assert_eq!(
         billing::list_cdrs(&state.pool, 2, Some("camp-1"), 10)
             .await
-            .unwrap()
+            .must()
             .len(),
         1
     );
@@ -551,7 +574,7 @@ async fn settle_is_idempotent_and_transactional() {
     sql_query(&state.pool, "DROP TABLE billing_quota")
         .execute(&state.pool)
         .await
-        .unwrap();
+        .must();
     let failed = billing::settle_answered_call(
         &state,
         billing::SettleCall {
@@ -563,14 +586,14 @@ async fn settle_is_idempotent_and_transactional() {
     assert!(failed.is_err(), "missing quota table must fail settlement");
     let cdrs = billing::list_cdrs(&state.pool, 2, Some("camp-1"), 10)
         .await
-        .unwrap();
+        .must();
     assert_eq!(cdrs.len(), 1, "failed settlement must roll back CDR insert");
 }
 
 #[tokio::test]
 async fn time_windows_and_tiers_persist_and_rate_settlements() {
-    let state = CampaignState::new(config()).unwrap();
-    state.ensure_migrated().await.unwrap();
+    let state = CampaignState::new(config()).must();
+    state.ensure_migrated().await.must();
 
     let timed = RateRule {
         trunk: "carrier-a".to_string(),
@@ -599,8 +622,8 @@ async fn time_windows_and_tiers_persist_and_rate_settlements() {
     };
     let stored = billing::insert_rate_rule(&state.pool, 2, &timed)
         .await
-        .unwrap();
-    let stored_json = serde_json::to_value(&stored).unwrap();
+        .must();
+    let stored_json = serde_json::to_value(&stored).must();
     assert_eq!(stored_json["timezone_offset_minutes"], 480);
     assert_eq!(stored_json["time_windows"][0]["start_minute"], 540);
     assert_eq!(stored_json["tiers"], json!([]));
@@ -628,7 +651,7 @@ async fn time_windows_and_tiers_persist_and_rate_settlements() {
     };
     billing::insert_rate_rule(&state.pool, 2, &tiered)
         .await
-        .unwrap();
+        .must();
 
     fn settle<'a>(
         call_id: &'a str,
@@ -651,17 +674,17 @@ async fn time_windows_and_tiers_persist_and_rate_settlements() {
     // 10:30Z + 8h = 18:30 local -> peak window.
     let peak = billing::settle_answered_call(&state, settle("c-peak", "13800000000", 37_800_000))
         .await
-        .unwrap();
+        .must();
     assert_eq!(peak.amount_micros, 2_100_000);
     // 14:00Z + 8h = 22:00 local -> off-peak wrapped window.
     let off = billing::settle_answered_call(&state, settle("c-off", "13800000000", 50_400_000))
         .await
-        .unwrap();
+        .must();
     assert_eq!(off.amount_micros, 500_000);
     // Tiered: 30s at 1M/min + 30s at 500k/min + 100k fee.
     let tier = billing::settle_answered_call(&state, settle("c-tier", "13900000000", 37_800_000))
         .await
-        .unwrap();
+        .must();
     assert_eq!(tier.amount_micros, 850_000);
 
     // Invalid API rules (tier not starting at 0, bad time window) are rejected.
@@ -692,8 +715,8 @@ async fn time_windows_and_tiers_persist_and_rate_settlements() {
 
 #[tokio::test]
 async fn quota_reservation_blocks_concurrent_overrun_and_releases() {
-    let state = CampaignState::new(config()).unwrap();
-    state.ensure_migrated().await.unwrap();
+    let state = CampaignState::new(config()).must();
+    state.ensure_migrated().await.must();
     let rule = RateRule {
         trunk: "carrier-a".to_string(),
         called_prefix: "138".to_string(),
@@ -708,10 +731,10 @@ async fn quota_reservation_blocks_concurrent_overrun_and_releases() {
     };
     billing::insert_rate_rule(&state.pool, 2, &rule)
         .await
-        .unwrap();
+        .must();
     billing::set_quota(&state.pool, 2, 2_000_000, "CNY")
         .await
-        .unwrap();
+        .must();
 
     let estimate = billing::reservation_estimate(
         &state.pool,
@@ -721,41 +744,41 @@ async fn quota_reservation_blocks_concurrent_overrun_and_releases() {
         60,
     )
     .await
-    .unwrap();
+    .must();
     assert_eq!(estimate, 1_100_000);
 
     // First dial reserves the estimated charge; a second concurrent dial cannot
     // reserve beyond the remaining quota (used + reserved <= limit).
-    assert!(billing::reserve_quota(&state.pool, 2, estimate).await.unwrap());
-    let quota = billing::get_quota(&state.pool, 2).await.unwrap().unwrap();
+    assert!(billing::reserve_quota(&state.pool, 2, estimate).await.must());
+    let quota = billing::get_quota(&state.pool, 2).await.must().must();
     assert_eq!(quota.reserved_micros, 1_100_000);
     assert_eq!(quota.remaining_micros(), 900_000);
-    assert!(billing::quota_available(&state.pool, 2).await.unwrap());
-    assert!(!billing::reserve_quota(&state.pool, 2, estimate).await.unwrap());
-    assert!(billing::reserve_quota(&state.pool, 2, 900_000).await.unwrap());
-    assert!(!billing::quota_available(&state.pool, 2).await.unwrap());
+    assert!(billing::quota_available(&state.pool, 2).await.must());
+    assert!(!billing::reserve_quota(&state.pool, 2, estimate).await.must());
+    assert!(billing::reserve_quota(&state.pool, 2, 900_000).await.must());
+    assert!(!billing::quota_available(&state.pool, 2).await.must());
 
     // Releasing reservations frees the quota for the next dial.
     billing::release_quota(&state.pool, 2, 900_000)
         .await
-        .unwrap();
+        .must();
     billing::release_quota(&state.pool, 2, estimate)
         .await
-        .unwrap();
-    let quota = billing::get_quota(&state.pool, 2).await.unwrap().unwrap();
+        .must();
+    let quota = billing::get_quota(&state.pool, 2).await.must().must();
     assert_eq!(quota.reserved_micros, 0);
-    assert!(billing::quota_available(&state.pool, 2).await.unwrap());
-    assert!(billing::reserve_quota(&state.pool, 2, 2_000_000).await.unwrap());
-    assert!(!billing::reserve_quota(&state.pool, 2, 1).await.unwrap());
+    assert!(billing::quota_available(&state.pool, 2).await.must());
+    assert!(billing::reserve_quota(&state.pool, 2, 2_000_000).await.must());
+    assert!(!billing::reserve_quota(&state.pool, 2, 1).await.must());
     billing::release_quota(&state.pool, 2, 2_000_000)
         .await
-        .unwrap();
+        .must();
 
     // Unlimited tenants (no quota row) and duration 0 require no reservation.
     assert_eq!(
         billing::reservation_estimate(&state.pool, 2, "carrier-a", "13800000000", 0)
             .await
-            .unwrap(),
+            .must(),
         0
     );
 }
@@ -768,10 +791,10 @@ async fn toggled_webhook(
     Json(body): Json<Value>,
 ) -> StatusCode {
     if failing.load(std::sync::atomic::Ordering::SeqCst) {
-        seen.lock().unwrap().push(body);
+        seen.lock().must().push(body);
         StatusCode::INTERNAL_SERVER_ERROR
     } else {
-        seen.lock().unwrap().push(body);
+        seen.lock().must().push(body);
         StatusCode::OK
     }
 }
@@ -782,8 +805,8 @@ async fn webhook_outbox_retries_dead_letters_and_manual_retry_delivers() {
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let addr = listener.local_addr().must();
     let failing = Arc::new(AtomicBool::new(true));
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mock = Router::new()
@@ -797,8 +820,8 @@ async fn webhook_outbox_retries_dead_letters_and_manual_retry_delivers() {
     cfg.billing_webhook_url = Some(format!("http://{addr}/webhook"));
     cfg.billing_webhook_secret = Some("whsec-retry".to_string());
     cfg.billing_webhook_max_attempts = 2;
-    let state = CampaignState::new(cfg).unwrap();
-    state.ensure_migrated().await.unwrap();
+    let state = CampaignState::new(cfg).must();
+    state.ensure_migrated().await.must();
     billing::settle_answered_call(
         &state,
         billing::SettleCall {
@@ -815,13 +838,13 @@ async fn webhook_outbox_retries_dead_letters_and_manual_retry_delivers() {
         },
     )
     .await
-    .unwrap();
+    .must();
 
-    let (delivered, failed) = billing::deliver_due_outbox(&state).await.unwrap();
+    let (delivered, failed) = billing::deliver_due_outbox(&state).await.must();
     assert_eq!((delivered, failed), (0, 1));
     let row = &billing::list_outbox(&state.pool, 2, None, 10)
         .await
-        .unwrap()[0];
+        .must()[0];
     assert_eq!(row.status, "pending");
     assert_eq!(row.attempts, 1);
     assert!(
@@ -837,37 +860,37 @@ async fn webhook_outbox_retries_dead_letters_and_manual_retry_delivers() {
     )
     .execute(&state.pool)
     .await
-    .unwrap();
-    let (delivered, failed) = billing::deliver_due_outbox(&state).await.unwrap();
+    .must();
+    let (delivered, failed) = billing::deliver_due_outbox(&state).await.must();
     assert_eq!((delivered, failed), (0, 1));
     let row = &billing::list_outbox(&state.pool, 2, Some("dead_letter"), 10)
         .await
-        .unwrap()[0];
+        .must()[0];
     assert_eq!(row.attempts, 2);
 
     failing.store(false, Ordering::SeqCst);
     assert!(
         billing::retry_outbox(&state.pool, 2, &row.id)
             .await
-            .unwrap()
+            .must()
     );
-    let (delivered, failed) = billing::deliver_due_outbox(&state).await.unwrap();
+    let (delivered, failed) = billing::deliver_due_outbox(&state).await.must();
     assert_eq!((delivered, failed), (1, 0));
     let row = &billing::list_outbox(&state.pool, 2, Some("delivered"), 10)
         .await
-        .unwrap()[0];
+        .must()[0];
     assert_eq!(row.status, "delivered");
     let envelope: SignedEnvelope =
-        serde_json::from_value(seen.lock().unwrap().last().unwrap().clone()).unwrap();
-    let payload: Value = envelope.verify("whsec-retry").unwrap();
+        serde_json::from_value(seen.lock().must().last().must().clone()).must();
+    let payload: Value = envelope.verify("whsec-retry").must();
     assert_eq!(payload["event_id"], row.id);
     assert_eq!(payload["event_type"], "cdr.frozen");
 }
 
 #[tokio::test]
 async fn pbx_cdr_settles_with_source_idempotency_and_owner_lookup() {
-    let state = CampaignState::new(config()).unwrap();
-    state.ensure_migrated().await.unwrap();
+    let state = CampaignState::new(config()).must();
+    state.ensure_migrated().await.must();
     let rule = RateRule {
         trunk: "carrier-a".to_string(),
         called_prefix: "138".to_string(),
@@ -882,10 +905,10 @@ async fn pbx_cdr_settles_with_source_idempotency_and_owner_lookup() {
     };
     billing::insert_rate_rule(&state.pool, 2, &rule)
         .await
-        .unwrap();
+        .must();
     billing::set_quota(&state.pool, 2, 10_000_000, "CNY")
         .await
-        .unwrap();
+        .must();
 
     let answered = billing::settle_pbx_call(
         &state,
@@ -902,7 +925,7 @@ async fn pbx_cdr_settles_with_source_idempotency_and_owner_lookup() {
         },
     )
     .await
-    .unwrap();
+    .must();
     assert_eq!(answered.source, "pbx");
     assert_eq!(answered.campaign_id, "pbx");
     assert_eq!(answered.campaign_call_id, "pbx:pbx-call-1:1000");
@@ -926,9 +949,9 @@ async fn pbx_cdr_settles_with_source_idempotency_and_owner_lookup() {
         },
     )
     .await
-    .unwrap();
+    .must();
     assert_eq!(replay.id, answered.id);
-    let quota = billing::get_quota(&state.pool, 2).await.unwrap().unwrap();
+    let quota = billing::get_quota(&state.pool, 2).await.must().must();
     assert_eq!(quota.used_micros, 1_100_000);
 
     // Unanswered PBX CDR is recorded with zero duration/charge.
@@ -947,20 +970,20 @@ async fn pbx_cdr_settles_with_source_idempotency_and_owner_lookup() {
         },
     )
     .await
-    .unwrap();
+    .must();
     assert_eq!(unanswered.amount_micros, 0);
     assert_eq!(unanswered.billable_secs, 0);
     assert_eq!(unanswered.source, "pbx");
 
     let pbx_cdrs = billing::list_cdrs(&state.pool, 2, Some("pbx"), 10)
         .await
-        .unwrap();
+        .must();
     assert_eq!(pbx_cdrs.len(), 2);
     assert!(pbx_cdrs.iter().all(|cdr| cdr.source == "pbx"));
     assert!(
         billing::get_cdr_by_call(&state.pool, 2, "pbx:pbx-call-1:1000")
             .await
-            .unwrap()
+            .must()
             .is_some()
     );
 
@@ -983,23 +1006,23 @@ async fn pbx_cdr_settles_with_source_idempotency_and_owner_lookup() {
     .bind(1_i64)
     .execute(&state.pool)
     .await
-    .unwrap();
+    .must();
     assert_eq!(
         state
             .campaign_call_owner(&["campaign-call-wire-1"])
             .await
-            .unwrap(),
+            .must(),
         Some(2)
     );
     assert_eq!(
         state
             .campaign_call_owner(&["other", "campaign-session-1"])
             .await
-            .unwrap(),
+            .must(),
         Some(2)
     );
     assert_eq!(
-        state.campaign_call_owner(&["plain-pbx-call"]).await.unwrap(),
+        state.campaign_call_owner(&["plain-pbx-call"]).await.must(),
         None
     );
 }
@@ -1011,7 +1034,7 @@ async fn capture_webhook(
     )>,
     Json(body): Json<Value>,
 ) -> StatusCode {
-    seen.lock().unwrap().push(body);
+    seen.lock().must().push(body);
     if failing.load(std::sync::atomic::Ordering::SeqCst) {
         StatusCode::INTERNAL_SERVER_ERROR
     } else {
@@ -1046,7 +1069,7 @@ async fn webhook_subscription_crud_validation_and_tenant_isolation() {
     assert_eq!(created["tenant_id"], 2);
     assert_eq!(created["active"], true);
     assert_eq!(created["event_types"], json!(["cdr.frozen"]));
-    let sub_id = created["id"].as_str().unwrap().to_string();
+    let sub_id = created["id"].as_str().must().to_string();
 
     // Duplicate URL within the tenant conflicts; validation failures are 400.
     let (status, duplicate) = call(
@@ -1090,7 +1113,7 @@ async fn webhook_subscription_crud_validation_and_tenant_isolation() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{second}");
     assert_eq!(second["active"], false);
-    let second_id = second["id"].as_str().unwrap().to_string();
+    let second_id = second["id"].as_str().must().to_string();
 
     let (status, patched) = call(
         &app,
@@ -1106,7 +1129,7 @@ async fn webhook_subscription_crud_validation_and_tenant_isolation() {
 
     let (status, listed) = call(&app, "GET", "/billing/webhook-subscriptions", "tenant2", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(listed["subscriptions"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["subscriptions"].as_array().must().len(), 2);
 
     // Tenant isolation: tenant 3 rows are invisible to tenant 2 and vice versa.
     let (status, other) = call(
@@ -1122,7 +1145,7 @@ async fn webhook_subscription_crud_validation_and_tenant_isolation() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{other}");
     assert_eq!(other["tenant_id"], 3);
-    let other_id = other["id"].as_str().unwrap().to_string();
+    let other_id = other["id"].as_str().must().to_string();
     let (status, patched_other) = call(
         &app,
         "PATCH",
@@ -1144,11 +1167,11 @@ async fn webhook_subscription_crud_validation_and_tenant_isolation() {
     let (status, listed_t2) =
         call(&app, "GET", "/billing/webhook-subscriptions", "tenant2", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(listed_t2["subscriptions"].as_array().unwrap().len(), 2);
+    assert_eq!(listed_t2["subscriptions"].as_array().must().len(), 2);
     let (status, listed_t3) =
         call(&app, "GET", "/billing/webhook-subscriptions", "tenant3", None).await;
     assert_eq!(status, StatusCode::OK, "{listed_t3}");
-    assert_eq!(listed_t3["subscriptions"].as_array().unwrap().len(), 1);
+    assert_eq!(listed_t3["subscriptions"].as_array().must().len(), 1);
     assert_eq!(listed_t3["subscriptions"][0]["active"], true);
 
     // Delete + 404 afterwards, and invalid delivery status filter.
@@ -1182,7 +1205,7 @@ async fn webhook_subscription_crud_validation_and_tenant_isolation() {
     let (status, deliveries) =
         call(&app, "GET", "/billing/webhook-deliveries", "tenant2", None).await;
     assert_eq!(status, StatusCode::OK, "{deliveries}");
-    assert!(deliveries["deliveries"].as_array().unwrap().is_empty());
+    assert!(deliveries["deliveries"].as_array().must().is_empty());
 }
 
 #[tokio::test]
@@ -1191,8 +1214,8 @@ async fn webhook_subscriptions_fanout_sign_retry_and_dead_letter() {
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let addr = listener.local_addr().must();
     let failing = Arc::new(AtomicBool::new(true));
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mock = Router::new()
@@ -1207,8 +1230,8 @@ async fn webhook_subscriptions_fanout_sign_retry_and_dead_letter() {
     cfg.billing_webhook_url = None;
     cfg.billing_webhook_secret = None;
     cfg.billing_webhook_max_attempts = 2;
-    let state = CampaignState::new(cfg).unwrap();
-    state.ensure_migrated().await.unwrap();
+    let state = CampaignState::new(cfg).must();
+    state.ensure_migrated().await.must();
 
     let sub_a = billing::create_webhook_subscription(
         &state.pool,
@@ -1219,7 +1242,7 @@ async fn webhook_subscriptions_fanout_sign_retry_and_dead_letter() {
         true,
     )
     .await
-    .unwrap();
+    .must();
     let sub_a_id = sub_a.id.clone();
     let sub_b = billing::create_webhook_subscription(
         &state.pool,
@@ -1230,7 +1253,7 @@ async fn webhook_subscriptions_fanout_sign_retry_and_dead_letter() {
         false,
     )
     .await
-    .unwrap();
+    .must();
     let sub_b_id = sub_b.id.clone();
 
     // Inactive subscription does not receive deliveries.
@@ -1250,10 +1273,10 @@ async fn webhook_subscriptions_fanout_sign_retry_and_dead_letter() {
         },
     )
     .await
-    .unwrap();
+    .must();
     let deliveries = billing::list_webhook_deliveries(&state.pool, 2, None, None, 50)
         .await
-        .unwrap();
+        .must();
     assert_eq!(deliveries.len(), 1);
     assert_eq!(deliveries[0].subscription_id, sub_a_id);
     let delivery_id = deliveries[0].id.clone();
@@ -1262,18 +1285,18 @@ async fn webhook_subscriptions_fanout_sign_retry_and_dead_letter() {
     assert!(
         billing::list_outbox(&state.pool, 2, None, 10)
             .await
-            .unwrap()
+            .must()
             .is_empty()
     );
 
     // First attempt fails -> pending with attempts=1.
     let (delivered, failed) = billing::deliver_due_subscription_webhooks(&state)
         .await
-        .unwrap();
+        .must();
     assert_eq!((delivered, failed), (0, 1));
     let row = &billing::list_webhook_deliveries(&state.pool, 2, Some("pending"), Some(&sub_a_id), 10)
         .await
-        .unwrap()[0];
+        .must()[0];
     assert_eq!(row.attempts, 1);
     assert!(row.last_error.as_deref().unwrap_or_default().contains("500"));
 
@@ -1284,14 +1307,14 @@ async fn webhook_subscriptions_fanout_sign_retry_and_dead_letter() {
     )
     .execute(&state.pool)
     .await
-    .unwrap();
+    .must();
     let (delivered, failed) = billing::deliver_due_subscription_webhooks(&state)
         .await
-        .unwrap();
+        .must();
     assert_eq!((delivered, failed), (0, 1));
     let dead = billing::list_webhook_deliveries(&state.pool, 2, Some("dead_letter"), None, 10)
         .await
-        .unwrap();
+        .must();
     assert_eq!(dead.len(), 1);
     assert_eq!(dead[0].attempts, 2);
 
@@ -1300,23 +1323,23 @@ async fn webhook_subscriptions_fanout_sign_retry_and_dead_letter() {
     assert!(
         billing::retry_webhook_delivery(&state.pool, 2, &delivery_id)
             .await
-            .unwrap()
+            .must()
     );
     let (delivered, failed) = billing::deliver_due_subscription_webhooks(&state)
         .await
-        .unwrap();
+        .must();
     assert_eq!((delivered, failed), (1, 0));
     let delivered_rows =
         billing::list_webhook_deliveries(&state.pool, 2, Some("delivered"), None, 10)
             .await
-            .unwrap();
+            .must();
     assert_eq!(delivered_rows.len(), 1);
     assert_eq!(delivered_rows[0].status, "delivered");
     assert!(delivered_rows[0].delivered_at.is_some());
 
-    let received = seen.lock().unwrap().last().unwrap().clone();
-    let envelope: SignedEnvelope = serde_json::from_value(received).unwrap();
-    let payload: Value = envelope.verify("secret-a").unwrap();
+    let received = seen.lock().must().last().must().clone();
+    let envelope: SignedEnvelope = serde_json::from_value(received).must();
+    let payload: Value = envelope.verify("secret-a").must();
     assert_eq!(payload["event_id"], delivery_id);
     assert_eq!(payload["event_type"], "cdr.frozen");
     assert_eq!(payload["tenant_id"], 2);
@@ -1336,7 +1359,7 @@ async fn webhook_subscriptions_fanout_sign_retry_and_dead_letter() {
             },
         )
         .await
-        .unwrap()
+        .must()
         .is_some()
     );
     billing::settle_answered_call(
@@ -1355,37 +1378,37 @@ async fn webhook_subscriptions_fanout_sign_retry_and_dead_letter() {
         },
     )
     .await
-    .unwrap();
+    .must();
     let pending = billing::list_webhook_deliveries(&state.pool, 2, Some("pending"), None, 50)
         .await
-        .unwrap();
+        .must();
     assert_eq!(pending.len(), 2);
     assert!(pending.iter().any(|row| row.subscription_id == sub_b_id));
     let (delivered, failed) = billing::deliver_due_subscription_webhooks(&state)
         .await
-        .unwrap();
+        .must();
     assert_eq!((delivered, failed), (2, 0));
-    let mut received = seen.lock().unwrap();
+    let mut received = seen.lock().must();
     let new_messages: Vec<Value> = received.iter().rev().take(2).cloned().collect();
     assert_eq!(new_messages.len(), 2);
     let mut verified_subscriptions = Vec::new();
     for message in new_messages {
-        let envelope: SignedEnvelope = serde_json::from_value(message).unwrap();
+        let envelope: SignedEnvelope = serde_json::from_value(message).must();
         let secret = if let Ok(payload) = envelope.verify::<Value>("secret-a") {
-            let event_id = payload["event_id"].as_str().unwrap();
+            let event_id = payload["event_id"].as_str().must();
             let row = pending
                 .iter()
                 .find(|row| row.id == event_id)
-                .expect("pending row for delivery");
+                .must();
             assert_eq!(row.subscription_id, sub_a_id);
             "secret-a"
         } else {
-            let payload: Value = envelope.verify("secret-b").unwrap();
-            let event_id = payload["event_id"].as_str().unwrap();
+            let payload: Value = envelope.verify("secret-b").must();
+            let event_id = payload["event_id"].as_str().must();
             let row = pending
                 .iter()
                 .find(|row| row.id == event_id)
-                .expect("pending row for delivery");
+                .must();
             assert_eq!(row.subscription_id, sub_b_id);
             assert_eq!(payload["tenant_id"], 2);
             "secret-b"
@@ -1399,8 +1422,8 @@ async fn webhook_subscriptions_fanout_sign_retry_and_dead_letter() {
 
 #[tokio::test]
 async fn disabling_or_deleting_subscription_cancels_pending_deliveries() {
-    let state = CampaignState::new(config()).unwrap();
-    state.ensure_migrated().await.unwrap();
+    let state = CampaignState::new(config()).must();
+    state.ensure_migrated().await.must();
     let sub = billing::create_webhook_subscription(
         &state.pool,
         2,
@@ -1410,7 +1433,7 @@ async fn disabling_or_deleting_subscription_cancels_pending_deliveries() {
         true,
     )
     .await
-    .unwrap();
+    .must();
 
     billing::settle_answered_call(
         &state,
@@ -1428,7 +1451,7 @@ async fn disabling_or_deleting_subscription_cancels_pending_deliveries() {
         },
     )
     .await
-    .unwrap();
+    .must();
     let updated = billing::update_webhook_subscription(
         &state.pool,
         2,
@@ -1441,8 +1464,8 @@ async fn disabling_or_deleting_subscription_cancels_pending_deliveries() {
         },
     )
     .await
-    .unwrap()
-    .expect("subscription updated");
+    .must()
+    .must();
     assert_eq!(updated.active, 0);
     let canceled = billing::list_webhook_deliveries(
         &state.pool,
@@ -1452,7 +1475,7 @@ async fn disabling_or_deleting_subscription_cancels_pending_deliveries() {
         10,
     )
     .await
-    .unwrap();
+    .must();
     assert_eq!(canceled.len(), 1);
     assert_eq!(
         canceled[0].last_error.as_deref(),
@@ -1472,7 +1495,7 @@ async fn disabling_or_deleting_subscription_cancels_pending_deliveries() {
         },
     )
     .await
-    .unwrap();
+    .must();
     billing::settle_answered_call(
         &state,
         billing::SettleCall {
@@ -1489,11 +1512,11 @@ async fn disabling_or_deleting_subscription_cancels_pending_deliveries() {
         },
     )
     .await
-    .unwrap();
+    .must();
     assert!(
         billing::delete_webhook_subscription(&state.pool, 2, &sub.id)
             .await
-            .unwrap()
+            .must()
     );
     let canceled = billing::list_webhook_deliveries(
         &state.pool,
@@ -1503,7 +1526,7 @@ async fn disabling_or_deleting_subscription_cancels_pending_deliveries() {
         10,
     )
     .await
-    .unwrap();
+    .must();
     assert_eq!(canceled.len(), 2);
     assert!(
         canceled
@@ -1513,7 +1536,379 @@ async fn disabling_or_deleting_subscription_cancels_pending_deliveries() {
     assert!(
         billing::list_webhook_deliveries(&state.pool, 2, Some("pending"), None, 10)
             .await
-            .unwrap()
+            .must()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn billing_admin_apis_isolate_tenants_and_ignore_spoofed_tenant() {
+    let mut cfg = config();
+    cfg.billing_webhook_url = Some("http://127.0.0.1:1/unreachable".to_string());
+    cfg.billing_webhook_secret = Some("whsec-iso".to_string());
+    cfg.billing_webhook_max_attempts = 3;
+    cfg.bootstrap_tokens.push(BootstrapTokenConfig {
+        token: "tenant3".to_string(),
+        tenant_id: 3,
+        name: "tenant3".to_string(),
+        scopes: vec![
+            "campaign:read".to_string(),
+            "campaign:write".to_string(),
+            "billing:read".to_string(),
+            "billing:write".to_string(),
+        ],
+        expires_at: None,
+    });
+    let state = CampaignState::new(cfg).must();
+    state.ensure_migrated().await.must();
+    let app = router_with_state(state.clone());
+
+    // Tenant 2 owns a rate rule, a quota and a webhook subscription.
+    let (status, rule) = call(
+        &app,
+        "POST",
+        "/billing/rate-rules",
+        "tenant2",
+        Some(json!({
+            "trunk": "carrier-a",
+            "called_prefix": "138",
+            "rate_per_minute_micros": 2_000_000,
+            "connection_fee_micros": 0,
+            "billing_increment_secs": 60,
+            "min_billable_secs": 1,
+            "currency": "CNY"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    assert_eq!(rule["tenant_id"], 2);
+    let rule_id = rule["id"].as_str().must().to_string();
+    let (status, quota) = call(
+        &app,
+        "PUT",
+        "/billing/quota",
+        "tenant2",
+        Some(json!({ "limit_micros": 5_000_000, "currency": "CNY" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{quota}");
+    assert_eq!(quota["tenant_id"], 2);
+    let (status, sub) = call(
+        &app,
+        "POST",
+        "/billing/webhook-subscriptions",
+        "tenant2",
+        Some(json!({
+            "url": "http://127.0.0.1:1/t2-hook",
+            "secret": "t2secret",
+            "event_types": ["cdr.frozen"],
+            "active": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{sub}");
+    let sub_id = sub["id"].as_str().must().to_string();
+
+    // Freeze one CDR per tenant; both share the same campaign_call_id to prove
+    // the idempotency key is tenant-scoped.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .must()
+        .as_millis() as i64;
+    let t2_cdr = billing::settle_answered_call(
+        &state,
+        billing::SettleCall {
+            tenant_id: 2,
+            campaign_id: "iso-campaign",
+            campaign_call_id: "iso-call-1",
+            rustpbx_call_id: Some("wire-t2"),
+            trunk: "carrier-a",
+            called_number: "13800138000",
+            started_at_ms: now - 120_000,
+            answered_at_ms: now - 119_000,
+            ended_at_ms: now - 60_000,
+            duration_secs: 60,
+        },
+    )
+    .await
+    .must();
+    assert_eq!(t2_cdr.amount_micros, 2_000_000);
+    let t3_cdr = billing::settle_answered_call(
+        &state,
+        billing::SettleCall {
+            tenant_id: 3,
+            campaign_id: "iso-campaign",
+            campaign_call_id: "iso-call-1",
+            rustpbx_call_id: Some("wire-t3"),
+            trunk: "carrier-a",
+            called_number: "13800138000",
+            started_at_ms: now - 120_000,
+            answered_at_ms: now - 119_000,
+            ended_at_ms: now - 60_000,
+            duration_secs: 60,
+        },
+    )
+    .await
+    .must();
+    assert_eq!(t3_cdr.tenant_id, 3);
+    assert_eq!(t3_cdr.amount_micros, 0);
+
+    // Rate rules: tenant 3 cannot list/delete tenant 2's rule, and a spoofed
+    // tenant_id in the body is ignored.
+    let (status, listed) = call(&app, "GET", "/billing/rate-rules", "tenant3", None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert!(listed["rate_rules"].as_array().must().is_empty());
+    let (status, _) = call(
+        &app,
+        "DELETE",
+        &format!("/billing/rate-rules/{rule_id}"),
+        "tenant3",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, spoofed) = call(
+        &app,
+        "POST",
+        "/billing/rate-rules",
+        "tenant3",
+        Some(json!({
+            "tenant_id": 2,
+            "trunk": "carrier-a",
+            "called_prefix": "138",
+            "rate_per_minute_micros": 1,
+            "currency": "CNY"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{spoofed}");
+    let (status, created) = call(
+        &app,
+        "POST",
+        "/billing/rate-rules",
+        "tenant3",
+        Some(json!({
+            "trunk": "carrier-a",
+            "called_prefix": "138",
+            "rate_per_minute_micros": 1,
+            "currency": "CNY"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["tenant_id"], 3);
+    let (status, listed) = call(&app, "GET", "/billing/rate-rules", "tenant2", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["rate_rules"].as_array().must().len(), 1);
+    assert_eq!(listed["rate_rules"][0]["id"], rule_id);
+
+    // Quota: tenant 3 starts unlimited; a spoofed PUT is rejected and only
+    // writes tenant 3 when it uses its own token.
+    let (status, t3_quota) = call(&app, "GET", "/billing/quota", "tenant3", None).await;
+    assert_eq!(status, StatusCode::OK, "{t3_quota}");
+    assert_eq!(t3_quota["unlimited"], true);
+    let (status, spoofed) = call(
+        &app,
+        "PUT",
+        "/billing/quota",
+        "tenant3",
+        Some(json!({ "tenant_id": 2, "limit_micros": 1, "currency": "CNY" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{spoofed}");
+    let (status, t3_set) = call(
+        &app,
+        "PUT",
+        "/billing/quota",
+        "tenant3",
+        Some(json!({ "limit_micros": 1, "currency": "CNY" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{t3_set}");
+    assert_eq!(t3_set["tenant_id"], 3);
+    assert_eq!(t3_set["limit_micros"], 1);
+    assert_eq!(t3_set["used_micros"], 0);
+    let (status, t2_quota) = call(&app, "GET", "/billing/quota", "tenant2", None).await;
+    assert_eq!(status, StatusCode::OK, "{t2_quota}");
+    assert_eq!(t2_quota["quota"]["tenant_id"], 2);
+    assert_eq!(t2_quota["quota"]["limit_micros"], 5_000_000);
+    assert_eq!(t2_quota["quota"]["used_micros"], 2_000_000);
+
+    // CDRs, usage report and mediation export only ever expose the caller's
+    // tenant, even when tenant_id is spoofed in the query string.
+    let (status, cdrs) = call(
+        &app,
+        "GET",
+        "/billing/cdrs?tenant_id=3",
+        "tenant2",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cdrs}");
+    let rows = cdrs["cdrs"].as_array().must();
+    assert_eq!(rows.len(), 1, "{cdrs}");
+    assert_eq!(rows[0]["tenant_id"], 2);
+    let (status, cdrs) = call(
+        &app,
+        "GET",
+        "/billing/cdrs?tenant_id=2",
+        "tenant3",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cdrs}");
+    let rows = cdrs["cdrs"].as_array().must();
+    assert_eq!(rows.len(), 1, "{cdrs}");
+    assert_eq!(rows[0]["tenant_id"], 3);
+
+    let (status, report) = call(
+        &app,
+        "GET",
+        "/billing/reports/usage?tenant_id=3",
+        "tenant2",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["total_calls"], 1, "{report}");
+    assert_eq!(report["total_amount_micros"], 2_000_000, "{report}");
+    let (status, report) = call(
+        &app,
+        "GET",
+        "/billing/reports/usage?tenant_id=2",
+        "tenant3",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["total_calls"], 1, "{report}");
+    assert_eq!(report["total_amount_micros"], 0, "{report}");
+
+    let (status, exported) = call(
+        &app,
+        "GET",
+        "/billing/mediation/export?tenant_id=2&format=json",
+        "tenant3",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{exported}");
+    let rows = exported["cdrs"].as_array().must();
+    assert_eq!(rows.len(), 1, "{exported}");
+    assert_eq!(rows[0]["tenant_id"], 3);
+    let csv_request = Request::builder()
+        .method("GET")
+        .uri("/billing/mediation/export?tenant_id=2&format=csv")
+        .header("x-campaign-token", "tenant3")
+        .body(Body::empty())
+        .must();
+    let csv_response = app.clone().oneshot(csv_request).await.must();
+    assert_eq!(csv_response.status(), StatusCode::OK);
+    let csv_bytes = to_bytes(csv_response.into_body(), usize::MAX).await.must();
+    let csv = String::from_utf8(csv_bytes.to_vec()).must();
+    assert!(csv.contains("iso-call-1"), "{csv}");
+    assert!(!csv.contains("2000000"), "tenant 2 amount leaked: {csv}");
+    assert!(!csv.contains("wire-t2"), "tenant 2 CDR leaked: {csv}");
+
+    // Outbox and webhook deliveries: tenant 3 cannot see or retry tenant 2's rows.
+    let (status, outbox) = call(&app, "GET", "/billing/outbox", "tenant2", None).await;
+    assert_eq!(status, StatusCode::OK, "{outbox}");
+    let t2_outbox = outbox["outbox"]
+        .as_array()
+        .must()
+        .iter()
+        .find(|row| row["tenant_id"] == 2)
+        .must()
+        .clone();
+    let t2_outbox_id = t2_outbox["id"].as_str().must().to_string();
+    let (status, outbox) = call(
+        &app,
+        "GET",
+        "/billing/outbox?tenant_id=2",
+        "tenant3",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{outbox}");
+    let rows = outbox["outbox"].as_array().must();
+    assert_eq!(rows.len(), 1, "{outbox}");
+    assert_eq!(rows[0]["tenant_id"], 3);
+    assert_ne!(rows[0]["id"], t2_outbox_id);
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/billing/outbox/{t2_outbox_id}/retry"),
+        "tenant3",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, retried) = call(
+        &app,
+        "POST",
+        &format!("/billing/outbox/{t2_outbox_id}/retry"),
+        "tenant2",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{retried}");
+
+    let (status, deliveries) =
+        call(&app, "GET", "/billing/webhook-deliveries", "tenant2", None).await;
+    assert_eq!(status, StatusCode::OK, "{deliveries}");
+    let t2_delivery = deliveries["deliveries"]
+        .as_array()
+        .must()
+        .iter()
+        .find(|row| row["tenant_id"] == 2 && row["subscription_id"] == sub_id)
+        .must()
+        .clone();
+    let t2_delivery_id = t2_delivery["id"].as_str().must().to_string();
+    let (status, deliveries) = call(
+        &app,
+        "GET",
+        &format!("/billing/webhook-deliveries?subscription_id={sub_id}"),
+        "tenant3",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deliveries}");
+    assert!(deliveries["deliveries"].as_array().must().is_empty());
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/billing/webhook-deliveries/{t2_delivery_id}/retry"),
+        "tenant3",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Webhook subscription management is tenant-scoped as well.
+    let (status, _) = call(
+        &app,
+        "PATCH",
+        &format!("/billing/webhook-subscriptions/{sub_id}"),
+        "tenant3",
+        Some(json!({ "active": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(
+        &app,
+        "DELETE",
+        &format!("/billing/webhook-subscriptions/{sub_id}"),
+        "tenant3",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, listed) =
+        call(&app, "GET", "/billing/webhook-subscriptions", "tenant2", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["subscriptions"].as_array().must().len(), 1);
+    let (status, listed) =
+        call(&app, "GET", "/billing/webhook-subscriptions", "tenant3", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(listed["subscriptions"].as_array().must().is_empty());
 }

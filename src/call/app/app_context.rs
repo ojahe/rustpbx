@@ -316,6 +316,28 @@ impl std::fmt::Debug for ApplicationContext {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn make_call_info() -> CallInfo {
@@ -459,11 +481,11 @@ mod tests {
     fn test_escalation_mode_serde_sequential() {
         assert_eq!(
             serde_json::from_str::<crate::call::app::queue::EscalationMode>("\"sequential\"")
-                .unwrap(),
+                .must(),
             crate::call::app::queue::EscalationMode::Sequential
         );
         assert_eq!(
-            serde_json::to_string(&crate::call::app::queue::EscalationMode::Sequential).unwrap(),
+            serde_json::to_string(&crate::call::app::queue::EscalationMode::Sequential).must(),
             "\"sequential\""
         );
     }
@@ -490,14 +512,14 @@ mod tests {
     #[test]
     fn test_call_info_serialization() {
         let info = make_call_info();
-        let json = serde_json::to_string(&info).unwrap();
+        let json = serde_json::to_string(&info).must();
         assert!(json.contains("test-session-1"));
         assert!(json.contains("alice"));
     }
 
     #[tokio::test]
     async fn test_session_vars() {
-        let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+        let db = sea_orm::Database::connect("sqlite::memory:").await.must();
         let ctx = ApplicationContext::new(
             db,
             make_call_info(),
@@ -525,7 +547,7 @@ mod tests {
 
         let mut req = Request {
             method: Method::Invite,
-            uri: Uri::try_from("sip:test@pbx.com").unwrap(),
+            uri: Uri::try_from("sip:test@pbx.com").must(),
             version: rsipstack::sip::Version::V2,
             headers: vec![
                 Header::Other("X-Custom".to_string(), "original-value".to_string()),
@@ -539,16 +561,16 @@ mod tests {
         req.headers.push(
             rsipstack::sip::typed::From {
                 display_name: None,
-                uri: Uri::try_from("sip:alice@example.com").unwrap(),
+                uri: Uri::try_from("sip:alice@example.com").must(),
                 params: vec![],
             }
             .into(),
         );
 
         let original = extract_sip_headers(&req);
-        assert_eq!(original.get("X-Custom").unwrap(), "original-value");
-        assert_eq!(original.get("x-custom").unwrap(), "duplicate-value");
-        assert_eq!(original.get("X-Forwarded-For").unwrap(), "192.168.1.1");
+        assert_eq!(original.get("X-Custom").must(), "original-value");
+        assert_eq!(original.get("x-custom").must(), "duplicate-value");
+        assert_eq!(original.get("X-Forwarded-For").must(), "192.168.1.1");
         assert!(
             original.get("From").is_none(),
             "From header should be skipped"
@@ -568,7 +590,7 @@ mod tests {
 
         // Verify routing headers override originals
         assert_eq!(
-            merged.get("x-custom").unwrap(),
+            merged.get("x-custom").must(),
             "routing-value",
             "routed headers should override original"
         );
@@ -581,13 +603,13 @@ mod tests {
         );
         // Verify unmodified original headers are preserved
         assert_eq!(
-            merged.get("X-Forwarded-For").unwrap(),
+            merged.get("X-Forwarded-For").must(),
             "192.168.1.1",
             "unmodified original headers should persist"
         );
         // Verify new headers from routing are added
         assert_eq!(
-            merged.get("P-Asserted-Identity").unwrap(),
+            merged.get("P-Asserted-Identity").must(),
             "<sip:routing@pbx.com>",
             "new routing headers should be present"
         );

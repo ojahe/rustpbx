@@ -188,6 +188,7 @@ fn create_test_call_with_conference_manager(
         started_at: chrono::Utc::now(),
         answered_at: None,
         status: rustpbx::proxy::active_call_registry::ActiveProxyCallStatus::Ringing,
+        tenant_id: None,
     };
 
     registry.upsert(entry, handle.clone());
@@ -255,6 +256,7 @@ fn create_test_call_inner(
         started_at: chrono::Utc::now(),
         answered_at: None,
         status: rustpbx::proxy::active_call_registry::ActiveProxyCallStatus::Ringing,
+        tenant_id: None,
     };
 
     registry.upsert(entry, handle.clone());

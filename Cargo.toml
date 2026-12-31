@@ -20,7 +20,7 @@ members = [
 
 [package]
 name = "rustpbx"
-version = "0.5.2"
+version = "1.0.0"
 edition = "2024"
 # Integration tests are explicit targets (see [[test]] below): the suites are
 # aggregated into e2e_core / e2e_addons; the remaining tests/*.rs files are
@@ -239,16 +239,16 @@ totp-rs = { version = "5.7.1", features = ["qr", "gen_secret"], optional = true 
 tempfile = "3.27.0"
 arc-swap = "1.9.2"
 # Workspace crates
-rustpbx-models = { path = "crates/rustpbx-models", version = "0.5.2" }
-rustpbx-storage = { path = "crates/rustpbx-storage", version = "0.5.2" }
-rustpbx-crypto = { path = "crates/rustpbx-crypto", version = "0.5.2" }
-rustpbx-http-util = { path = "crates/rustpbx-http-util", version = "0.5.2" }
-rustpbx-campaign = { path = "crates/rustpbx-campaign", version = "0.5.2" }
-rustpbx-tenant = { path = "crates/rustpbx-tenant", version = "0.5.2" }
-rustpbx-authz = { path = "crates/rustpbx-authz", version = "0.5.2" }
-rustpbx-telemetry = { path = "crates/rustpbx-telemetry", version = "0.5.2" }
-rustpbx-sipflow = { path = "crates/rustpbx-sipflow", version = "0.5.2" }
-rustpbx-media = { path = "crates/rustpbx-media", version = "0.5.2" }
+rustpbx-models = { path = "crates/rustpbx-models", version = "1.0.0" }
+rustpbx-storage = { path = "crates/rustpbx-storage", version = "1.0.0" }
+rustpbx-crypto = { path = "crates/rustpbx-crypto", version = "1.0.0" }
+rustpbx-http-util = { path = "crates/rustpbx-http-util", version = "1.0.0" }
+rustpbx-campaign = { path = "crates/rustpbx-campaign", version = "1.0.0" }
+rustpbx-tenant = { path = "crates/rustpbx-tenant", version = "1.0.0" }
+rustpbx-authz = { path = "crates/rustpbx-authz", version = "1.0.0" }
+rustpbx-telemetry = { path = "crates/rustpbx-telemetry", version = "1.0.0" }
+rustpbx-sipflow = { path = "crates/rustpbx-sipflow", version = "1.0.0" }
+rustpbx-media = { path = "crates/rustpbx-media", version = "1.0.0" }
 # Required by the `e2e-testing` feature (proxy::tests helpers pick free ports).
 portpicker = { version = "0.1.1", optional = true }
 

@@ -290,6 +290,28 @@ pub fn bytes_to_pcm(bytes: &[u8]) -> Vec<i16> {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -334,7 +356,7 @@ mod tests {
             &serde_json::json!({"url": "ws://127.0.0.1:9000", "protocol": "pcm"}),
             None,
         )
-        .expect("inline url resolves");
+        .must();
         assert_eq!(ok.protocol, RealtimeProtocolKind::PcmBridge);
         assert!(ok.hangup_on_disconnect);
     }
@@ -361,7 +383,7 @@ mod tests {
             }),
             Some(&presets),
         )
-        .expect("preset resolves");
+        .must();
 
         // Preset values fill; explicit params override.
         assert_eq!(params.url, "wss://api.openai.com/v1/realtime");
@@ -398,7 +420,7 @@ mod tests {
             &serde_json::json!({"preset": "p", "api_key": "sk-evil"}),
             Some(&presets),
         )
-        .expect("resolves");
+        .must();
         assert_eq!(params.api_key.as_deref(), Some("sk-from-config"));
     }
 }

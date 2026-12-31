@@ -19,6 +19,28 @@
 //! already replies 481 ("so peer clears"), so the 0.1.10 line's
 //! `bye_..._still_gets_200` guard is adapted to expect 481 here.
 
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -140,7 +162,7 @@ fn first_line(resp: &str) -> String {
 async fn update_on_unknown_dialog_gets_481() {
     let proxy = E2eTestServer::start_with_mode(MediaProxyMode::None)
         .await
-        .unwrap();
+        .must();
 
     let msg = build_indialog_request(
         proxy.proxy_addr,
@@ -172,7 +194,7 @@ async fn update_on_unknown_dialog_gets_481() {
 async fn bye_on_unknown_dialog_gets_481() {
     let proxy = E2eTestServer::start_with_mode(MediaProxyMode::None)
         .await
-        .unwrap();
+        .must();
 
     let msg = build_indialog_request(
         proxy.proxy_addr,
@@ -200,7 +222,7 @@ async fn bye_on_unknown_dialog_gets_481() {
 async fn refer_on_unknown_dialog_gets_481() {
     let proxy = E2eTestServer::start_with_mode(MediaProxyMode::None)
         .await
-        .unwrap();
+        .must();
 
     let msg = build_indialog_request(
         proxy.proxy_addr,
@@ -231,27 +253,27 @@ async fn refer_on_unknown_dialog_gets_481() {
 async fn zombie_update_on_terminated_call_gets_481() {
     let proxy = E2eTestServer::start_with_mode(MediaProxyMode::None)
         .await
-        .unwrap();
+        .must();
     let proxy_addr = proxy.proxy_addr;
 
     let caller_port = portpicker::pick_unused_port().unwrap_or(25130);
     let caller = Arc::new(
         create_ua("alice", "password123", proxy_addr, caller_port)
             .await
-            .unwrap(),
+            .must(),
     );
     let agent_port = portpicker::pick_unused_port().unwrap_or(25131);
     let mut agent = create_ua("bob", "password456", proxy_addr, agent_port)
         .await
-        .unwrap();
+        .must();
 
-    caller.register().await.unwrap();
-    agent.register().await.unwrap();
+    caller.register().await.must();
+    agent.register().await.must();
     // Registrations must be visible to the proxy's locator before dialing —
     // register() already awaited the 200 OK, so this is pure persistence sync.
     super::wait::wait_until(Duration::from_secs(2), || async {
-        let alice: rsipstack::sip::Uri = "sip:alice@127.0.0.1".parse().unwrap();
-        let bob: rsipstack::sip::Uri = "sip:bob@127.0.0.1".parse().unwrap();
+        let alice: rsipstack::sip::Uri = "sip:alice@127.0.0.1".parse().must();
+        let bob: rsipstack::sip::Uri = "sip:bob@127.0.0.1".parse().must();
         !proxy
             .server_ref
             .locator
@@ -268,7 +290,7 @@ async fn zombie_update_on_terminated_call_gets_481() {
                 .is_empty()
     })
     .await
-    .expect("registrations must land in the locator");
+    .must();
 
     let caller_handle = crate::utils::spawn({
         let caller = caller.clone();
@@ -280,7 +302,7 @@ async fn zombie_update_on_terminated_call_gets_481() {
 
     let incoming_id = next_incoming(&mut agent, 2000)
         .await
-        .expect("agent should receive IncomingCall");
+        .must();
     agent
         .answer_call(
             &incoming_id,
@@ -297,8 +319,8 @@ async fn zombie_update_on_terminated_call_gets_481() {
 
     let dialog_id = caller_handle
         .await
-        .expect("make_call join")
-        .expect("make_call ok");
+        .must()
+        .must();
 
     // Tear the call down: the dialog entry is removed from the proxy's table.
     caller.hangup(&dialog_id).await.ok();
@@ -306,7 +328,7 @@ async fn zombie_update_on_terminated_call_gets_481() {
         proxy.registry.is_empty()
     })
     .await
-    .expect("dialog entry must be removed from the proxy after hangup");
+    .must();
 
     // The zombie sends a session-refresh UPDATE on the terminated dialog.
     let msg = build_indialog_request(

@@ -51,6 +51,23 @@ pub fn user_tenant_id(user: &UserModel) -> i64 {
     user.tenant_id
 }
 
+/// Whether the tenant row is active. Tenants without a `control_tenant` row
+/// (pre-tenancy installations / unit-test fixtures) are treated as active so
+/// existing single-tenant deployments keep working; an explicit `disabled`
+/// status locks the tenant out.
+pub async fn tenant_is_active(db: &DatabaseConnection, tenant_id: i64) -> Result<bool, DbErr> {
+    use crate::models::tenant_management;
+    use sea_orm::EntityTrait;
+
+    Ok(match tenant_management::Entity::find_by_id(tenant_id)
+        .one(db)
+        .await?
+    {
+        Some(tenant) => tenant.is_active(),
+        None => true,
+    })
+}
+
 /// Stable audit actor label for a console user.
 pub fn actor_name(user: &UserModel) -> String {
     format!("user:{}#{}", user.username, user.id)
@@ -275,6 +292,7 @@ fn is_auth_path(path: &str) -> bool {
         || path.contains("/login/saml/")
         || path.contains("/login/passkey")
         || path.ends_with("/register")
+        || path.ends_with("/register-tenant")
         || path.ends_with("/forgot")
         || path.ends_with("/logout")
         || path.contains("/reset/")
@@ -422,6 +440,15 @@ mod tests {
         fn must(self) -> T;
     }
 
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
     impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
         fn must(self) -> T {
             match self {
@@ -451,10 +478,10 @@ mod tests {
         }
         .insert(state.db())
         .await
-        .expect("insert tenant superuser");
+        .must();
         let token = state
             .generate_session_token(model.id, model.session_epoch)
-            .expect("session token");
+            .must();
         (model, token)
     }
 
@@ -477,14 +504,14 @@ mod tests {
                 Some(value) => Body::from(value.to_string()),
                 None => Body::empty(),
             })
-            .expect("build request");
-        router.clone().oneshot(request).await.expect("response")
+            .must();
+        router.clone().oneshot(request).await.must()
     }
 
     async fn json_body(response: Response) -> Value {
         let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
             .await
-            .expect("read body");
+            .must();
         serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}))
     }
 
@@ -497,13 +524,13 @@ mod tests {
                 Vec::new(),
             ))
             .await
-            .expect("query audit rows");
+            .must();
         rows.into_iter()
             .map(|row| {
-                let tenant_id: i64 = row.try_get("", "tenant_id").expect("tenant_id");
-                let actor: String = row.try_get("", "actor").expect("actor");
-                let action: String = row.try_get("", "action").expect("action");
-                let detail: String = row.try_get("", "detail").expect("detail");
+                let tenant_id: i64 = row.try_get("", "tenant_id").must();
+                let actor: String = row.try_get("", "actor").must();
+                let action: String = row.try_get("", "action").must();
+                let detail: String = row.try_get("", "detail").must();
                 (tenant_id, actor, action, detail)
             })
             .collect()
@@ -531,12 +558,12 @@ mod tests {
             "tenant extension create failed: {}",
             resp.status()
         );
-        let ext_id = json_body(resp).await["id"].as_i64().expect("extension id");
+        let ext_id = json_body(resp).await["id"].as_i64().must();
         let ext: ExtensionModel = ExtensionEntity::find_by_id(ext_id)
             .one(state.db())
             .await
-            .unwrap()
-            .expect("extension row");
+            .must()
+            .must();
         assert_eq!(ext.tenant_id, 2);
 
         let resp = api_call(
@@ -548,12 +575,12 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::CREATED);
-        let dept_a = json_body(resp).await["id"].as_i64().expect("department id");
+        let dept_a = json_body(resp).await["id"].as_i64().must();
         let dept: DepartmentModel = DepartmentEntity::find_by_id(dept_a)
             .one(state.db())
             .await
-            .unwrap()
-            .expect("department row");
+            .must()
+            .must();
         assert_eq!(dept.tenant_id, 2);
 
         let resp = api_call(
@@ -569,12 +596,12 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::CREATED);
-        let created_user_id = json_body(resp).await["id"].as_i64().expect("user id");
+        let created_user_id = json_body(resp).await["id"].as_i64().must();
         let created_user: UserModel = UserEntity::find_by_id(created_user_id)
             .one(state.db())
             .await
-            .unwrap()
-            .expect("user row");
+            .must()
+            .must();
         assert_eq!(created_user.tenant_id, 2);
 
         // Tenant A creating an extension referencing Tenant B's department is
@@ -588,16 +615,16 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::CREATED);
-        let dept_b = json_body(resp).await["id"].as_i64().expect("dept b id");
+        let dept_b = json_body(resp).await["id"].as_i64().must();
         let dept_b_model: DepartmentModel = DepartmentEntity::find_by_id(dept_b)
             .one(state.db())
             .await
-            .unwrap()
-            .expect("dept b row");
+            .must()
+            .must();
         assert_eq!(dept_b_model.tenant_id, 3);
 
-        // Uniqueness is tenant-scoped: tenant B may reuse tenant A's email and
-        // username, while tenant A cannot duplicate its own.
+        // Console login identity (email/username) is globally unique: tenant B
+        // cannot reuse tenant A's email or username.
         let resp = api_call(
             &router,
             &token_b,
@@ -605,7 +632,33 @@ mod tests {
             "/api/settings/users",
             Some(json!({
                 "email": "alice@tenant2.test",
+                "username": "alice-b",
+                "password": "AlicePass123!"
+            })),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let resp = api_call(
+            &router,
+            &token_b,
+            Method::PUT,
+            "/api/settings/users",
+            Some(json!({
+                "email": "alice@tenant3.test",
                 "username": "alice",
+                "password": "AlicePass123!"
+            })),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let resp = api_call(
+            &router,
+            &token_b,
+            Method::PUT,
+            "/api/settings/users",
+            Some(json!({
+                "email": "alice@tenant3.test",
+                "username": "alice-b",
                 "password": "AlicePass123!"
             })),
         )
@@ -645,7 +698,7 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(json_body(resp).await["items"].as_array().unwrap().len(), 0);
+        assert_eq!(json_body(resp).await["items"].as_array().must().len(), 0);
 
         // Cross-tenant access/update/delete/reveal is a uniform 404.
         for (method, path, body) in [
@@ -703,9 +756,9 @@ mod tests {
             let resp = api_call(&router, &token_b, method, &path, body).await;
             assert_eq!(resp.status(), StatusCode::NOT_FOUND, "path {path}");
         }
-        assert!(ExtensionEntity::find_by_id(ext_id).one(state.db()).await.unwrap().is_some());
-        assert!(DepartmentEntity::find_by_id(dept_a).one(state.db()).await.unwrap().is_some());
-        assert!(UserEntity::find_by_id(created_user_id).one(state.db()).await.unwrap().is_some());
+        assert!(ExtensionEntity::find_by_id(ext_id).one(state.db()).await.must().is_some());
+        assert!(DepartmentEntity::find_by_id(dept_a).one(state.db()).await.must().is_some());
+        assert!(UserEntity::find_by_id(created_user_id).one(state.db()).await.must().is_some());
 
         // Tenant A still reveals its own extension.
         let resp = api_call(
@@ -808,7 +861,7 @@ mod tests {
             .db()
             .execute_unprepared("DELETE FROM control_id_seq WHERE name = 'audit_log'")
             .await
-            .expect("remove audit sequence row");
+            .must();
 
         let resp = api_call(
             &router,
@@ -825,7 +878,7 @@ mod tests {
             .filter(ExtensionColumn::Extension.eq("9100"))
             .one(state.db())
             .await
-            .expect("query extension");
+            .must();
         assert!(row.is_none(), "extension committed despite audit failure");
     }
 }

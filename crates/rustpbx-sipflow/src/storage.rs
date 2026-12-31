@@ -1331,6 +1331,29 @@ pub fn extract_callid(payload: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use crate::flusher::SipFlowFlusher;
     use crate::shard::MODE_MULTI;
@@ -1341,7 +1364,7 @@ mod tests {
         Local
             .timestamp_micros(ts_micros)
             .single()
-            .expect("valid local datetime")
+            .must()
     }
 
     async fn new_test_storage(base_path: &Path) -> (StorageManager, SipFlowFlusher) {
@@ -1367,18 +1390,18 @@ mod tests {
     #[tokio::test]
     async fn rotate_same_bucket_reuses_raw_fd() {
         use std::os::unix::io::AsRawFd;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let (mut storage, _flusher) = new_test_storage(dir.path()).await;
 
         storage
             .write_processed(make_sip_processed(1_000_000, "cid-1"))
             .await
-            .unwrap();
-        let fd_before = storage.raw_file.as_ref().unwrap().as_raw_fd();
+            .must();
+        let fd_before = storage.raw_file.as_ref().must().as_raw_fd();
 
         // Same wall-clock bucket → rotate must keep the existing fd/lock.
-        storage.rotate(Local::now()).await.unwrap();
-        let fd_after = storage.raw_file.as_ref().unwrap().as_raw_fd();
+        storage.rotate(Local::now()).await.must();
+        let fd_after = storage.raw_file.as_ref().must().as_raw_fd();
 
         assert_eq!(
             fd_before, fd_after,
@@ -1480,7 +1503,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_rtp_metadata_writes_queryable_media() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let (mut storage, _flusher) = new_test_storage(dir.path()).await;
         let timestamp = chrono::Utc::now().timestamp_micros() as u64;
         let rtp = Bytes::from_static(b"\x80\x00\x00\x2a\x00\x00\x00\xa0\x00\x00\x00\x01payload");
@@ -1495,8 +1518,8 @@ mod tests {
             payload: rtp.clone(),
             client_id: 0,
         });
-        storage.write_processed(processed).await.expect("write RTP");
-        storage.force_flush().await.expect("flush");
+        storage.write_processed(processed).await.must();
+        storage.force_flush().await.must();
 
         let packets = storage
             .query_media(
@@ -1505,7 +1528,7 @@ mod tests {
                 local_dt_from_micros(timestamp as i64 + 1),
             )
             .await
-            .expect("query media");
+            .must();
 
         assert_eq!(packets.len(), 1);
         assert_eq!(packets[0].0, 0);
@@ -1515,7 +1538,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_query_flow_respects_time_range_inclusive() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let (mut storage, _flusher) = new_test_storage(dir.path()).await;
 
         let call_id = "flow-range-test";
@@ -1527,16 +1550,16 @@ mod tests {
         storage
             .write_processed(make_sip_processed(t0, call_id))
             .await
-            .expect("write t0");
+            .must();
         storage
             .write_processed(make_sip_processed(t1, call_id))
             .await
-            .expect("write t1");
+            .must();
         storage
             .write_processed(make_sip_processed(t2, call_id))
             .await
-            .expect("write t2");
-        storage.force_flush().await.expect("flush");
+            .must();
+        storage.force_flush().await.must();
 
         let items = storage
             .query_flow(
@@ -1545,7 +1568,7 @@ mod tests {
                 local_dt_from_micros(t1 as i64),
             )
             .await
-            .expect("query flow");
+            .must();
 
         assert_eq!(items.len(), 1, "expected only one item in narrow range");
         assert_eq!(items[0].timestamp, t1);
@@ -1553,7 +1576,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_query_media_and_stats_filter_receive_timestamp_within_selected_folders() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let (mut storage, _flusher) = new_test_storage(dir.path()).await;
 
         let call_id = "media-range-test";
@@ -1569,16 +1592,16 @@ mod tests {
         storage
             .write_processed(make_rtp_processed(t0, call_id, 0, "127.0.0.1:4000", p0))
             .await
-            .expect("write t0");
+            .must();
         storage
             .write_processed(make_rtp_processed(t1, call_id, 0, "127.0.0.1:4000", p1))
             .await
-            .expect("write t1");
+            .must();
         storage
             .write_processed(make_rtp_processed(t2, call_id, 0, "127.0.0.1:4000", p2))
             .await
-            .expect("write t2");
-        storage.force_flush().await.expect("flush");
+            .must();
+        storage.force_flush().await.must();
 
         let start = local_dt_from_micros((t1 as i64) - 1);
         let end = local_dt_from_micros((t1 as i64) + 1);
@@ -1586,7 +1609,7 @@ mod tests {
         let packets = storage
             .query_media(call_id, start, end)
             .await
-            .expect("query media");
+            .must();
         assert_eq!(
             packets.len(),
             1,
@@ -1602,7 +1625,7 @@ mod tests {
                 local_dt_from_micros((t1 as i64) + 1),
             )
             .await
-            .expect("query media stats");
+            .must();
 
         assert_eq!(stats.len(), 1, "expected one (leg,src) stats row");
         assert_eq!(stats[0].leg, 0);
@@ -1614,7 +1637,7 @@ mod tests {
         let sources = storage
             .query_media_sources(call_id, start, end)
             .await
-            .expect("query media sources");
+            .must();
         assert_eq!(sources.len(), 1, "expected one unique media source");
         assert_eq!(sources[0].leg, 0);
         assert_eq!(sources[0].src, "127.0.0.1:4000");
@@ -1622,7 +1645,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_query_media_quality_preserves_stream_context_across_buckets() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let (mut storage, _flusher) = new_test_storage(dir.path()).await;
         let call_id = "quality-buckets";
         let base = chrono::Utc::now().timestamp_micros() as u64;
@@ -1649,9 +1672,9 @@ mod tests {
                     &payload,
                 ))
                 .await
-                .expect("write RTP");
+                .must();
         }
-        storage.force_flush().await.expect("flush");
+        storage.force_flush().await.must();
         let start = local_dt_from_micros(base as i64);
         let end = local_dt_from_micros(base as i64 + 3_000_000);
         let points = storage
@@ -1664,7 +1687,7 @@ mod tests {
                 QUALITY_MAX_PACKETS,
             )
             .await
-            .unwrap();
+            .must();
         let stream: Vec<_> = points.iter().filter(|point| point.ssrc == 1).collect();
         assert_eq!(stream.len(), 3);
         assert_eq!(stream[0].packet_count, 1);
@@ -1692,7 +1715,7 @@ mod tests {
             points
                 .iter()
                 .find(|p| p.ssrc == 3)
-                .unwrap()
+                .must()
                 .jitter_ms
                 .is_none(),
             "dynamic payload clock cannot be inferred without SDP"
@@ -1740,13 +1763,13 @@ mod tests {
         // A "daily" bucket directory may contain data whose timestamps
         // belong to other days (replayed traffic, delayed packets, moved
         // data). Queries must still find it.
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let base = dir.path();
 
         // Write today's data into a bucket named for a completely
         // different day, using a None-subdirs writer rooted at that bucket.
         let stale_bucket = base.join("20200101");
-        std::fs::create_dir_all(&stale_bucket).expect("mkdir");
+        std::fs::create_dir_all(&stale_bucket).must();
         let (mut writer, _flusher) = new_test_storage(&stale_bucket).await;
 
         let call_id = "cross-day-test";
@@ -1754,8 +1777,8 @@ mod tests {
         writer
             .write_processed(make_sip_processed(ts, call_id))
             .await
-            .expect("write");
-        writer.force_flush().await.expect("flush");
+            .must();
+        writer.force_flush().await.must();
 
         // Query with Daily subdirs for today's range — the 20200101 bucket
         // is outside the computed range and only found with the opt-in
@@ -1769,7 +1792,7 @@ mod tests {
                 local_dt_from_micros(ts as i64 + 1),
             )
             .await
-            .expect("query flow");
+            .must();
 
         assert_eq!(items.len(), 1, "data in out-of-range day dir must be found");
         assert_eq!(items[0].timestamp, ts);
@@ -1779,7 +1802,7 @@ mod tests {
     async fn test_daily_query_finds_legacy_data_in_base_dir() {
         // Data written with subdirs=None lives directly in the base dir;
         // after switching to Daily it must remain queryable.
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let base = dir.path();
 
         let (mut writer, _flusher) = new_test_storage(base).await;
@@ -1788,8 +1811,8 @@ mod tests {
         writer
             .write_processed(make_sip_processed(ts, call_id))
             .await
-            .expect("write");
-        writer.force_flush().await.expect("flush");
+            .must();
+        writer.force_flush().await.must();
 
         let mut reader = StorageManager::new(base, SipFlowSubdirs::Daily, None, None, 0, 1, None);
         let items = reader
@@ -1799,22 +1822,22 @@ mod tests {
                 local_dt_from_micros(ts as i64 + 1),
             )
             .await
-            .expect("query flow");
+            .must();
 
         assert_eq!(items.len(), 1, "legacy base-dir data must be found");
     }
 
     #[test]
     fn test_discover_data_dirs_orders_in_range_first() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let base = dir.path();
-        std::fs::create_dir_all(base.join("20200101")).unwrap();
-        std::fs::create_dir_all(base.join("20200102/05")).unwrap();
-        std::fs::create_dir_all(base.join("20200103")).unwrap();
-        std::fs::create_dir_all(base.join("not-a-date")).unwrap();
+        std::fs::create_dir_all(base.join("20200101")).must();
+        std::fs::create_dir_all(base.join("20200102/05")).must();
+        std::fs::create_dir_all(base.join("20200103")).must();
+        std::fs::create_dir_all(base.join("not-a-date")).must();
 
-        let start = Local.with_ymd_and_hms(2020, 1, 2, 0, 0, 0).unwrap();
-        let end = Local.with_ymd_and_hms(2020, 1, 2, 23, 59, 59).unwrap();
+        let start = Local.with_ymd_and_hms(2020, 1, 2, 0, 0, 0).single().must();
+        let end = Local.with_ymd_and_hms(2020, 1, 2, 23, 59, 59).single().must();
 
         let dirs = discover_data_dirs(base, &SipFlowSubdirs::Daily, start, end);
 
@@ -1822,13 +1845,13 @@ mod tests {
         assert_eq!(dirs[1], base.join("20200102/05"));
         assert!(dirs.contains(&base.join("20200101")));
         assert!(dirs.contains(&base.join("20200103")));
-        assert_eq!(dirs.last().unwrap(), &base.to_path_buf());
+        assert_eq!(dirs.last().must(), &base.to_path_buf());
         assert!(!dirs.contains(&base.join("not-a-date")));
     }
 
     #[test]
     fn test_discover_data_dirs_in_range_scopes_to_window() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let base = dir.path();
         for p in [
             "20200101/22",
@@ -1838,11 +1861,11 @@ mod tests {
             "20200102/05",
             "20200115/12", // far history — must never be scanned
         ] {
-            std::fs::create_dir_all(base.join(p)).unwrap();
+            std::fs::create_dir_all(base.join(p)).must();
         }
 
-        let start = Local.with_ymd_and_hms(2020, 1, 2, 0, 30, 0).unwrap();
-        let end = Local.with_ymd_and_hms(2020, 1, 2, 0, 45, 0).unwrap();
+        let start = Local.with_ymd_and_hms(2020, 1, 2, 0, 30, 0).single().must();
+        let end = Local.with_ymd_and_hms(2020, 1, 2, 0, 45, 0).single().must();
 
         let dirs = discover_data_dirs_in_range(base, &SipFlowSubdirs::Hourly, start, end);
 
@@ -1861,14 +1884,14 @@ mod tests {
 
     #[test]
     fn test_discover_data_dirs_in_range_daily() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let base = dir.path();
         for p in ["20200101", "20200102", "20200103"] {
-            std::fs::create_dir_all(base.join(p)).unwrap();
+            std::fs::create_dir_all(base.join(p)).must();
         }
 
-        let start = Local.with_ymd_and_hms(2020, 1, 2, 0, 0, 0).unwrap();
-        let end = Local.with_ymd_and_hms(2020, 1, 2, 23, 59, 59).unwrap();
+        let start = Local.with_ymd_and_hms(2020, 1, 2, 0, 0, 0).single().must();
+        let end = Local.with_ymd_and_hms(2020, 1, 2, 23, 59, 59).single().must();
 
         let dirs = discover_data_dirs_in_range(base, &SipFlowSubdirs::Daily, start, end);
 
@@ -1903,7 +1926,7 @@ mod tests {
         // With compression disabled the payload is stored as-is and the
         // read path must return it unchanged (magic-byte detection sees no
         // gzip/zstd header and passes the raw bytes through).
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let (mut storage, _flusher) = new_test_storage(dir.path()).await;
 
         let call_id = "no-compress-test";
@@ -1934,8 +1957,8 @@ mod tests {
         );
         assert_eq!(processed.comp_size, processed.orig_size);
 
-        storage.write_processed(processed).await.expect("write");
-        storage.force_flush().await.expect("flush");
+        storage.write_processed(processed).await.must();
+        storage.force_flush().await.must();
 
         let items = storage
             .query_flow(
@@ -1944,7 +1967,7 @@ mod tests {
                 local_dt_from_micros(ts as i64 + 1),
             )
             .await
-            .expect("query flow");
+            .must();
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].payload, Bytes::from(sip_payload));
@@ -1956,7 +1979,7 @@ mod tests {
         // storage path; the Call-ID is extracted before compression and
         // passed explicitly. process_packet must not re-compress, and the
         // read path must return the original uncompressed payload.
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let (mut storage, _flusher) = new_test_storage(dir.path()).await;
 
         let call_id = "precompressed-test";
@@ -1987,8 +2010,8 @@ mod tests {
             "must not double-compress a pre-compressed payload"
         );
 
-        storage.write_processed(processed).await.expect("write");
-        storage.force_flush().await.expect("flush");
+        storage.write_processed(processed).await.must();
+        storage.force_flush().await.must();
 
         let items = storage
             .query_flow(
@@ -1997,7 +2020,7 @@ mod tests {
                 local_dt_from_micros(ts as i64 + 1),
             )
             .await
-            .expect("query flow");
+            .must();
 
         assert_eq!(items.len(), 1);
         assert_eq!(
@@ -2013,7 +2036,7 @@ mod tests {
     /// messages into memory — a major contributor to OOM under crash.
     #[tokio::test]
     async fn repro_query_flow_in_range_loads_all_calls() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let (mut storage, _flusher) = new_test_storage(dir.path()).await;
 
         let base = chrono::Utc::now().timestamp_micros() as u64;
@@ -2025,7 +2048,7 @@ mod tests {
                 storage
                     .write_processed(make_sip_processed(base + i * 100 + j, &call_id))
                     .await
-                    .expect("write sip");
+                    .must();
             }
         }
 
@@ -2040,9 +2063,9 @@ mod tests {
                     b"\x80\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01payload",
                 ))
                 .await
-                .expect("write rtp");
+                .must();
         }
-        storage.force_flush().await.expect("flush");
+        storage.force_flush().await.must();
 
         let start = local_dt_from_micros(base as i64 - 1);
         let end = local_dt_from_micros(base as i64 + 10_000);
@@ -2051,7 +2074,7 @@ mod tests {
         let one_call = storage
             .query_flow("call-0", start, end)
             .await
-            .expect("query_flow");
+            .must();
         assert_eq!(
             one_call.len(),
             10,
@@ -2062,7 +2085,7 @@ mod tests {
         let all_calls = storage
             .query_flow_in_range(start, end)
             .await
-            .expect("query_flow_in_range");
+            .must();
         assert_eq!(
             all_calls.len(),
             500,
@@ -2085,7 +2108,7 @@ mod tests {
     /// inserts are exercised, then verifies all rows are queryable.
     #[tokio::test]
     async fn test_batched_flush_roundtrips_large_batch() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let (mut storage, _flusher) = new_test_storage(dir.path()).await;
 
         let base = chrono::Utc::now().timestamp_micros() as u64;
@@ -2106,7 +2129,7 @@ mod tests {
                     payload.as_bytes(),
                 ))
                 .await
-                .expect("write rtp");
+                .must();
         }
         for i in 0..n_sip {
             storage
@@ -2115,10 +2138,10 @@ mod tests {
                     &format!("batch-sip-call-{mod}", mod = i % 3),
                 ))
                 .await
-                .expect("write sip");
+                .must();
         }
 
-        storage.force_flush().await.expect("flush");
+        storage.force_flush().await.must();
 
         let start = local_dt_from_micros(base as i64);
         let end = local_dt_from_micros(base as i64 + n_rtp as i64 * 1000);
@@ -2126,7 +2149,7 @@ mod tests {
         let media = storage
             .query_media("batch-call-0", start, end)
             .await
-            .expect("query media");
+            .must();
         assert_eq!(media.len(), n_rtp, "all RTP packets must round-trip");
         for (i, (leg, ts, payload)) in media.iter().enumerate() {
             assert_eq!(*leg, (i % 2) as i32);
@@ -2141,7 +2164,7 @@ mod tests {
         let stats = storage
             .query_media_stats("batch-call-0", start, end)
             .await
-            .expect("query media stats");
+            .must();
         let total: usize = stats.iter().map(|s| s.packet_count).sum();
         assert_eq!(total, n_rtp, "stats must account for every RTP packet");
 
@@ -2153,7 +2176,7 @@ mod tests {
                     local_dt_from_micros(base as i64 + 10_000_000 + n_sip as i64 * 1000),
                 )
                 .await
-                .expect("query flow");
+                .must();
             assert_eq!(
                 flow.len(),
                 n_sip / 3,
@@ -2175,7 +2198,7 @@ mod tests {
     /// variable-length payloads so any drift aliases loudly.
     #[tokio::test]
     async fn test_db_offsets_match_physical_raw_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let (mut storage, _flusher) = new_test_storage(dir.path()).await;
 
         let base = chrono::Utc::now().timestamp_micros() as u64;
@@ -2195,9 +2218,9 @@ mod tests {
                     &payload,
                 ))
                 .await
-                .expect("write rtp");
+                .must();
         }
-        storage.force_flush().await.expect("flush");
+        storage.force_flush().await.must();
 
         let db_path = dir.path().join("sipflow.db");
         let raw_path = dir.path().join("data.raw");
@@ -2206,7 +2229,7 @@ mod tests {
             db_path.display()
         ))
         .await
-        .expect("open sipflow.db");
+        .must();
         let rows = sqlx::query_as::<_, (i32, i64, i64, i64)>(
             "SELECT m.leg, m.timestamp, m.offset, m.size
              FROM media_msgs m
@@ -2217,11 +2240,11 @@ mod tests {
         .bind("offset-check")
         .fetch_all(&mut conn)
         .await
-        .expect("query media_msgs");
+        .must();
 
         assert_eq!(rows.len(), n, "all rows must be flushed and indexed");
 
-        let raw = std::fs::read(&raw_path).expect("read data.raw");
+        let raw = std::fs::read(&raw_path).must();
         let mut prev_end: i64 = 0;
         for (idx, (leg, ts, offset, size)) in rows.iter().enumerate() {
             let start = *offset as usize;
@@ -2257,7 +2280,7 @@ mod tests {
     /// through a read-only StorageManager (which expands `shard-*` dirs).
     #[tokio::test]
     async fn test_sharded_storage_roundtrips() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let n_shards = 4usize;
         let mut storages = Vec::new();
         let mut _flushers = Vec::new();
@@ -2282,15 +2305,15 @@ mod tests {
                         payload.as_bytes(),
                     ))
                     .await
-                    .expect("write rtp");
+                    .must();
             }
         }
         for s in storages.iter_mut() {
-            s.force_flush().await.expect("flush");
+            s.force_flush().await.must();
         }
 
         let mut shard_dirs: Vec<String> = std::fs::read_dir(dir.path())
-            .unwrap()
+            .must()
             .flatten()
             .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
             .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -2319,7 +2342,7 @@ mod tests {
                     local_dt_from_micros(base as i64 + 1_000_000),
                 )
                 .await
-                .expect("query media");
+                .must();
             assert_eq!(media.len(), 100, "shard {i} must round-trip all packets");
         }
     }
@@ -2329,10 +2352,10 @@ mod tests {
     /// "old version directory stays single until the next rotation" rule.
     #[tokio::test]
     async fn test_legacy_bucket_stays_single() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         // Simulate an old-version bucket: legacy files at the bucket root.
-        std::fs::create_dir_all(dir.path()).unwrap();
-        std::fs::write(dir.path().join("sipflow.db"), b"").unwrap();
+        std::fs::create_dir_all(dir.path()).must();
+        std::fs::write(dir.path().join("sipflow.db"), b"").must();
 
         let (mut storage, _flusher) = new_test_storage_sharded(dir.path(), 0, 4).await;
         let base = chrono::Utc::now().timestamp_micros() as u64;
@@ -2349,13 +2372,13 @@ mod tests {
                     payload.as_bytes(),
                 ))
                 .await
-                .expect("write rtp");
+                .must();
         }
-        storage.force_flush().await.expect("flush");
+        storage.force_flush().await.must();
 
         // No shard dirs must appear in the legacy bucket.
         let has_shards = std::fs::read_dir(dir.path())
-            .unwrap()
+            .must()
             .flatten()
             .any(|e| e.file_name().to_string_lossy().starts_with("shard-"));
         assert!(!has_shards, "legacy bucket must not be sharded");
@@ -2372,7 +2395,7 @@ mod tests {
                 local_dt_from_micros(base as i64 + 1_000_000),
             )
             .await
-            .expect("query media");
+            .must();
         assert_eq!(media.len(), 20, "legacy single-file data must round-trip");
     }
     /// Regression (field 2026-12-09, shard-3): during a rolling handover the
@@ -2385,7 +2408,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn second_storage_manager_blocks_on_flock_instead_of_overwriting() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let dir_path = dir.path().to_path_buf();
         let (mut predecessor, _flusher_a) = new_test_storage(&dir_path).await;
 
@@ -2400,8 +2423,8 @@ mod tests {
                 &[0xAB; 64],
             ))
             .await
-            .expect("predecessor write");
-        predecessor.force_flush().await.expect("flush");
+            .must();
+        predecessor.force_flush().await.must();
 
         // Locate data.raw (subdir layout may nest by date).
         fn walk_data_raw(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -2420,7 +2443,7 @@ mod tests {
         walk_data_raw(&dir_path, &mut found);
         assert!(!found.is_empty(), "predecessor must have created data.raw");
         let raw_path = found.remove(0);
-        let raw_len_before = std::fs::metadata(&raw_path).unwrap().len();
+        let raw_len_before = std::fs::metadata(&raw_path).must().len();
 
         // Successor opens the SAME shard while the predecessor still holds
         // the lock. Old behavior: LOCK_NB fails, log, keep writing with an
@@ -2437,24 +2460,24 @@ mod tests {
                     &[0xCD; 48],
                 ))
                 .await
-                .expect("successor write must succeed after lock release");
-            successor.force_flush().await.expect("flush");
+                .must();
+            successor.force_flush().await.must();
         });
 
         // Give the successor a moment: it must be BLOCKED, not writing.
         tokio::time::sleep(std::time::Duration::from_millis(800)).await;
         // Predecessor releases (drop closes the fd → flock released).
         drop(predecessor);
-        successor.await.expect("successor task must complete");
+        successor.await.must();
 
         // Invariants: successor bytes appended after predecessor bytes; both
         // payloads intact (the old bug overwrote the predecessor's region).
-        let after = std::fs::metadata(&raw_path).unwrap().len();
+        let after = std::fs::metadata(&raw_path).must().len();
         assert!(
             after > raw_len_before,
             "successor record must be appended after the predecessor's (len went {raw_len_before} -> {after})"
         );
-        let bytes = std::fs::read(&raw_path).unwrap();
+        let bytes = std::fs::read(&raw_path).must();
         assert!(
             bytes.windows(64).any(|w| w == [0xABu8; 64]),
             "predecessor payload must be intact"

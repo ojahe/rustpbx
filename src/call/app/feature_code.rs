@@ -290,6 +290,28 @@ impl CallApp for FeatureCodeApp {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::call::app::testing::MockCallStack;
     use crate::call::domain::{CallCommand, LegId};
@@ -407,11 +429,11 @@ mod tests {
         manager
             .create_conference(room.clone(), None)
             .await
-            .unwrap();
+            .must();
         manager
             .add_participant(&room, LegId::new("leg-parked"))
             .await
-            .unwrap();
+            .must();
 
         let mut ctx =
             crate::call::app::testing::test_context_for("sip:1002@example.com", "*814");
@@ -432,7 +454,7 @@ mod tests {
             .await;
         stack.cancel();
         let _ = stack.join().await;
-        manager.destroy_conference(&room).await.unwrap();
+        manager.destroy_conference(&room).await.must();
 
         let empty_manager =
             Arc::new(ConferenceManager::new().with_empty_room_grace_secs(0));
@@ -465,15 +487,15 @@ mod tests {
         manager
             .create_conference(room.clone(), None)
             .await
-            .unwrap();
+            .must();
         manager
             .add_participant(&room, LegId::new("leg-parked"))
             .await
-            .unwrap();
+            .must();
         manager
             .add_participant(&room, LegId::new("leg-picker"))
             .await
-            .unwrap();
+            .must();
 
         let mut ctx =
             crate::call::app::testing::test_context_for("sip:1001@example.com", "*807");
@@ -499,6 +521,6 @@ mod tests {
         );
         stack.cancel();
         let _ = stack.join().await;
-        manager.destroy_conference(&room).await.unwrap();
+        manager.destroy_conference(&room).await.must();
     }
 }

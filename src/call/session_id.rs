@@ -694,6 +694,28 @@ pub fn set_correlation_header(headers: &mut Vec<Header>, name: &str, value: &str
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     /// The peer re-entry root rides the CC UUI `reentry-root=` segment and
@@ -731,7 +753,7 @@ mod tests {
             }
             for header in request.headers.iter_mut() {
                 if let Header::From(from) = header {
-                    let mut from = from.typed().unwrap();
+                    let mut from = from.typed().must();
                     from.params.extend((0..markers).map(|_| {
                         Param::Other(PEER_REENTRY_FROM_PARAM.into(), None)
                     }));
@@ -1022,7 +1044,7 @@ mod tests {
     fn invite(headers: rsipstack::sip::Headers) -> Request {
         Request {
             method: rsipstack::sip::Method::Invite,
-            uri: "sip:b@pbx".parse().unwrap(),
+            uri: "sip:b@pbx".parse().must(),
             version: rsipstack::sip::Version::V2,
             headers,
             body: Vec::new(),
@@ -1034,7 +1056,7 @@ mod tests {
         let mut headers = rsipstack::sip::Headers::default();
         headers.push(
             rsipstack::sip::headers::SessionId::from_local("aabbccddeeff00112233445566778899")
-                .unwrap()
+                .must()
                 .into(),
         );
         assert_eq!(
@@ -1112,7 +1134,7 @@ mod tests {
         let mut headers = rsipstack::sip::Headers::default();
         headers.push(
             rsipstack::sip::headers::SessionId::from_local("aabbccddeeff00112233445566778899")
-                .unwrap()
+                .must()
                 .into(),
         );
         headers.push(Header::Other(
@@ -1356,7 +1378,7 @@ mod tests {
         let mut data = serde_json::Map::new();
         data.insert("kz_GVPID".into(), serde_json::json!("s_1700000634"));
         data.insert("kz_connid".into(), serde_json::json!("conn-1"));
-        let header = dispatch_user_data_reason_header(&data).expect("small object carries");
+        let header = dispatch_user_data_reason_header(&data).must();
         // RFC 3326 Reason header with our protocol token (no custom X-*).
         let rsipstack::sip::Header::Reason(reason) = &header else {
             panic!("dispatch carry must be a Reason header");
@@ -1365,7 +1387,7 @@ mod tests {
             .value()
             .starts_with(DISPATCH_USER_DATA_REASON_PROTOCOL));
         let headers = rsipstack::sip::Headers::from(vec![header]);
-        let carried = carried_dispatch_user_data(&headers).expect("roundtrip");
+        let carried = carried_dispatch_user_data(&headers).must();
         assert_eq!(&carried, &data);
 
         // Empty object: nothing to carry.

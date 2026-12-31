@@ -35,7 +35,7 @@ pub async fn index(
     AuthRequired(user): AuthRequired,
 ) -> impl IntoResponse {
     // Permission check - system:read required for addon management
-    if let Err(resp) = state.require_permission(&user, "system", "read").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
 
@@ -120,7 +120,7 @@ pub async fn verify_addon(
     Json(payload): Json<serde_json::Value>,
 ) -> Response {
     // Permission check - system:write required to verify licenses
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
 
@@ -148,7 +148,7 @@ pub async fn toggle_addon(
     Json(payload): Json<ToggleAddonPayload>,
 ) -> Response {
     // Permission check - system:write required to modify addon state
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
 
@@ -232,7 +232,7 @@ pub async fn detail(
     AuthRequired(user): AuthRequired,
 ) -> impl IntoResponse {
     // Permission check - system:read required for addon management
-    if let Err(resp) = state.require_permission(&user, "system", "read").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
 

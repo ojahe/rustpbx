@@ -13,6 +13,14 @@ http_addr = "0.0.0.0:8080"
 # its source IP (e.g. to pass the AMI allowlist). Default: false.
 # trust_forward_headers = true
 # http_gzip = true
+# Cross-origin API access. Empty/unset = same-origin only (no CORS headers
+# are sent). Use ["*"] to allow any origin, or list explicit origins such as
+# ["https://app.example.com"].
+# http_cors_allowed_origins = ["https://app.example.com"]
+# Emit baseline security response headers (X-Content-Type-Options,
+# X-Frame-Options, Referrer-Policy, CSP frame-ancestors/base-uri/object-src,
+# and HSTS on HTTPS requests). Default: true.
+# http_security_headers = true
 # Plain level ("info"/"debug") or an EnvFilter directive with per-target
 # overrides, e.g. "info,rsipstack=debug". Third-party chatter (hyper_util,
 # rustls, sqlx, rsipstack, reqwest) is pinned to warn unless named here.
@@ -209,6 +217,8 @@ base_path = "/console"
 api_prefix = "/api"
 # allow self-service administrator signup after the first account
 allow_registration = false
+# allow public self-service tenant signup (queued for platform administrator review)
+allow_tenant_registration = true
 # require TOTP multi-factor enrollment before admins can log in
 require_mfa = false
 # set to true to force Secure cookie attribute, otherwise it is auto-detected based on request
@@ -266,7 +276,7 @@ static_path = "/static"
 # allow_tenant_selection = true
 # Provider api_key values accept `env:VAR_NAME` / `file:/path` references
 # (`api_key = "env:OPENAI_API_KEY"`); never commit literal keys. Startup flags
-# placeholder or short values as warnings (app.config warnings log / --check-config).
+# placeholder or short values as warnings (app.config warnings log / check-config).
 #
 # [[ai.llm_providers]]
 # name = "llm-cloud"
@@ -360,6 +370,32 @@ media_proxy = "auto"
 # x5u_timeout_secs = 5
 # x5u_cache_ttl_secs = 300
 # x5u_max_bytes = 65536
+# RFC 8226 TNAuthList: when the leaf certificate carries the extension it is
+# always parsed and the PASSporT `orig` TN must be covered (one/range entries,
+# or an SPC matching `origid`). Set require_tnauthlist = true to reject chains
+# whose leaf has no TNAuthList extension (static verify_keys cannot satisfy it).
+# require_tnauthlist = false
+# Revocation: "off" (default), "crl" or "ocsp".
+#   "crl"  fetches the CRL named by each verified certificate's CRL
+#          Distribution Points, verifies issuer/signature/freshness and
+#          rejects revoked serials; fails closed when the CRL is missing or
+#          unreachable. crl_allow_hosts must list every allowed CRL host.
+#   "ocsp" POSTs an OCSP request to the responder named by each verified
+#          certificate's Authority Information Access (AIA) extension, verifies
+#          the signed response (issuer or delegated OCSPSigning responder
+#          certificate, CertID issuer hashes, freshness, non-revoked status)
+#          and fails closed on missing/unreachable/stale/revoked/unknown.
+#          ocsp_allow_hosts must list every allowed OCSP responder host.
+# revocation_check = "crl"
+# crl_allow_hosts = ["crl.example.com"]
+# crl_timeout_secs = 5
+# crl_cache_ttl_secs = 300
+# crl_max_bytes = 1048576
+# revocation_check = "ocsp"
+# ocsp_allow_hosts = ["ocsp.example.com"]
+# ocsp_timeout_secs = 5
+# ocsp_cache_ttl_secs = 300
+# ocsp_max_bytes = 65536
 
 # SIPREC (RFC 7865 metadata / RFC 7866 multipart body): expose per-CDR
 # metadata export at GET /api/call-records/{id}/siprec-metadata and configure
@@ -1109,6 +1145,21 @@ subdirs = "daily"  # "none" | "daily" | "hourly"
 #
 # [security.alerts]
 # webhook_url = "https://hooks.example.com/xyz"   # ban/alert notifications
+
+# ── Billing: standalone PBX CDR settlement ────────────────────────────────────
+# Settles completed main-PBX CDRs into the billing ledger (`billing_cdr.source
+# = "pbx"`) even when [campaign] is disabled. `database_url` falls back to
+# `[campaign].database_url` when omitted; with neither configured startup
+# fails. Webhook settings default to the [campaign] values when `webhook_url`
+# is unset. When [campaign].enabled is true without a [billing] section the
+# legacy campaign-driven mount still applies.
+# [billing]
+# enabled = true
+# database_url = "sqlite:///var/lib/rustpbx/billing.db"
+# tenant_id = 1                        # platform tenant for CDRs without metadata tenant_id
+# webhook_url = "https://billing.example.com/hooks/pbx"
+# webhook_secret = "replace-me"
+# webhook_max_attempts = 8
 
 # ── Realtime (AI voice) endpoint presets ──────────────────────────────────────
 # Referenced from the `realtime` call app by name: app params carry

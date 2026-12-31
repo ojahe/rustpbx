@@ -37,6 +37,31 @@
 //! only holds the push side. This keeps the pipeline unit-testable without a
 //! real PeerConnection.
 
+#[cfg(test)]
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+#[cfg(test)]
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+#[cfg(test)]
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use crate::spawn_inherited;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1346,14 +1371,14 @@ mod tests {
             sample_interval_ms: 250, ..Default::default()
         };
         pipe.set_volume_stats(true, config.clone(), None)
-            .unwrap();
+            .must();
         tokio::time::sleep(Duration::from_millis(600)).await;
-        let volume = pipe.volume_summary(Duration::from_secs(2)).unwrap();
+        let volume = pipe.volume_summary(Duration::from_secs(2)).must();
         assert!(volume.sample_count > 0);
         assert_eq!(volume.rms, 0.0);
         assert_eq!(volume.attenuation_dbov, 127, "observed silence is distinct from unavailable PCM");
         pipe.set_volume_stats(false, config, None)
-            .unwrap();
+            .must();
         tokio::time::sleep(Duration::from_millis(40)).await;
         assert!(pipe.volume_summary(Duration::from_secs(2)).is_none());
         // Let a few ticks elapse, then stop and inspect via the shared sender
@@ -1378,12 +1403,12 @@ mod tests {
             let (sender, track, _) = sample_track(MediaKind::Audio, 8);
             // Short playback is padded to a full ptime; EOF silence frames keep
             // the same generated-frame identity (`raw_packet: None`).
-            let audio = crate::audio_source::ToneAudioSource::new(440, Duration::from_millis(5), 8000).unwrap();
+            let audio = crate::audio_source::ToneAudioSource::new(440, Duration::from_millis(5), 8000).must();
             let pipe = EgressPipeline::start_with_gate(sender, codec,
                 EgressSource::Media { audio: Box::new(audio), loop_playback: false, on_end: None },
                 Some(ptime_ms), None, None);
             for _ in 0..3 {
-                let sample = tokio::time::timeout(Duration::from_secs(1), track.recv()).await.unwrap().unwrap();
+                let sample = tokio::time::timeout(Duration::from_secs(1), track.recv()).await.must().must();
                 let MediaSample::Audio(frame) = sample else { panic!("audio expected") };
                 assert!(frame.sequence_number.is_none());
                 assert_eq!(frame.clock_rate, clock_rate);
@@ -1441,7 +1466,7 @@ mod tests {
         // With CNG on, the encoded silence frame must differ from a pure
         // zero-encode: a zero PCMU frame is all 0xFF (μ-law of 0) and any
         // deviation proves non-zero samples reached the encoder.
-        let with_noise = task.next_frame().await.expect("frame").data;
+        let with_noise = task.next_frame().await.must().data;
         let zeros = vec![0u8; with_noise.len()];
         assert_ne!(
             &with_noise[..],
@@ -1461,7 +1486,7 @@ mod tests {
             Some(20), None, None);
         tokio::time::sleep(Duration::from_millis(100)).await;
         for _ in 0..2 {
-            let MediaSample::Audio(frame) = track.recv().await.unwrap() else { panic!("audio expected") };
+            let MediaSample::Audio(frame) = track.recv().await.must() else { panic!("audio expected") };
             assert!(frame.sequence_number.is_none());
             assert_eq!(frame.rtp_timestamp, 0);
             assert!(frame.raw_packet.is_none());
@@ -1521,8 +1546,8 @@ mod tests {
             transcode_sid_silence_pending: false,
         };
 
-        pcm_tx.try_send(vec![2_000i16; spf]).unwrap();
-        let speech = task.next_frame().await.expect("speech frame");
+        pcm_tx.try_send(vec![2_000i16; spf]).must();
+        let speech = task.next_frame().await.must();
 
         let mut ref_enc = create_encoder(CodecType::PCMU);
         let digital_ref: Bytes = ref_enc.encode(&vec![0i16; spf]).into();
@@ -1532,7 +1557,7 @@ mod tests {
         );
 
         // No more PCM queued → live underrun (sender still alive).
-        let gap = task.next_frame().await.expect("underrun frame");
+        let gap = task.next_frame().await.must();
         assert_eq!(
             gap.data, digital_ref,
             "live underrun must match digital-silence encode, not CNG"
@@ -1543,15 +1568,15 @@ mod tests {
         );
 
         // Resume with another chunk — still Media, still contiguous cadence.
-        pcm_tx.try_send(vec![3_000i16; spf]).unwrap();
-        let resume = task.next_frame().await.expect("resumed speech");
+        pcm_tx.try_send(vec![3_000i16; spf]).must();
+        let resume = task.next_frame().await.must();
         assert_ne!(resume.data, digital_ref);
         assert!(gap.sequence_number.is_none());
         assert!(resume.sequence_number.is_none());
 
         // Separate sanity: Silence+CNG is distinguishable from digital silence.
         task.source = EgressSource::Silence;
-        let cng = task.next_frame().await.expect("cng frame");
+        let cng = task.next_frame().await.must();
         assert_ne!(
             cng.data, digital_ref,
             "sanity: EgressSource::Silence with CNG must not equal digital silence"
@@ -1618,17 +1643,17 @@ mod tests {
             source_addr: None,
         });
         for tag in [0x11u8, 0x22, 0x33] {
-            inj_tx.try_send(mk(tag)).unwrap();
+            inj_tx.try_send(mk(tag)).must();
         }
 
-        let frame = task.next_frame().await.expect("shed tick emits a frame");
+        let frame = task.next_frame().await.must();
         assert!(
             frame.data.iter().all(|&b| b == 0x33),
             "the newest queued frame must win: {:02x?}",
             &frame.data[..4]
         );
         // The channel is drained: the next tick emits silence.
-        let silence = task.next_frame().await.expect("post-drain tick");
+        let silence = task.next_frame().await.must();
         let mut ref_enc = create_encoder(CodecType::PCMU);
         let expected: Bytes = ref_enc.encode(&vec![0i16; spf]).into();
         assert_eq!(silence.data, expected);
@@ -1682,7 +1707,7 @@ mod tests {
 
         let mut ref_enc = create_encoder(CodecType::PCMU);
         let digital_ref: Bytes = ref_enc.encode(&vec![0i16; spf]).into();
-        let gap = task.next_frame().await.expect("inject underrun frame");
+        let gap = task.next_frame().await.must();
         assert_eq!(
             gap.data, digital_ref,
             "Inject underrun must match digital-silence encode, not CNG"
@@ -1701,13 +1726,13 @@ mod tests {
             raw_packet: None,
             source_addr: None,
         };
-        inj_tx.try_send(MediaSample::Audio(injected.clone())).unwrap();
-        let speech = task.next_frame().await.unwrap();
+        inj_tx.try_send(MediaSample::Audio(injected.clone())).must();
+        let speech = task.next_frame().await.must();
         assert_eq!(speech.data, injected.data);
         assert!(speech.marker);
         assert!(speech.sequence_number.is_none());
 
-        let underrun = task.next_frame().await.unwrap();
+        let underrun = task.next_frame().await.must();
         assert_eq!(underrun.data, digital_ref);
         assert!(underrun.sequence_number.is_none());
 
@@ -1715,13 +1740,13 @@ mod tests {
             rtp_timestamp: 1_000_160,
             sequence_number: Some(5001),
             ..injected.clone()
-        })).unwrap();
-        let resumed = task.next_frame().await.unwrap();
+        })).must();
+        let resumed = task.next_frame().await.must();
         assert_eq!(resumed.data, injected.data);
         assert!(resumed.sequence_number.is_none());
 
         task.source = EgressSource::Silence;
-        let after = task.next_frame().await.unwrap();
+        let after = task.next_frame().await.must();
         assert!(after.sequence_number.is_none());
     }
 
@@ -1781,15 +1806,15 @@ mod tests {
 
         // Half a ptime of loud samples — old code would pad with zeros and
         // emit a mixed frame (pop). New code holds and underruns instead.
-        pcm_tx.try_send(vec![10_000i16; 80]).unwrap();
-        let first = task.next_frame().await.expect("held → underrun silence");
+        pcm_tx.try_send(vec![10_000i16; 80]).must();
+        let first = task.next_frame().await.must();
         assert_eq!(
             first.data, digital_ref,
             "partial chunk must not produce a padded speech frame"
         );
 
-        pcm_tx.try_send(vec![10_000i16; 80]).unwrap();
-        let second = task.next_frame().await.expect("completed frame");
+        pcm_tx.try_send(vec![10_000i16; 80]).must();
+        let second = task.next_frame().await.must();
         assert_ne!(
             second.data, digital_ref,
             "once a full ptime is buffered, speech must go out"
@@ -1814,7 +1839,7 @@ mod tests {
             on_end: None,
         })
         .await
-        .unwrap();
+        .must();
         tokio::time::sleep(Duration::from_millis(50)).await;
         pipe.stop();
     }
@@ -1843,12 +1868,12 @@ mod tests {
             on_end: None,
         })
         .await
-        .unwrap();
+        .must();
 
         let first = tokio::time::timeout(Duration::from_secs(1), track.recv())
             .await
-            .expect("first playback frame timeout")
-            .expect("first playback frame");
+            .must()
+            .must();
         let MediaSample::Audio(first) = first else {
             panic!("expected audio");
         };
@@ -1859,8 +1884,8 @@ mod tests {
 
         let second = tokio::time::timeout(Duration::from_secs(1), track.recv())
             .await
-            .expect("second playback frame timeout")
-            .expect("second playback frame");
+            .must()
+            .must();
         let MediaSample::Audio(second) = second else {
             panic!("expected audio");
         };
@@ -1873,7 +1898,7 @@ mod tests {
             on_arm_failed: None,
         })
         .await
-        .unwrap();
+        .must();
         tokio::time::sleep(Duration::from_millis(80)).await;
         pipe.set_source(EgressSource::Media {
             audio: Box::new(LoopingBeep { rate: 8000, pos: 0 }),
@@ -1881,11 +1906,11 @@ mod tests {
             on_end: None,
         })
         .await
-        .unwrap();
+        .must();
         let third = tokio::time::timeout(Duration::from_secs(1), track.recv())
             .await
-            .expect("next playback frame timeout")
-            .expect("next playback frame");
+            .must()
+            .must();
         let MediaSample::Audio(third) = third else {
             panic!("expected audio");
         };
@@ -1958,7 +1983,7 @@ mod tests {
             on_end: None,
         })
         .await
-        .unwrap();
+        .must();
 
         // Drain until the media source is definitely being read (consumed > 0),
         // then observe how many source samples 8 more frames consume.
@@ -2022,7 +2047,7 @@ mod tests {
             transcode_in_dtx: false,
             transcode_sid_silence_pending: false,
         };
-        let f = task.next_frame().await.expect("silence yields a frame");
+        let f = task.next_frame().await.must();
         assert_eq!(f.clock_rate, 8000);
         assert_eq!(f.payload_type, Some(0));
         assert!(
@@ -2045,7 +2070,7 @@ mod tests {
                 rtp_timestamp: i * 960,
                 clock_rate: 48_000,
                 ..Default::default()
-            })).unwrap();
+            })).must();
         }
         let pipeline = EgressPipeline::start_with_gate(
             sender, pcmu_codec(), EgressSource::Silence, Some(20),
@@ -2058,7 +2083,7 @@ mod tests {
             source_audio_payload_type: 111,
             source_dtmf_payload_types: vec![101],
             primed: false,
-        }).await.unwrap();
+        }).await.must();
         assert!(tokio::time::timeout(Duration::from_millis(100), output_track.recv()).await.is_err(),
             "pre-connection audio must not be replayed to the newly connected peer");
 
@@ -2074,13 +2099,13 @@ mod tests {
                 rtp_timestamp: (64 + idx) * 960,
                 clock_rate: 48_000,
                 ..Default::default()
-            })).unwrap();
+            })).must();
         }
         let mut decoder = audio_codec::create_decoder(CodecType::PCMU);
         let mut saw_speech = false;
         for _ in 0..4 {
             let MediaSample::Audio(frame) = tokio::time::timeout(Duration::from_millis(500), output_track.recv())
-                .await.expect("new speech must be forwarded without the queued 1.28-second delay").unwrap()
+                .await.must().must()
             else { panic!("expected audio"); };
             assert_eq!(frame.payload_type, Some(0));
             let decoded = decoder.decode(&frame.data);
@@ -2120,10 +2145,10 @@ mod tests {
         };
         peer_sender
             .try_send(MediaSample::Audio(dtmf(960, false)))
-            .unwrap();
+            .must();
         peer_sender
             .try_send(MediaSample::Audio(dtmf(4800, true)))
-            .unwrap();
+            .must();
 
         let mut opus_encoder = create_encoder(CodecType::Opus);
         let opus = opus_encoder.encode(&vec![0i16; 960]);
@@ -2142,7 +2167,7 @@ mod tests {
                     opus,
                 )),
             }))
-            .unwrap();
+            .must();
 
         let codec = pcmu_codec();
         let spf = pcm_samples_per_frame(codec.codec, Duration::from_millis(20));
@@ -2166,7 +2191,7 @@ mod tests {
                 source_dtmf_payload_types: vec![101],
                 primed: true,
             },
-            resampler: Some(BoxedResampler::new(48_000, 8000).expect("valid sample rates")),
+            resampler: Some(BoxedResampler::new(48_000, 8000).must()),
             ptime: Duration::from_millis(20),
             gate: None,
             marker_pending: false,
@@ -2183,16 +2208,16 @@ mod tests {
             transcode_sid_silence_pending: false,
         };
 
-        let first = task.next_frame().await.expect("first DTMF frame");
-        let second = task.next_frame().await.expect("second DTMF frame");
-        let audio = task.next_frame().await.expect("transcoded audio frame");
+        let first = task.next_frame().await.must();
+        let second = task.next_frame().await.must();
+        let audio = task.next_frame().await.must();
 
         // DTMF keeps peer identity until the sender maps it as a packet,
         // scaling both timestamp and duration to the destination clock.
         assert_eq!(first.sequence_number, Some(300));
         assert_eq!(second.sequence_number, Some(302));
-        assert_eq!(first.raw_packet.as_ref().unwrap().header.ssrc, 0xB);
-        assert_eq!(second.raw_packet.as_ref().unwrap().header.sequence_number, 302);
+        assert_eq!(first.raw_packet.as_ref().must().header.ssrc, 0xB);
+        assert_eq!(second.raw_packet.as_ref().must().header.sequence_number, 302);
         assert!(audio.raw_packet.is_none(), "transcoded RTP must become frame behavior");
         assert!(audio.sequence_number.is_none(), "generated audio is numbered by rustrtc");
         assert_eq!(first.payload_type, Some(101));
@@ -2213,15 +2238,15 @@ mod tests {
 
         // Hold the consumer back: retain packet identity and generated ptime
         // in queue order for assignment by the sender.
-        peer_sender.try_send_audio(dtmf(960, false)).unwrap();
-        peer_sender.try_send_audio(dtmf(4800, true)).unwrap();
+        peer_sender.try_send_audio(dtmf(960, false)).must();
+        peer_sender.try_send_audio(dtmf(4800, true)).must();
         let (cmd_tx, cmd_rx) = mpsc::channel(4);
         let cancel = CancellationToken::new();
         let run = tokio::spawn(task.run(cmd_rx, Duration::from_millis(20), cancel.clone()));
         tokio::time::sleep(Duration::from_millis(65)).await;
-        let first = output_track.recv_audio().await.unwrap();
-        let second = output_track.recv_audio().await.unwrap();
-        let audio = output_track.recv_audio().await.unwrap();
+        let first = output_track.recv_audio().await.must();
+        let second = output_track.recv_audio().await.must();
+        let audio = output_track.recv_audio().await.must();
         assert_eq!(first.sequence_number, Some(300));
         assert_eq!(second.sequence_number, Some(302), "source packet loss stays visible");
         assert_eq!(second.rtp_timestamp, first.rtp_timestamp, "DTMF event time stays fixed");
@@ -2236,12 +2261,12 @@ mod tests {
             options: RtpRewriteBridgeOptions::default(),
             routes: Vec::new(),
             on_arm_failed: None,
-        }, None, completed)).await.unwrap();
-        ack.await.unwrap();
+        }, None, completed)).await.must();
+        ack.await.must();
         assert!(tokio::time::timeout(Duration::from_millis(40), output_track.recv()).await.is_err(),
             "switch acknowledgement must discard queued playback and park the producer");
         cancel.cancel();
-        run.await.unwrap();
+        run.await.must();
         peer_pc.close();
     }
 
@@ -2307,7 +2332,7 @@ mod tests {
         let f = task
             .next_frame()
             .await
-            .expect("EOF media yields silence frame");
+            .must();
         assert!(matches!(task.source, EgressSource::Silence));
         assert!(!f.data.is_empty());
     }
@@ -2537,7 +2562,7 @@ mod tests {
                 audio: Box::new(FiniteSource { frames_left: 1 }),
                 loop_playback: false,
                 on_end: Some(Arc::new(move |interrupted| {
-                    end_tx.send(interrupted).unwrap();
+                    end_tx.send(interrupted).must();
                 })),
             },
             resampler: None,
@@ -2565,13 +2590,13 @@ mod tests {
             .into();
 
         // Tick 1: the only real frame.
-        let f = task.next_frame().await.expect("speech frame");
+        let f = task.next_frame().await.must();
         assert_eq!(f.data, speech_ref, "first tick must carry the source audio");
 
         // Ticks 2..tail: the grace tail streams silence, completion not yet
         // fired.
         for _ in 0..tail - 1 {
-            let f = task.next_frame().await.expect("tail frame");
+            let f = task.next_frame().await.must();
             assert_eq!(f.data, silence_ref, "tail ticks must emit silence");
             assert!(
                 matches!(task.source, EgressSource::Media { .. }),
@@ -2585,7 +2610,7 @@ mod tests {
 
         // Tail expiry: on_end(false) fires exactly once and Media drains to
         // Silence.
-        let f = task.next_frame().await.expect("tail expiry frame");
+        let f = task.next_frame().await.must();
         assert!(matches!(task.source, EgressSource::Silence));
         assert_eq!(f.data, silence_ref);
         assert_eq!(
@@ -2611,28 +2636,28 @@ mod tests {
             audio: Box::new(FiniteSource { frames_left: 1 }),
             loop_playback: false,
             on_end: Some(Arc::new(move |interrupted| {
-                end_tx.send(interrupted).unwrap();
+                end_tx.send(interrupted).must();
             })),
         })
         .await
-        .unwrap();
+        .must();
 
         // Drain the real frame plus one tail frame (default tail ≫ 1 tick),
         // then switch away mid-tail.
         let _ = tokio::time::timeout(Duration::from_millis(500), track.recv())
             .await
-            .expect("speech frame")
-            .expect("sample");
+            .must()
+            .must();
         let _ = tokio::time::timeout(Duration::from_millis(500), track.recv())
             .await
-            .expect("first tail frame")
-            .expect("sample");
+            .must()
+            .must();
 
-        pipe.set_source(EgressSource::Silence).await.unwrap();
+        pipe.set_source(EgressSource::Silence).await.must();
         let interrupted = tokio::time::timeout(Duration::from_millis(500), end_rx.recv())
             .await
-            .expect("on_end fired promptly on switch")
-            .expect("callback sent");
+            .must()
+            .must();
         assert!(
             interrupted,
             "switch during tail must report interrupted=true, not natural EOF"
@@ -2748,7 +2773,7 @@ mod transcode_drain_tests {
                     source_addr: None,
                     raw_packet: None,
                 }))
-                .expect("ring holds all frames");
+                .must();
         }
         assert_eq!(in_sender.drop_count(), 0, "input ring sized to fit");
 
@@ -2780,11 +2805,11 @@ mod transcode_drain_tests {
         for i in 0..100u16 {
             in_sender
                 .try_send(pcmu_frame(20, i as u32 * 160, i))
-                .expect("ring holds all frames");
+                .must();
         }
         let mut task = make_transcode_task(out_sender, in_track, pcma_codec());
         for _ in 0..100 {
-            let frame = task.next_frame().await.expect("frame expected");
+            let frame = task.next_frame().await.must();
             assert_eq!(frame.data.len(), 160);
             assert!(frame.sequence_number.is_none());
             assert!(frame.raw_packet.is_none());
@@ -2804,15 +2829,15 @@ mod transcode_drain_tests {
         let mut task = make_transcode_task(out_sender, in_track, pcma_codec());
         // Each tick after the initial buffer fill consumes one 20 ms frame.
         for i in 0..6u16 {
-            in_sender.try_send(pcmu_frame(30, i as u32 * 240, i)).unwrap();
-            let frame = task.next_frame().await.expect("frame while peer alive");
+            in_sender.try_send(pcmu_frame(30, i as u32 * 240, i)).must();
+            let frame = task.next_frame().await.must();
             assert_eq!(frame.data.len(), 160);
         }
         // Queues drained: tick 0 prebuffered (240 < 320), ticks 1..=5 emitted
         // 5 frames (leaving 640 samples = 4 × 20 ms frames) — 4 flush ticks
         // drain all remaining PCM.
         for _ in 0..4 {
-            let frame = task.next_frame().await.expect("carry flush tick");
+            let frame = task.next_frame().await.must();
             assert_eq!(frame.data.len(), 160);
         }
         // 6 × 30 ms = 180 ms = 1440 samples = exactly 9 × 20 ms frames.
@@ -2831,7 +2856,7 @@ mod transcode_drain_tests {
         for i in 0..64u16 {
             in_sender
                 .try_send(pcmu_frame(30, i as u32 * 240, i))
-                .expect("ring holds all frames");
+                .must();
         }
         let mut task = make_transcode_task(out_sender, in_track, pcma_codec());
         for _ in 0..64 {
@@ -2886,18 +2911,18 @@ mod transcode_drain_tests {
         let mut task = make_transcode_task(out_sender, in_track, pcma_codec());
 
         // Tick 1 pops a1 + a2 (160 samples) via drain, hits the DTMF frame, emits it.
-        let first = task.next_frame().await.expect("dtmf tick");
+        let first = task.next_frame().await.must();
         assert_eq!(first.payload_type, Some(101), "DTMF frame emitted on its tick");
         assert!(first.raw_packet.is_some(), "mid-drain DTMF keeps packet behavior");
 
         // Tick 2 drains a3 + a4 (400 samples >= 320 prebuffer -> arms) and emits
         // one full 20 ms frame; tick 3 emits the second full 20 ms frame, leaving
         // the 80-sample tail carried for future audio.
-        let second = task.next_frame().await.expect("audio tick after dtmf");
+        let second = task.next_frame().await.must();
         assert_eq!(second.payload_type, Some(8));
         assert!(second.raw_packet.is_none(), "transcoded audio uses frame behavior");
         assert_eq!(second.data.len(), 160);
-        let third = task.next_frame().await.expect("second audio tick after dtmf");
+        let third = task.next_frame().await.must();
         assert_eq!(third.payload_type, Some(8));
         assert_eq!(third.data.len(), 160);
 
@@ -2921,8 +2946,8 @@ mod transcode_drain_tests {
             "timeout before first audio must skip the tick"
         );
 
-        in_sender.try_send(pcmu_frame(20, 0, 0)).unwrap();
-        let first = task.next_frame().await.expect("first audio primes");
+        in_sender.try_send(pcmu_frame(20, 0, 0)).must();
+        let first = task.next_frame().await.must();
         assert_eq!(first.payload_type, Some(8));
         assert!(matches!(
             task.source,
@@ -2932,19 +2957,19 @@ mod transcode_drain_tests {
         assert_eq!(task.transcode_pending.len(), 160);
 
         // Second frame arms the prebuffer and emits the first real frame.
-        in_sender.try_send(pcmu_frame(20, 160, 1)).unwrap();
-        let second = task.next_frame().await.expect("second audio arms");
+        in_sender.try_send(pcmu_frame(20, 160, 1)).must();
+        let second = task.next_frame().await.must();
         assert_eq!(second.payload_type, Some(8));
         assert!(task.transcode_armed);
         assert_eq!(task.transcode_pending.len(), 160);
 
         // Next tick flushes the remaining buffered frame; the following empty
         // tick emits silence (never None — the paced stream must not gap).
-        let third = task.next_frame().await.expect("flush buffered frame");
+        let third = task.next_frame().await.must();
         assert_eq!(third.payload_type, Some(8));
         assert_eq!(task.transcode_pending.len(), 0);
 
-        let silence = task.next_frame().await.expect("post-primed silence");
+        let silence = task.next_frame().await.must();
         assert_eq!(silence.payload_type, Some(8));
         assert_eq!(task.transcode_pending.len(), 0);
     }
@@ -2978,16 +3003,16 @@ mod transcode_drain_tests {
                     source_addr: None,
                     raw_packet: None,
                 }))
-                .unwrap();
+                .must();
 
-            let frame = task.next_frame().await.expect("paced frame");
+            let frame = task.next_frame().await.must();
             assert_eq!(frame.data.len(), 160, "one full 20 ms PCMA frame");
             if i == 3 {
                 emitted.push(pcma_dec.decode(&frame.data));
             }
         }
         // Flush the second buffered 20 ms frame.
-        let flush = task.next_frame().await.expect("flush second frame");
+        let flush = task.next_frame().await.must();
         assert_eq!(flush.data.len(), 160);
         emitted.push(pcma_dec.decode(&flush.data));
 
@@ -3065,7 +3090,7 @@ mod transcode_dtx_tests {
         let src_sample_rate = decoder.sample_rate();
         let dst_sample_rate = dst.codec.samplerate();
         let resampler = (src_sample_rate != dst_sample_rate)
-            .then(|| BoxedResampler::new(src_sample_rate as usize, dst_sample_rate as usize).unwrap());
+            .then(|| BoxedResampler::new(src_sample_rate as usize, dst_sample_rate as usize).must());
         EgressTask {
             identity: None,
             last_pacing_warn: None,
@@ -3143,8 +3168,8 @@ mod transcode_dtx_tests {
         // fell into `else` → `build_dtmf_frame` and was sent as PT 101 DTMF!
         in_sender
             .try_send(raw_audio_sample(13, 1, 160, 8000, vec![0x05, 0x0A, 0x00, 0xA0]))
-            .unwrap();
-        let frame = task.next_frame().await.expect("CN primes and emits silence");
+            .must();
+        let frame = task.next_frame().await.must();
         assert_eq!(frame.payload_type, Some(0), "PT 13 CN must emit audio silence, never PT 101 DTMF");
         assert_eq!(frame.data, pcmu_silence);
         assert!(task.transcode_in_dtx);
@@ -3154,14 +3179,14 @@ mod transcode_dtx_tests {
         let speech = create_encoder(CodecType::G729).encode(&sine_pcm(8000, 160, 440.0));
         in_sender
             .try_send(raw_audio_sample(13, 2, 320, 8000, vec![40]))
-            .unwrap();
+            .must();
         in_sender
             .try_send(raw_audio_sample(18, 3, 480, 8000, speech.clone()))
-            .unwrap();
+            .must();
         in_sender
             .try_send(raw_audio_sample(18, 4, 640, 8000, speech.clone()))
-            .unwrap();
-        let resumed = task.next_frame().await.expect("resumed speech after CN");
+            .must();
+        let resumed = task.next_frame().await.must();
         assert_eq!(resumed.payload_type, Some(0));
         assert_ne!(resumed.data, pcmu_silence, "queued speech behind CN must decode on this tick");
         assert!(!task.transcode_in_dtx);
@@ -3171,11 +3196,11 @@ mod transcode_dtx_tests {
         // must be ignored rather than re-tagged as PT 101 DTMF.
         in_sender
             .try_send(raw_audio_sample(0, 5, 800, 8000, vec![0x7f; 160]))
-            .unwrap();
+            .must();
         in_sender
             .try_send(raw_audio_sample(99, 6, 960, 8000, vec![1, 0x8a, 0, 160]))
-            .unwrap();
-        let after_unknown = task.next_frame().await.expect("buffered speech frame");
+            .must();
+        let after_unknown = task.next_frame().await.must();
         assert_eq!(after_unknown.payload_type, Some(0), "unknown PTs must never spoof DTMF");
         assert_ne!(after_unknown.data, pcmu_silence);
     }
@@ -3203,9 +3228,9 @@ mod transcode_dtx_tests {
         let pcmu_silence: Bytes = create_encoder(CodecType::PCMU).encode(&vec![0i16; 160]).into();
 
         // Prime + arm with 2 speech frames.
-        in_sender.try_send(raw_audio_sample(18, 1, 160, 8000, speech_a.clone())).unwrap();
-        in_sender.try_send(raw_audio_sample(18, 2, 320, 8000, speech_a.clone())).unwrap();
-        let f1 = task.next_frame().await.expect("first speech");
+        in_sender.try_send(raw_audio_sample(18, 1, 160, 8000, speech_a.clone())).must();
+        in_sender.try_send(raw_audio_sample(18, 2, 320, 8000, speech_a.clone())).must();
+        let f1 = task.next_frame().await.must();
         assert_ne!(f1.data, pcmu_silence);
         assert!(task.transcode_armed);
         assert_eq!(task.transcode_pending.len(), 160);
@@ -3213,19 +3238,19 @@ mod transcode_dtx_tests {
         // Send 22-byte mixed packet (20 ms speech + 2 B SID) and enter DTX.
         let mut mixed_22 = speech_b.clone();
         mixed_22.extend_from_slice(&[0x12, 0x34]);
-        in_sender.try_send(raw_audio_sample(18, 3, 480, 8000, mixed_22)).unwrap();
+        in_sender.try_send(raw_audio_sample(18, 3, 480, 8000, mixed_22)).must();
 
-        let f2 = task.next_frame().await.expect("buffered speech");
+        let f2 = task.next_frame().await.must();
         assert_ne!(f2.data, pcmu_silence);
         assert!(task.transcode_in_dtx);
         assert_eq!(task.transcode_pending.len(), 160, "SID CNG must not add 80 samples");
 
-        let f3 = task.next_frame().await.expect("mixed packet speech");
+        let f3 = task.next_frame().await.must();
         assert_ne!(f3.data, pcmu_silence);
         assert_eq!(task.transcode_pending.len(), 0, "no stranded 80-sample SID tail");
 
         // Next tick transitions to pure silence and resets transcode_armed.
-        let sil1 = task.next_frame().await.expect("DTX silence 1");
+        let sil1 = task.next_frame().await.must();
         assert_eq!(sil1.data, pcmu_silence);
         assert!(!task.transcode_armed, "DTX silence must reset jitter prebuffer");
 
@@ -3233,8 +3258,8 @@ mod transcode_dtx_tests {
         for seq in 4..8u16 {
             in_sender
                 .try_send(raw_audio_sample(18, seq, u32::from(seq) * 800, 8000, vec![0x12, 0x34]))
-                .unwrap();
-            let sil = task.next_frame().await.expect("SID tick must remain pure silence");
+                .must();
+            let sil = task.next_frame().await.must();
             assert_eq!(sil.data, pcmu_silence, "standalone SID must not emit g729-sys CNG");
             assert_eq!(task.transcode_pending.len(), 0);
             assert!(task.transcode_in_dtx);
@@ -3242,15 +3267,15 @@ mod transcode_dtx_tests {
 
         // Speech resumes: 1st packet prebuffers (transcode_armed was reset),
         // 2nd packet re-arms and emits clean speech with zero 10 ms shift.
-        in_sender.try_send(raw_audio_sample(18, 8, 8000, 8000, speech_a.clone())).unwrap();
-        let prebuf = task.next_frame().await.expect("prebuffer tick on resume");
+        in_sender.try_send(raw_audio_sample(18, 8, 8000, 8000, speech_a.clone())).must();
+        let prebuf = task.next_frame().await.must();
         assert_eq!(prebuf.data, pcmu_silence);
         assert!(!task.transcode_armed);
         assert!(!task.transcode_in_dtx);
         assert_eq!(task.transcode_pending.len(), 160);
 
-        in_sender.try_send(raw_audio_sample(18, 9, 8160, 8000, speech_b)).unwrap();
-        let resumed = task.next_frame().await.expect("re-armed speech");
+        in_sender.try_send(raw_audio_sample(18, 9, 8160, 8000, speech_b)).must();
+        let resumed = task.next_frame().await.must();
         assert_ne!(resumed.data, pcmu_silence);
         assert!(task.transcode_armed);
         assert_eq!(task.transcode_pending.len(), 160);
@@ -3278,8 +3303,8 @@ mod transcode_dtx_tests {
         mixed_12.extend_from_slice(&[0x12, 0x34]);
 
         // Case 1: Single 12 B utterance while unarmed must flush immediately.
-        in_sender.try_send(raw_audio_sample(18, 1, 160, 8000, mixed_12.clone())).unwrap();
-        let frame = task.next_frame().await.expect("12 B utterance must flush");
+        in_sender.try_send(raw_audio_sample(18, 1, 160, 8000, mixed_12.clone())).must();
+        let frame = task.next_frame().await.must();
         let decoded = create_decoder(CodecType::PCMU).decode(&frame.data);
         assert_eq!(decoded.len(), 160);
         assert!(decoded[..80].iter().any(|&s| s.unsigned_abs() > 100), "first 10 ms must be speech");
@@ -3290,10 +3315,10 @@ mod transcode_dtx_tests {
         // Case 2: 12 B (10 ms speech + 2 B SID) followed immediately in the same
         // drain by 20 B speech preserves the 10 ms SID silence gap and stays
         // 20 ms aligned (80 speech + 80 silence + 160 speech = 320 = 2 frames).
-        in_sender.try_send(raw_audio_sample(18, 2, 320, 8000, mixed_12)).unwrap();
-        in_sender.try_send(raw_audio_sample(18, 3, 480, 8000, speech_20)).unwrap();
-        let first = task.next_frame().await.expect("12 B + 10 ms SID frame");
-        let second = task.next_frame().await.expect("following 20 B speech frame");
+        in_sender.try_send(raw_audio_sample(18, 2, 320, 8000, mixed_12)).must();
+        in_sender.try_send(raw_audio_sample(18, 3, 480, 8000, speech_20)).must();
+        let first = task.next_frame().await.must();
+        let second = task.next_frame().await.must();
         let d1 = create_decoder(CodecType::PCMU).decode(&first.data);
         let d2 = create_decoder(CodecType::PCMU).decode(&second.data);
         assert!(d1[..80].iter().any(|&s| s.unsigned_abs() > 100));
@@ -3324,24 +3349,24 @@ mod transcode_dtx_tests {
         let pcmu_silence: Bytes = create_encoder(CodecType::PCMU).encode(&vec![0i16; 160]).into();
 
         // Malformed short Opus packets before priming must be ignored (stay unprimed).
-        in_sender.try_send(raw_audio_sample(111, 1, 960, 48_000, vec![0xFA])).unwrap();
-        in_sender.try_send(raw_audio_sample(111, 2, 1920, 48_000, vec![0xFB, 7])).unwrap();
+        in_sender.try_send(raw_audio_sample(111, 1, 960, 48_000, vec![0xFA])).must();
+        in_sender.try_send(raw_audio_sample(111, 2, 1920, 48_000, vec![0xFB, 7])).must();
         assert!(task.next_frame().await.is_none(), "malformed Opus must not prime");
 
         // Prime + arm with 2 active Opus speech frames.
-        in_sender.try_send(raw_audio_sample(111, 3, 2880, 48_000, speech1.clone())).unwrap();
-        in_sender.try_send(raw_audio_sample(111, 4, 3840, 48_000, speech2.clone())).unwrap();
-        let f1 = task.next_frame().await.expect("speech1");
+        in_sender.try_send(raw_audio_sample(111, 3, 2880, 48_000, speech1.clone())).must();
+        in_sender.try_send(raw_audio_sample(111, 4, 3840, 48_000, speech2.clone())).must();
+        let f1 = task.next_frame().await.must();
         assert_ne!(f1.data, pcmu_silence);
         assert!(task.transcode_armed);
 
         // Enter Opus DTX with a flipped stereo bit in the 1-byte TOC marker.
         let marker = [speech2[0] & !3];
         let flipped_marker = [marker[0] ^ 0x04];
-        in_sender.try_send(raw_audio_sample(111, 5, 4800, 48_000, flipped_marker.to_vec())).unwrap();
+        in_sender.try_send(raw_audio_sample(111, 5, 4800, 48_000, flipped_marker.to_vec())).must();
 
         // Drain the buffered speech2 frame first.
-        let f2 = task.next_frame().await.expect("speech2");
+        let f2 = task.next_frame().await.must();
         assert_ne!(f2.data, pcmu_silence);
         assert!(task.transcode_in_dtx);
         assert_eq!(task.transcode_pending.len(), 0);
@@ -3355,8 +3380,8 @@ mod transcode_dtx_tests {
         ] {
             in_sender
                 .try_send(raw_audio_sample(111, seq, u32::from(seq) * 19_200, 48_000, dtx))
-                .unwrap();
-            let sil = task.next_frame().await.expect("Opus DTX silence");
+                .must();
+            let sil = task.next_frame().await.must();
             assert_eq!(sil.data, pcmu_silence, "Opus DTX must emit clean silence, not PLC");
             assert_eq!(task.transcode_pending.len(), 0);
             assert!(!task.transcode_armed);
@@ -3370,9 +3395,9 @@ mod transcode_dtx_tests {
         }
 
         // Resumed speech clears DTX and produces audio once prebuffer re-arms.
-        in_sender.try_send(raw_audio_sample(111, 9, 200_000, 48_000, resumed_pkt.clone())).unwrap();
-        in_sender.try_send(raw_audio_sample(111, 10, 200_960, 48_000, resumed_pkt)).unwrap();
-        let resumed = task.next_frame().await.expect("resumed Opus speech");
+        in_sender.try_send(raw_audio_sample(111, 9, 200_000, 48_000, resumed_pkt.clone())).must();
+        in_sender.try_send(raw_audio_sample(111, 10, 200_960, 48_000, resumed_pkt)).must();
+        let resumed = task.next_frame().await.must();
         assert_ne!(resumed.data, pcmu_silence);
         assert!(!task.transcode_in_dtx);
         assert!(task.transcode_armed);
@@ -3425,7 +3450,7 @@ mod transcode_dtx_tests {
             for (idx, (pt, data)) in queued_packets.into_iter().enumerate() {
                 peer_sender
                     .try_send(raw_audio_sample(pt, idx as u16, idx as u32 * 160, clock, data))
-                    .unwrap();
+                    .must();
             }
             let pipeline = EgressPipeline::start_with_gate(
                 sender,
@@ -3446,13 +3471,13 @@ mod transcode_dtx_tests {
                     primed: false,
                 })
                 .await
-                .unwrap();
+                .must();
 
             let MediaSample::Audio(frame) =
                 tokio::time::timeout(Duration::from_millis(200), output_track.recv())
                     .await
                     .unwrap_or_else(|_| panic!("{label}: egress went dark instead of pacing DTX silence"))
-                    .unwrap()
+                    .must()
             else {
                 panic!("expected audio frame");
             };
@@ -3480,19 +3505,19 @@ mod transcode_dtx_tests {
         let mut mixed_12 = speech[..10].to_vec();
         mixed_12.extend_from_slice(&[0x12, 0x34]);
 
-        in_sender.try_send(raw_audio_sample(18, 1, 160, 8000, speech.clone())).unwrap();
-        in_sender.try_send(raw_audio_sample(18, 2, 320, 8000, mixed_12)).unwrap();
+        in_sender.try_send(raw_audio_sample(18, 1, 160, 8000, speech.clone())).must();
+        in_sender.try_send(raw_audio_sample(18, 2, 320, 8000, mixed_12)).must();
 
         // Drain 20 ms speech + 10 ms speech (padded to 20 ms) → 2 Opus frames, 0 pending.
-        let f1 = task.next_frame().await.expect("first 20 ms Opus frame");
-        let f2 = task.next_frame().await.expect("flushed 10 ms + silence Opus frame");
+        let f1 = task.next_frame().await.must();
+        let f2 = task.next_frame().await.must();
         assert_eq!(f1.payload_type, Some(111));
         assert_eq!(f2.payload_type, Some(111));
         assert_eq!(task.transcode_pending.len(), 0);
         assert!(task.transcode_in_dtx);
         assert!(!task.transcode_armed);
         // Resampler history was reset on DTX: resampling silence next emits all zeros.
-        let flushed = task.resampler.as_mut().unwrap().resample(&[0i16; 80]);
+        let flushed = task.resampler.as_mut().must().resample(&[0i16; 80]);
         assert!(flushed.iter().all(|&s| s == 0), "FIR resampler history must be reset on DTX");
     }
 }

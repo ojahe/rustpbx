@@ -319,6 +319,29 @@ pub enum SipFlowConfig {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::SipFlowConfig;
 
     #[test]
@@ -330,7 +353,7 @@ mod tests {
             "endpoint": "http://127.0.0.1:9000",
             "root": "sipflow"
         }))
-        .expect("s3 upload config");
+        .must();
         assert_eq!(config.media_bucket(), Some("recordings"));
         assert_eq!(
             config.signaling_bucket(),
@@ -349,7 +372,7 @@ mod tests {
             "endpoint": "http://127.0.0.1:9000",
             "root": "sipflow"
         }))
-        .expect("s3 upload config");
+        .must();
         assert_eq!(config.media_bucket(), Some("recordings"));
         assert_eq!(config.signaling_bucket(), Some("recordings-signaling"));
     }
@@ -364,7 +387,7 @@ mod tests {
             "endpoint": "http://127.0.0.1:9000",
             "root": "sipflow"
         }))
-        .expect("s3 upload config");
+        .must();
         assert_eq!(
             config.signaling_bucket(),
             Some("recordings"),
@@ -378,7 +401,7 @@ mod tests {
             "type": "http",
             "url": "http://gift/upload"
         }))
-        .expect("http upload config");
+        .must();
         assert_eq!(config.signaling_http_url(), Some("http://gift/upload"));
 
         let config: super::SipFlowUploadConfig = serde_json::from_value(serde_json::json!({
@@ -386,7 +409,7 @@ mod tests {
             "url": "http://gift/upload",
             "signaling_url": "http://gift2/signaling"
         }))
-        .expect("http upload config");
+        .must();
         assert_eq!(config.signaling_http_url(), Some("http://gift2/signaling"));
     }
 
@@ -401,7 +424,7 @@ mod tests {
             "block_cache_capacity_mb": 64,
             "flowdb_sync_mode": "always"
         }))
-        .expect("legacy local SipFlow config should deserialize");
+        .must();
 
         let SipFlowConfig::Local {
             root,
@@ -426,7 +449,7 @@ mod tests {
             "udp_addr": "127.0.0.1:3000",
             "http_addr": "http://127.0.0.1:3001"
         }))
-        .expect("remote SipFlow config should deserialize");
+        .must();
 
         let SipFlowConfig::Remote { mtu, .. } = config else {
             panic!("expected remote SipFlow config");
@@ -440,7 +463,7 @@ mod tests {
             "type": "remote",
             "mtu": 0
         }))
-        .expect("remote SipFlow config should deserialize");
+        .must();
 
         let SipFlowConfig::Remote { mtu, .. } = config else {
             panic!("expected remote SipFlow config");

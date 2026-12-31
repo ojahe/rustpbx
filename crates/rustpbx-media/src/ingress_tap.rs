@@ -578,6 +578,29 @@ impl RtpObserver for IngressTap {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use rustrtc::rtp::{RtpHeader, RtpPacket};
     use std::net::SocketAddr;
@@ -588,7 +611,7 @@ mod tests {
     }
 
     fn test_addr() -> SocketAddr {
-        "127.0.0.1:5000".parse().unwrap()
+        "127.0.0.1:5000".parse().must()
     }
 
     #[test]
@@ -717,7 +740,7 @@ mod tests {
                 None,
             )
             .await
-            .unwrap();
+            .must();
 
         let video = make_packet(96, 1, 3000, 42, vec![5u8; 100]);
         // Gate disabled (default): the negotiated video packet must NOT reach
@@ -731,7 +754,7 @@ mod tests {
         // Unknown PT stays excluded even while enabled.
         tap.on_ingress(&make_packet(97, 1, 3000, 44, vec![9u8; 50]), test_addr());
 
-        handle.stop_recorder().await.unwrap();
+        handle.stop_recorder().await.must();
         assert_eq!(counts.0.load(Ordering::SeqCst), 1, "video packet count");
         assert_eq!(counts.1.load(Ordering::SeqCst), 1, "audio packet count");
     }
@@ -755,13 +778,13 @@ mod tests {
                 None,
             )
             .await
-            .unwrap();
+            .must();
         tap.enable_video_capture(true);
         tap.on_ingress(&make_packet(98, 1, 3000, 45, vec![5u8; 100]), test_addr());
         // Old PT no longer matches the allowlist.
         tap.on_ingress(&make_packet(96, 2, 6000, 45, vec![5u8; 100]), test_addr());
 
-        handle.stop_recorder().await.unwrap();
+        handle.stop_recorder().await.must();
         // The recorder classifies PT 96 as "video", everything else as
         // "other": exactly one packet (the renegotiated PT 98) may arrive.
         assert_eq!(counts.0.load(Ordering::SeqCst), 0, "stale PT must be excluded");
@@ -791,7 +814,7 @@ mod tests {
         );
 
         tap.on_ingress(&dtmf, test_addr());
-        let ev = rx.try_recv().expect("telephone-event PT must raise DTMF");
+        let ev = rx.try_recv().must();
         assert_eq!(ev.digit, '1');
         assert_eq!(ev.direction, PacketDirection::Ingress);
 

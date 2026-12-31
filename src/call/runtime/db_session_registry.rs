@@ -506,6 +506,30 @@ impl Drop for DbSessionRegistry {
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use sea_orm_migration::{MigrationTrait, SchemaManager};
 
@@ -524,12 +548,12 @@ mod tests {
             .max_connections(1)
             .connect_with(options)
             .await
-            .expect("connect");
+            .must();
         let db = sea_orm::SqlxSqliteConnector::from_sqlx_sqlite_pool(pool);
         crate::models::cluster_session::Migration
             .up(&SchemaManager::new(&db))
             .await
-            .expect("migration up");
+            .must();
         // Note: the temp file is intentionally left in place for the duration
         // of the test — deleting it would make the open connection see a
         // "readonly database" on the next write.  The OS temp dir cleans up.
@@ -577,7 +601,7 @@ mod tests {
             .filter(Column::CallId.eq(call_id))
             .exec(db)
             .await
-            .unwrap();
+            .must();
     }
 
     async fn row_freshness(
@@ -587,7 +611,7 @@ mod tests {
         Entity::find_by_id(call_id)
             .one(db)
             .await
-            .unwrap()
+            .must()
             .map(|m| m.last_updated_at)
     }
 
@@ -633,12 +657,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn register_lookup_list() {
         let r = reg().await;
-        r.register(&info("a", "node-1")).await.unwrap();
-        r.register(&info("b", "node-2")).await.unwrap();
+        r.register(&info("a", "node-1")).await.must();
+        r.register(&info("b", "node-2")).await.must();
 
         assert_eq!(r.active_count().await, 2);
         assert_eq!(r.lookup_owner("a").await.as_deref(), Some("node-1"));
-        let full = r.lookup("a").await.unwrap();
+        let full = r.lookup("a").await.must();
         assert_eq!(full.caller, "1001");
         assert_eq!(r.list_by_node("node-2").await, vec!["b".to_string()]);
         assert_eq!(r.list_all(10).await.len(), 2);
@@ -653,25 +677,25 @@ mod tests {
         let a = info("trunk-root", "node-a");
         let b = info("trunk-root", "node-b");
         let (a_won, b_won) = tokio::join!(registry.claim(&a), registry.claim(&b));
-        let a_won = a_won.unwrap();
-        let b_won = b_won.unwrap();
+        let a_won = a_won.must();
+        let b_won = b_won.must();
         assert_ne!(a_won, b_won);
         let (owner, other) = if a_won { (&a, &b) } else { (&b, &a) };
-        registry.unregister(other).await.unwrap();
+        registry.unregister(other).await.must();
         assert_eq!(
-            registry.lookup_owner_checked(&owner.call_id).await.unwrap().as_deref(),
+            registry.lookup_owner_checked(&owner.call_id).await.must().as_deref(),
             Some(owner.node_id.as_str())
         );
-        registry.unregister(owner).await.unwrap();
-        assert!(registry.claim(other).await.unwrap());
+        registry.unregister(owner).await.must();
+        assert!(registry.claim(other).await.must());
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn register_is_idempotent_upsert() {
         let r = reg().await;
-        r.register(&info("a", "node-1")).await.unwrap();
+        r.register(&info("a", "node-1")).await.must();
         // Same call id, node ownership changes (session resurrected elsewhere).
-        r.register(&info("a", "node-2")).await.unwrap();
+        r.register(&info("a", "node-2")).await.must();
         assert_eq!(r.active_count().await, 1);
         assert_eq!(r.lookup_owner("a").await.as_deref(), Some("node-2"));
     }
@@ -698,20 +722,20 @@ mod tests {
             "node-1",
         ))
         .await
-        .unwrap();
+        .must();
 
         // Raw row shape: direction stays the short enum marker, payload in
         // the dedicated column.
         let row = Entity::find_by_id("dlg-call-id")
             .one(&db)
             .await
-            .unwrap()
-            .expect("alias row present");
+            .must()
+            .must();
         assert_eq!(row.direction, "alias", "direction must stay enum-width");
         assert_eq!(row.target_session_id.as_deref(), Some(target.as_str()));
 
         // Registry lookup + the cluster resolution path consumers rely on.
-        let full = r.lookup("dlg-call-id").await.unwrap();
+        let full = r.lookup("dlg-call-id").await.must();
         assert!(full.is_alias());
         assert_eq!(full.canonical_session_id(), target);
         let (owner, canonical) = crate::call::runtime::resolve_owner_and_session(
@@ -719,7 +743,7 @@ mod tests {
             "dlg-call-id",
         )
         .await
-        .unwrap();
+        .must();
         assert_eq!(owner, "node-1");
         assert_eq!(canonical, target);
 
@@ -732,8 +756,8 @@ mod tests {
             "node-2",
         ))
         .await
-        .unwrap();
-        let updated = r.lookup("dlg-call-id").await.unwrap();
+        .must();
+        let updated = r.lookup("dlg-call-id").await.must();
         assert_eq!(updated.node_id, "node-2");
         assert_eq!(updated.canonical_session_id(), new_target);
         assert_eq!(updated.target_session_id.as_deref(), Some(new_target.as_str()));
@@ -742,8 +766,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn unregister_removes() {
         let r = reg().await;
-        r.register(&info("a", "node-1")).await.unwrap();
-        r.unregister(&info("a", "node-1")).await.unwrap();
+        r.register(&info("a", "node-1")).await.must();
+        r.unregister(&info("a", "node-1")).await.must();
         assert_eq!(r.active_count().await, 0);
         assert!(r.lookup_owner("a").await.is_none());
     }
@@ -751,9 +775,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn heartbeat_node_refreshes_only_live_rows() {
         let (r, db) = reg_short().await;
-        r.register(&info("own1", "node-1")).await.unwrap();
-        r.register(&info("own2", "node-1")).await.unwrap();
-        r.register(&info("other", "node-2")).await.unwrap();
+        r.register(&info("own1", "node-1")).await.must();
+        r.register(&info("own2", "node-1")).await.must();
+        r.register(&info("other", "node-2")).await.must();
 
         // Backdate both node-1 rows so the heartbeat "due" filter passes.
         backdate_row(&db, "own1", 120, 120).await;
@@ -762,10 +786,10 @@ mod tests {
         // Only "own1" is reported live: "own2" (the ghost) must stay stale.
         r.heartbeat_node("node-1", &["own1".to_string()])
             .await
-            .unwrap();
+            .must();
 
-        let own1_fresh = row_freshness(&db, "own1").await.unwrap();
-        let own2_fresh = row_freshness(&db, "own2").await.unwrap();
+        let own1_fresh = row_freshness(&db, "own1").await.must();
+        let own2_fresh = row_freshness(&db, "own2").await.must();
         assert!(
             own1_fresh > chrono::Utc::now() - chrono::Duration::seconds(30),
             "live row must be refreshed, got {own1_fresh}"
@@ -776,7 +800,7 @@ mod tests {
         );
 
         // The sweeper reclaims the stale ghost; everything live/fresh stays.
-        r.sweep().await.unwrap();
+        r.sweep().await.must();
         assert!(r.lookup("own1").await.is_some());
         assert!(
             r.lookup("own2").await.is_none(),
@@ -788,11 +812,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn heartbeat_node_with_empty_live_list_is_noop() {
         let (r, db) = reg_short().await;
-        r.register(&info("own1", "node-1")).await.unwrap();
+        r.register(&info("own1", "node-1")).await.must();
         backdate_row(&db, "own1", 120, 120).await;
 
-        r.heartbeat_node("node-1", &[]).await.unwrap();
-        let fresh = row_freshness(&db, "own1").await.unwrap();
+        r.heartbeat_node("node-1", &[]).await.must();
+        let fresh = row_freshness(&db, "own1").await.must();
         assert!(
             fresh < chrono::Utc::now() - chrono::Duration::seconds(60),
             "no live ids → nothing refreshed, got {fresh}"
@@ -808,12 +832,12 @@ mod tests {
 
         let mut ancient = info("ancient", "node-1");
         ancient.started_at = chrono::Utc::now() - chrono::Duration::seconds(400);
-        r.register(&ancient).await.unwrap();
-        r.register(&info("young", "node-1")).await.unwrap();
+        r.register(&ancient).await.must();
+        r.register(&info("young", "node-1")).await.must();
 
         // register leaves last_updated_at = now (heartbeat-fresh) while
         // started_at is ancient — exactly the immortal-ghost shape.
-        r.sweep().await.unwrap();
+        r.sweep().await.must();
 
         assert!(
             r.lookup("ancient").await.is_none(),
@@ -837,17 +861,17 @@ mod tests {
 
         for i in 0..5 {
             let call_id = format!("stale-{i}");
-            r.register(&info(&call_id, "node-old")).await.unwrap();
+            r.register(&info(&call_id, "node-old")).await.must();
             // TTL is 60s in this fixture → 120s ago is stale by freshness.
             backdate_row(&db, &call_id, 120, 120).await;
         }
-        r.register(&info("fresh", "node-1")).await.unwrap();
+        r.register(&info("fresh", "node-1")).await.must();
 
         // Batch of 2 against a backlog of 5 → three select/delete rounds.
         let cutoff = chrono::Utc::now() - chrono::Duration::seconds(60);
         r.sweep_stale(Column::LastUpdatedAt, cutoff, 2, 50)
             .await
-            .unwrap();
+            .must();
 
         for i in 0..5 {
             assert!(
@@ -863,17 +887,17 @@ mod tests {
         use futures::FutureExt;
         let (registry, db) = reg_short().await;
         for id in ["refreshed", "peer-deleted", "expired"] {
-            registry.register(&info(id, "node-1")).await.unwrap();
+            registry.register(&info(id, "node-1")).await.must();
             backdate_row(&db, id, 120, 120).await;
         }
         let peer = registry.clone();
         let between_read_and_delete = async move {
             peer.heartbeat_node("node-1", &["refreshed".into()])
                 .await
-                .unwrap();
+                .must();
             peer.unregister(&info("peer-deleted", "node-1"))
                 .await
-                .unwrap();
+                .must();
         }
         .boxed();
         BEFORE_SWEEP_DELETE
@@ -882,7 +906,7 @@ mod tests {
                 registry.sweep(),
             )
             .await
-            .unwrap();
+            .must();
         assert!(registry.lookup("refreshed").await.is_some());
         assert!(registry.lookup("peer-deleted").await.is_none());
         assert!(registry.lookup("expired").await.is_none());
@@ -893,28 +917,28 @@ mod tests {
     async fn mysql_sweep_fixture() -> (DatabaseConnection, DatabaseConnection, String) {
         use sea_orm::ConnectionTrait;
         let base = std::env::var("RUSTPBX_TEST_MYSQL_URL")
-            .expect("RUSTPBX_TEST_MYSQL_URL must point at an isolated MySQL server");
+            .must();
         let name = format!("rustpbx_sweep_test_{}", uuid::Uuid::new_v4().simple());
-        let admin = sea_orm::Database::connect(&base).await.unwrap();
+        let admin = sea_orm::Database::connect(&base).await.must();
         admin
             .execute_unprepared(&format!("CREATE DATABASE `{name}`"))
             .await
-            .unwrap();
+            .must();
         let mut options =
             sea_orm::ConnectOptions::new(format!("{}/{name}", base.trim_end_matches('/')));
         // A single pool connection makes session handler counters meaningful.
         options.max_connections(1).min_connections(1);
-        let db = sea_orm::Database::connect(options).await.unwrap();
+        let db = sea_orm::Database::connect(options).await.must();
         crate::models::cluster_session::Migration
             .up(&SchemaManager::new(&db))
             .await
-            .unwrap();
+            .must();
         db.execute_unprepared("SET SESSION innodb_lock_wait_timeout = 1")
             .await
-            .unwrap();
+            .must();
         db.execute_unprepared("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .await
-            .unwrap();
+            .must();
         (admin, db, name)
     }
 
@@ -926,7 +950,7 @@ mod tests {
     ) {
         use chrono::Timelike;
         use sea_orm::ConnectionTrait;
-        let now = chrono::Utc::now().with_nanosecond(0).unwrap();
+        let now = chrono::Utc::now().with_nanosecond(0).must();
         let old = now - chrono::Duration::hours(13);
         for start in (0..fresh + expired).step_by(500) {
             Entity::insert_many((start..(start + 500).min(fresh + expired)).map(|i| {
@@ -944,11 +968,11 @@ mod tests {
             }))
             .exec_without_returning(db)
             .await
-            .unwrap();
+            .must();
         }
         db.execute_unprepared("ANALYZE TABLE cluster_sessions")
             .await
-            .unwrap();
+            .must();
     }
 
     async fn mysql_handler_reads(db: &DatabaseConnection) -> u64 {
@@ -959,13 +983,13 @@ mod tests {
              ('Handler_read_rnd_next','Handler_read_next','Handler_read_first','Handler_read_key')",
         ))
         .await
-        .unwrap()
+        .must()
         .into_iter()
         .map(|row| {
             row.try_get::<String>("", "Value")
-                .unwrap()
+                .must()
                 .parse::<u64>()
-                .unwrap()
+                .must()
         })
         .sum()
     }
@@ -983,17 +1007,17 @@ mod tests {
             Duration::from_secs(43200),
         );
         registry.sweeper_cancel.cancel();
-        let base = std::env::var("RUSTPBX_TEST_MYSQL_URL").unwrap();
+        let base = std::env::var("RUSTPBX_TEST_MYSQL_URL").must();
         let peer_db = sea_orm::Database::connect(format!("{}/{name}", base.trim_end_matches('/')))
             .await
-            .unwrap();
-        let holder = peer_db.begin().await.unwrap();
+            .must();
+        let holder = peer_db.begin().await.must();
         Entity::find_by_id("fresh-00000")
             .lock_exclusive()
             .one(&holder)
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         // A busy writer of a fresh record outside the candidate IDs must not
         // delay cleanup. The old range-index DELETE times out on this row.
         let peer = DbSessionRegistry::new(
@@ -1005,10 +1029,10 @@ mod tests {
         let between_read_and_delete = async move {
             peer.unregister(&info("stale-10000", "node-1"))
                 .await
-                .unwrap();
+                .must();
             peer.heartbeat_node("node-1", &["stale-10001".into()])
                 .await
-                .unwrap();
+                .must();
         }
         .boxed();
         let result = BEFORE_SWEEP_DELETE
@@ -1017,7 +1041,7 @@ mod tests {
                 registry.sweep(),
             )
             .await;
-        holder.rollback().await.unwrap();
+        holder.rollback().await.must();
         let fresh_survived = registry.lookup("fresh-00000").await.is_some();
         let heartbeat_survived = registry.lookup("stale-10001").await.is_some();
         let remaining = registry.active_count().await;
@@ -1027,17 +1051,17 @@ mod tests {
                 "SELECT @@session.transaction_isolation AS isolation_level",
             ))
             .await
-            .unwrap()
-            .unwrap()
+            .must()
+            .must()
             .try_get("", "isolation_level")
-            .unwrap();
+            .must();
         drop(registry);
-        db.close().await.unwrap();
-        peer_db.close().await.unwrap();
+        db.close().await.must();
+        peer_db.close().await.must();
         admin
             .execute_unprepared(&format!("DROP DATABASE `{name}`"))
             .await
-            .unwrap();
+            .must();
         assert!(
             result.is_ok(),
             "cleanup locked an unselected fresh row: {result:?}"
@@ -1064,15 +1088,15 @@ mod tests {
         );
         registry.sweeper_cancel.cancel();
         let before = mysql_handler_reads(&db).await;
-        registry.sweep().await.unwrap();
+        registry.sweep().await.must();
         let reads = mysql_handler_reads(&db).await - before;
         let remaining = registry.active_count().await;
         drop(registry);
-        db.close().await.unwrap();
+        db.close().await.must();
         admin
             .execute_unprepared(&format!("DROP DATABASE `{name}`"))
             .await
-            .unwrap();
+            .must();
         eprintln!("MySQL age sweep: 11000 rows, 1000 expired, {reads} handler reads");
         assert_eq!(remaining, 10_000);
         assert!(

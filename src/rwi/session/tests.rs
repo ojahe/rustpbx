@@ -2,6 +2,28 @@ use super::*;
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::rwi::auth::RwiIdentity;
 
@@ -94,11 +116,11 @@ mod tests {
             "mode": "mixed",
             "storage": { "path": "/tmp/call.wav" }
         }))
-        .unwrap();
-        assert_eq!(request.channels().unwrap(), 1);
+        .must();
+        assert_eq!(request.channels().must(), 1);
 
         request.mode = "separate_legs".to_string();
-        assert_eq!(request.channels().unwrap(), 2);
+        assert_eq!(request.channels().must(), 2);
 
         request.mode = "unknown".to_string();
         assert!(request.channels().is_err());
@@ -113,9 +135,9 @@ mod tests {
             "id": "abc123",
             "storage": { "path": "" }
         }))
-        .unwrap();
+        .must();
         assert_eq!(request.segment_type.as_deref(), Some("consult"));
         assert_eq!(request.id.as_deref(), Some("abc123"));
-        assert_eq!(request.channels().unwrap(), 2);
+        assert_eq!(request.channels().must(), 2);
     }
 }

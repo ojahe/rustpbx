@@ -808,10 +808,32 @@ pub async fn search_response(path: Option<String>, query: SearchQuery) -> Respon
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn utc(secs: i64) -> DateTime<Utc> {
-        DateTime::from_timestamp(secs, 0).expect("valid timestamp")
+        DateTime::from_timestamp(secs, 0).must()
     }
 
     fn query(ids: &[&str]) -> SearchQuery {
@@ -831,7 +853,7 @@ mod tests {
     /// (including inline JSON) must survive intact.
     #[test]
     fn search_matches_legacy_and_enhanced_records_alike() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("rustpbx.log");
         let legacy = "2026-12-08T10:00:00.000000+08:00  INFO rustpbx::proxy::call: call started call_id=abc123";
         let enhanced = "2026-12-08T10:00:01.000000+08:00  INFO rustpbx::proxy::proxy_call::media: media bridge attached session_id=abc123 {\"event\":\"bridge\",\"call_id\":\"abc123\"} | traceid=abc123 spanid=abc123";
@@ -840,10 +862,10 @@ mod tests {
             &path,
             format!("{legacy}\n{enhanced}\n{other}\n"),
         )
-        .unwrap();
+        .must();
 
         let result = search(&path, query(&["abc123"]), Arc::new(AtomicBool::new(false)))
-            .expect("search succeeds");
+            .must();
         assert!(result.exists);
         assert_eq!(result.lines.len(), 2, "{}", result.lines.join("\n"));
         assert!(result.lines[0] == legacy, "{}", result.lines[0]);
@@ -863,17 +885,17 @@ mod tests {
     /// with an omission marker), regardless of format.
     #[test]
     fn oversized_enhanced_records_are_truncated_like_legacy() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("rustpbx.log");
         let oversized = format!(
             "2026-12-08T10:00:03.000000+08:00  INFO t: huge record call_id=big456 {} | traceid=big456 spanid=big456",
             "x".repeat(MAX_LINE_BYTES + 1024)
         );
         let normal = "2026-12-08T10:00:04.000000+08:00  INFO t: small record call_id=big456 | traceid=big456 spanid=big456";
-        std::fs::write(&path, format!("{oversized}\n{normal}\n")).unwrap();
+        std::fs::write(&path, format!("{oversized}\n{normal}\n")).must();
 
         let result = search(&path, query(&["big456"]), Arc::new(AtomicBool::new(false)))
-            .expect("search succeeds");
+            .must();
         assert_eq!(result.lines.len(), 1, "oversized record must be skipped");
         assert_eq!(result.lines[0], normal);
     }

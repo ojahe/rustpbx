@@ -276,6 +276,28 @@ pub struct RecordingMetadata {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     /// Older producers (or hand-crafted webhook replays) may omit `full`;
@@ -287,7 +309,7 @@ mod tests {
             "file_size": 12,
             "call_type": "inbound",
         }))
-        .expect("legacy payload without `full` must deserialize");
+        .must();
         assert!(!meta.full);
     }
 
@@ -304,7 +326,7 @@ mod tests {
             },
         );
 
-        let meta = store.get_sync("call-1").expect("meta must exist");
+        let meta = store.get_sync("call-1").must();
         assert_eq!(meta.caller.as_deref(), Some("1001"));
         assert_eq!(meta.callee.as_deref(), Some("1002"));
         assert_eq!(meta.caller_name.as_deref(), Some("alice"));
@@ -341,7 +363,7 @@ mod tests {
             ..Default::default()
         };
         let ctx = EventCallContext::from(meta);
-        let root = ctx.root.expect("root must be carried through");
+        let root = ctx.root.must();
         assert_eq!(root.call_id.as_deref(), Some("call-root-1"));
         assert_eq!(root.caller.as_deref(), Some("2001"));
         assert_eq!(root.start_time.as_deref(), Some("2026-01-01T00:00:00Z"));
@@ -358,7 +380,7 @@ mod tests {
             root: Some(root),
             ..Default::default()
         };
-        let json = serde_json::to_value(&ctx).unwrap();
+        let json = serde_json::to_value(&ctx).must();
         assert_eq!(json["root"]["caller"], "2001");
         assert_eq!(json["root"]["call_id"], "call-root-1");
         assert!(
@@ -371,7 +393,7 @@ mod tests {
             root: None,
             ..Default::default()
         };
-        let json = serde_json::to_value(&ctx).unwrap();
+        let json = serde_json::to_value(&ctx).must();
         assert!(json.get("root").is_none());
     }
 }

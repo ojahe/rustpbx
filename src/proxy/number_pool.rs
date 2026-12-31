@@ -91,13 +91,35 @@ impl DialplanInspector for NumberPoolInspector {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
     fn usage_cache_is_bounded_and_increments() {
         let counter = usage_counter();
         // Sanity: cap is positive and matches the documented constant.
-        let cap = NonZeroUsize::new(NUMBER_POOL_USAGE_CAP).unwrap();
+        let cap = NonZeroUsize::new(NUMBER_POOL_USAGE_CAP).must();
         assert_eq!(counter.lock().cap(), cap);
 
         // Helper to bump and read.

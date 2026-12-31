@@ -303,6 +303,30 @@ fn day_start(t: DateTime<Utc>) -> DateTime<Utc> {
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use crate::models::call_record;
     use chrono::TimeZone;
@@ -357,10 +381,10 @@ mod tests {
 
     #[tokio::test]
     async fn rollup_aggregates_primary_cdrs_by_dims() {
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        crate::models::migration::Migrator::up(&db, None).await.unwrap();
+        let db = Database::connect("sqlite::memory:").await.must();
+        crate::models::migration::Migrator::up(&db, None).await.must();
 
-        let day = Utc.with_ymd_and_hms(2026, 9, 18, 10, 0, 0).unwrap();
+        let day = Utc.with_ymd_and_hms(2026, 9, 18, 10, 0, 0).single().must();
         for (i, (dir, status, dur)) in [
             ("inbound", "answered", 60),
             ("inbound", "answered", 120),
@@ -373,19 +397,19 @@ mod tests {
             cdr_row(&format!("r-{i}"), dir, status, dur, day)
                 .insert(&db)
                 .await
-                .unwrap();
+                .must();
         }
         // A child leg must be excluded (session_id != call_id).
         let mut child = cdr_row("r-child", "inbound", "answered", 999, day);
         child.session_id = Set(Some("r-0".to_string()));
-        child.insert(&db).await.unwrap();
+        child.insert(&db).await.must();
 
-        rollup_cdr_daily(&db, day_start(day)).await.unwrap();
+        rollup_cdr_daily(&db, day_start(day)).await.must();
 
         use sea_orm::EntityTrait;
-        let rows = cdr_daily::Entity::find().all(&db).await.unwrap();
+        let rows = cdr_daily::Entity::find().all(&db).await.must();
         assert_eq!(rows.len(), 2, "one row per direction: {:?}", rows);
-        let inbound = rows.iter().find(|r| r.direction == "inbound").unwrap();
+        let inbound = rows.iter().find(|r| r.direction == "inbound").must();
         assert_eq!(inbound.total_calls, 3, "child legs excluded");
         assert_eq!(inbound.answered, 2);
         assert_eq!(inbound.missed, 1);
@@ -393,7 +417,7 @@ mod tests {
         assert!((inbound.avg_duration_secs - 90.0).abs() < 0.001);
         assert_eq!(inbound.department_id, None);
         assert_eq!(inbound.sip_trunk_id, None);
-        let outbound = rows.iter().find(|r| r.direction == "outbound").unwrap();
+        let outbound = rows.iter().find(|r| r.direction == "outbound").must();
         assert_eq!(outbound.total_calls, 1);
         assert_eq!(outbound.answered, 1);
     }
@@ -405,22 +429,22 @@ mod tests {
         // GROUP BY validation, which SQLite does not enforce.
         let url = std::env::var("RUSTPBX_ROLLUP_TEST_URL")
             .unwrap_or_else(|_| "sqlite::memory:".into());
-        let db = Database::connect(url).await.unwrap();
-        crate::models::migration::Migrator::up(&db, None).await.unwrap();
-        let tx = db.begin().await.unwrap();
+        let db = Database::connect(url).await.must();
+        crate::models::migration::Migrator::up(&db, None).await.must();
+        let tx = db.begin().await.must();
         if tx.get_database_backend() == DbBackend::MySql {
             tx.execute_unprepared(
                 "SET SESSION sql_mode = 'STRICT_TRANS_TABLES,ONLY_FULL_GROUP_BY'")
-                .await.unwrap();
+                .await.must();
         }
-        let day = Utc.with_ymd_and_hms(2026, 9, 18, 10, 0, 0).unwrap();
+        let day = Utc.with_ymd_and_hms(2026, 9, 18, 10, 0, 0).single().must();
         for id in [1, 2, 7, 8] {
             let mut trunk = crate::models::sip_trunk::Model {
                 id, name: format!("rollup-trunk-{id}"),
                 created_at: day.into(), updated_at: day.into(), ..Default::default()
             }.into_active_model();
             trunk.id = Set(id);
-            trunk.insert(&tx).await.unwrap();
+            trunk.insert(&tx).await.must();
         }
         for (id, direction, inbound, outbound, duration) in [
             ("trunk-a", "outbound", Some(1), Some(7), 30),
@@ -432,32 +456,32 @@ mod tests {
             let mut row = cdr_row(id, direction, "answered", duration, day);
             row.sip_trunk_id = Set(inbound);
             row.outbound_sip_trunk_id = Set(outbound);
-            row.insert(&tx).await.unwrap();
+            row.insert(&tx).await.must();
         }
         for _ in 0..2 {
-            assert_eq!(rollup_cdr_daily(&tx, day_start(day)).await.unwrap(), 4);
-            let rows = cdr_daily::Entity::find().all(&tx).await.unwrap();
-            let merged = rows.iter().find(|r| r.direction == "outbound" && r.sip_trunk_id == Some(7)).unwrap();
+            assert_eq!(rollup_cdr_daily(&tx, day_start(day)).await.must(), 4);
+            let rows = cdr_daily::Entity::find().all(&tx).await.must();
+            let merged = rows.iter().find(|r| r.direction == "outbound" && r.sip_trunk_id == Some(7)).must();
             assert_eq!(merged.total_calls, 2);
             assert_eq!(merged.total_duration_secs, 90);
             assert!(rows.iter().any(|r| r.direction == "inbound" && r.sip_trunk_id == Some(1) && r.total_duration_secs == 120));
             assert!(rows.iter().any(|r| r.direction == "outbound" && r.sip_trunk_id.is_none() && r.total_duration_secs == 15));
         }
-        tx.rollback().await.unwrap();
+        tx.rollback().await.must();
     }
 
     #[tokio::test]
     async fn rollup_is_idempotent() {
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        crate::models::migration::Migrator::up(&db, None).await.unwrap();
-        let day = Utc.with_ymd_and_hms(2026, 9, 18, 10, 0, 0).unwrap();
-        cdr_row("x-1", "inbound", "answered", 60, day).insert(&db).await.unwrap();
+        let db = Database::connect("sqlite::memory:").await.must();
+        crate::models::migration::Migrator::up(&db, None).await.must();
+        let day = Utc.with_ymd_and_hms(2026, 9, 18, 10, 0, 0).single().must();
+        cdr_row("x-1", "inbound", "answered", 60, day).insert(&db).await.must();
 
-        rollup_cdr_daily(&db, day_start(day)).await.unwrap();
-        rollup_cdr_daily(&db, day_start(day)).await.unwrap();
+        rollup_cdr_daily(&db, day_start(day)).await.must();
+        rollup_cdr_daily(&db, day_start(day)).await.must();
 
         use sea_orm::EntityTrait;
-        let rows = cdr_daily::Entity::find().all(&db).await.unwrap();
+        let rows = cdr_daily::Entity::find().all(&db).await.must();
         assert_eq!(rows.len(), 1, "re-rollup must not duplicate rows");
         assert_eq!(rows[0].total_calls, 1);
     }
@@ -471,47 +495,47 @@ mod tests {
 
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .must()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
             "rustpbx-rollup-busy-{}-{nanos}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir).must();
         let url = format!("{}?mode=rwc", rustpbx_models::sqlite_url(&dir.join("busy.db")));
 
-        let db = Database::connect(&url).await.unwrap();
-        crate::models::migration::Migrator::up(&db, None).await.unwrap();
-        let day = Utc.with_ymd_and_hms(2026, 9, 18, 10, 0, 0).unwrap();
+        let db = Database::connect(&url).await.must();
+        crate::models::migration::Migrator::up(&db, None).await.must();
+        let day = Utc.with_ymd_and_hms(2026, 9, 18, 10, 0, 0).single().must();
         cdr_row("busy-1", "inbound", "answered", 60, day)
             .insert(&db)
             .await
-            .unwrap();
+            .must();
 
         // A second pool with a short busy timeout so a held write lock fails
         // fast instead of waiting the production 30s.
         let mut opt = ConnectOptions::new(url.clone());
         opt.max_connections(1);
         opt.map_sqlx_sqlite_opts(|o| o.busy_timeout(Duration::from_millis(100)));
-        let contender = Database::connect(opt).await.unwrap();
+        let contender = Database::connect(opt).await.must();
 
         // Hold the single writer for a moment on another connection.
-        let holder = db.begin().await.unwrap();
+        let holder = db.begin().await.must();
         holder
             .execute_unprepared(
                 "UPDATE rustpbx_call_records SET status = 'answered' WHERE call_id = '__none__'",
             )
             .await
-            .unwrap();
+            .must();
         let release = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(300)).await;
-            holder.commit().await.unwrap();
+            holder.commit().await.must();
         });
 
         let written = rollup_day_with_retry(&contender, day_start(day))
             .await
-            .expect("rollup should retry past transient contention");
-        release.await.unwrap();
+            .must();
+        release.await.must();
         assert_eq!(written, 1, "one direction row for the seeded CDR");
     }
 }

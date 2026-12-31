@@ -329,6 +329,28 @@ pub async fn log_requests(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use axum::{Router, http::StatusCode, middleware, routing::get};
     use std::io::{self, Write};
@@ -382,16 +404,16 @@ mod tests {
                 request = request.header("x-request-id", value);
             }
             let response = app
-                .oneshot(request.body(Body::empty()).unwrap())
+                .oneshot(request.body(Body::empty()).must())
                 .await
-                .unwrap();
+                .must();
             assert_eq!(response.status(), StatusCode::ACCEPTED);
             let request_id = response
                 .headers()
                 .get("x-request-id")
-                .expect("Completed responses must identify their access log")
+                .must()
                 .to_str()
-                .unwrap();
+                .must();
             assert_eq!(request_id.len(), 32);
             assert!(
                 request_id
@@ -401,7 +423,7 @@ mod tests {
             if supplied == Some(REQUEST_ID) {
                 assert_eq!(request_id, REQUEST_ID);
             }
-            let text = String::from_utf8(output.0.lock().clone()).unwrap();
+            let text = String::from_utf8(output.0.lock().clone()).must();
             if skip {
                 assert!(text.is_empty(), "{text}");
             } else {

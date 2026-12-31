@@ -358,6 +358,28 @@ pub fn rwi_to_call_command(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -365,7 +387,7 @@ mod tests {
         let payload = RwiCommandPayload::Answer {
             call_id: "call-123".to_string(),
         };
-        let cmd = rwi_to_call_command(payload, None).unwrap();
+        let cmd = rwi_to_call_command(payload, None).must();
         assert!(matches!(cmd, CallCommand::Answer { leg_id: _ }));
     }
 
@@ -376,7 +398,7 @@ mod tests {
             reason: Some("normal_clearing".to_string()),
             code: Some(200),
         };
-        let cmd = rwi_to_call_command(payload, None).unwrap();
+        let cmd = rwi_to_call_command(payload, None).must();
         if let CallCommand::Hangup(hangup_cmd) = cmd {
             assert_eq!(hangup_cmd.code, Some(200));
         } else {
@@ -391,7 +413,7 @@ mod tests {
             leg_a: "leg-a".to_string(),
             leg_b: "leg-b".to_string(),
         };
-        let cmd = rwi_to_call_command(payload, None).unwrap();
+        let cmd = rwi_to_call_command(payload, None).must();
         if let CallCommand::Bridge { leg_a, leg_b, .. } = cmd {
             assert_eq!(leg_a.as_str(), "leg-a");
             assert_eq!(leg_b.as_str(), "leg-b");
@@ -406,7 +428,7 @@ mod tests {
             call_id: "call-123".to_string(),
             music: Some("music.wav".to_string()),
         };
-        let cmd = rwi_to_call_command(payload, None).unwrap();
+        let cmd = rwi_to_call_command(payload, None).must();
         if let CallCommand::Hold { leg_id, music } = cmd {
             assert_eq!(leg_id.as_str(), "call-123");
             assert!(matches!(music, Some(MediaSource::File { .. })));
@@ -426,8 +448,8 @@ mod tests {
                     "storage": { "path": "/tmp/record.wav" }
                 }
             }))
-            .unwrap();
-            let command = rwi_to_call_command(payload, None).unwrap();
+            .must();
+            let command = rwi_to_call_command(payload, None).must();
             assert!(matches!(
                 command,
                 CallCommand::StartRecording { config }
@@ -443,7 +465,7 @@ mod tests {
             supervisor_call_id: "sup-1".to_string(),
             target_call_id: "target-1".to_string(),
         };
-        let cmd = rwi_to_call_command(payload, None).unwrap();
+        let cmd = rwi_to_call_command(payload, None).must();
         if let CallCommand::SupervisorListen {
             supervisor_leg,
             target_leg,
@@ -482,7 +504,7 @@ mod tests {
             id: Some("s1".into()),
             label: None,
         });
-        let cmd = rwi_to_call_command(payload, Some("c1")).unwrap();
+        let cmd = rwi_to_call_command(payload, Some("c1")).must();
         match cmd {
             CallCommand::StartRecording { config } => {
                 assert_eq!(config.segment_type.as_deref(), Some("ivr"));

@@ -375,6 +375,28 @@ pub fn check_authorization_headers(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -383,12 +405,12 @@ mod tests {
             department_ids: vec![9, 5],
             ..Default::default()
         };
-        let json = serde_json::to_value(&user).unwrap();
+        let json = serde_json::to_value(&user).must();
         assert_eq!(json["department_ids"], serde_json::json!([9, 5]));
         assert!(json.get("departments").is_none());
         let mut omitted = json.clone();
-        omitted.as_object_mut().unwrap().remove("department_ids");
-        let mut empty: SipUser = serde_json::from_value(omitted).unwrap();
+        omitted.as_object_mut().must().remove("department_ids");
+        let mut empty: SipUser = serde_json::from_value(omitted).must();
         assert!(empty.department_ids.is_empty());
         empty.merge_with(&user);
         assert_eq!(empty.department_ids, vec![9, 5]);
@@ -418,7 +440,7 @@ mod tests {
     fn voicemail_disabled_defaults_true_when_omitted_in_config() {
         // Memory users in the config file without the field get no voicemail.
         let user: SipUser =
-            serde_json::from_str(r#"{"username": "1001", "password": "pw"}"#).unwrap();
+            serde_json::from_str(r#"{"username": "1001", "password": "pw"}"#).must();
         assert!(user.voicemail_disabled);
     }
 
@@ -514,11 +536,11 @@ mod tests {
         );
         let request: rsipstack::sip::Request = rsipstack::sip::Request::try_from(raw.as_str())
             .map_err(|e| format!("{e:?}"))
-            .unwrap();
+            .must();
         let (transport, target) = rsipstack::transport::SipConnection::parse_target_from_via(
-            request.via_header().expect("via"),
+            request.via_header().must(),
         )
-        .expect("parse via");
+        .must();
         SipAddr {
             r#type: Some(transport),
             addr: target,
@@ -546,14 +568,14 @@ mod tests {
             SipAddr {
                 r#type: Some(rsipstack::sip::Transport::Udp),
                 addr: rsipstack::sip::HostWithPort {
-                    host: rsipstack::sip::Host::IpAddr("203.0.113.138".parse().unwrap()),
+                    host: rsipstack::sip::Host::IpAddr("203.0.113.138".parse().must()),
                     port: Some(7318.into()),
                 },
             },
             Some(cancel.child_token()),
         )
         .await
-        .expect("channel connection");
+        .must();
         let connection = rsipstack::transport::SipConnection::Channel(conn);
         assert!(connection.is_reliable(), "channel flows are reliable");
 
@@ -606,14 +628,14 @@ mod tests {
             SipAddr {
                 r#type: Some(rsipstack::sip::Transport::Udp),
                 addr: rsipstack::sip::HostWithPort {
-                    host: rsipstack::sip::Host::IpAddr("0.0.0.0".parse().unwrap()),
+                    host: rsipstack::sip::Host::IpAddr("0.0.0.0".parse().must()),
                     port: Some(5060.into()),
                 },
             },
             Some(CancellationToken::new()),
         )
         .await
-        .expect("channel connection");
+        .must();
         let connection = rsipstack::transport::SipConnection::Channel(conn);
 
         let mut destination = via_derived_destination(

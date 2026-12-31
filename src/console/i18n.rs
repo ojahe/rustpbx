@@ -382,6 +382,28 @@ fn is_available(code: &str, available: &[LocaleInfo]) -> bool {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use std::io::Write;
     use tempfile::TempDir;
@@ -389,10 +411,10 @@ mod tests {
     /// Build a minimal I18n with two in-memory locale files written to a tmpdir.
     fn make_i18n(tmp: &TempDir) -> I18n {
         let dir = tmp.path().join("locales");
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir).must();
 
         // English
-        let mut f = std::fs::File::create(dir.join("en.toml")).unwrap();
+        let mut f = std::fs::File::create(dir.join("en.toml")).must();
         writeln!(
             f,
             r#"
@@ -404,10 +426,10 @@ cancel = "Cancel"
 saved = "{{{{name}}}} saved."
 "#
         )
-        .unwrap();
+        .must();
 
         // Chinese
-        let mut f = std::fs::File::create(dir.join("zh.toml")).unwrap();
+        let mut f = std::fs::File::create(dir.join("zh.toml")).must();
         writeln!(
             f,
             r#"
@@ -415,7 +437,7 @@ saved = "{{{{name}}}} saved."
 save = "保存"
 "#
         )
-        .unwrap();
+        .must();
 
         let config = LocaleConfig {
             default: "en".to_string(),
@@ -438,7 +460,7 @@ save = "保存"
 
     #[test]
     fn lookup_existing_key() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = TempDir::new().must();
         let i18n = make_i18n(&tmp);
         assert_eq!(i18n.t("en", "common.save"), "Save");
         assert_eq!(i18n.t("zh", "common.save"), "保存");
@@ -446,7 +468,7 @@ save = "保存"
 
     #[test]
     fn fallback_to_default_locale() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = TempDir::new().must();
         let i18n = make_i18n(&tmp);
         // "common.cancel" is only in English
         assert_eq!(i18n.t("zh", "common.cancel"), "Cancel");
@@ -454,14 +476,14 @@ save = "保存"
 
     #[test]
     fn fallback_to_key_when_missing() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = TempDir::new().must();
         let i18n = make_i18n(&tmp);
         assert_eq!(i18n.t("en", "nonexistent.key"), "nonexistent.key");
     }
 
     #[test]
     fn variable_interpolation() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = TempDir::new().must();
         let i18n = make_i18n(&tmp);
         let mut vars = std::collections::HashMap::new();
         vars.insert("name".to_string(), "Extension 100".to_string());
@@ -473,11 +495,11 @@ save = "保存"
 
     #[test]
     fn get_translations_json_is_nested() {
-        let tmp = TempDir::new().unwrap();
+        let tmp = TempDir::new().must();
         let i18n = make_i18n(&tmp);
         let json = i18n.get_translations_json("en");
         let save = &json["common"]["save"];
-        assert_eq!(save.as_str().unwrap(), "Save");
+        assert_eq!(save.as_str().must(), "Save");
     }
 
     #[test]
@@ -485,7 +507,7 @@ save = "保存"
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(
             axum::http::header::COOKIE,
-            "locale=zh; rustpbx_session=abc".parse().unwrap(),
+            "locale=zh; rustpbx_session=abc".parse().must(),
         );
         let available = vec![
             LocaleInfo {
@@ -507,7 +529,7 @@ save = "保存"
         let mut headers = axum::http::HeaderMap::new();
         headers.insert(
             axum::http::header::ACCEPT_LANGUAGE,
-            "zh-CN,zh;q=0.9,en;q=0.8".parse().unwrap(),
+            "zh-CN,zh;q=0.9,en;q=0.8".parse().must(),
         );
         let available = vec![
             LocaleInfo {

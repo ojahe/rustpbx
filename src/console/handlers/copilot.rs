@@ -182,6 +182,28 @@ pub async fn ask_copilot(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use serde_json::Value;
     use crate::config::{AiConfig, LlmProviderConfig};
@@ -192,8 +214,8 @@ mod tests {
     use sea_orm::ActiveValue::Set;
 
     async fn spawn_mock(app: Router) -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let addr = listener.local_addr().must();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
@@ -234,7 +256,7 @@ mod tests {
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
+            .must();
         let text = String::from_utf8_lossy(&bytes).to_string();
         let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         (status, text, value)
@@ -270,7 +292,7 @@ mod tests {
         }
         .insert(state.db())
         .await
-        .unwrap();
+        .must();
 
         let response = ask_copilot(
             State(state.clone()),

@@ -164,6 +164,8 @@ fn bind_udp_socket(
     if reuse_port {
         socket.set_reuse_port(true)?;
     }
+    #[cfg(not(unix))]
+    let _ = reuse_port;
 
     if let Err(e) = socket.set_recv_buffer_size(recv_buffer_size) {
         tracing::warn!(
@@ -191,6 +193,7 @@ fn bind_udp_socket(
 }
 
 #[tokio::main]
+#[allow(deprecated)] // ring is the pinned provider for this build (see builder::main_with_addons)
 async fn main() -> Result<()> {
     rustls::crypto::ring::default_provider()
         .install_default()
@@ -1134,6 +1137,28 @@ async fn report_handler(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use rustpbx_sipflow::wav_utils::generate_wav_from_packets;
 
     #[test]
@@ -1169,7 +1194,7 @@ mod tests {
 
         let result = generate_wav_from_packets(&packets);
         assert!(result.is_ok());
-        let wav_bytes = result.unwrap();
+        let wav_bytes = result.must();
 
         // Check RIFF
         assert_eq!(&wav_bytes[0..4], b"RIFF");
@@ -1206,7 +1231,7 @@ mod tests {
 
         let result = generate_wav_from_packets(&packets);
         assert!(result.is_ok());
-        let wav_bytes = result.unwrap();
+        let wav_bytes = result.must();
 
         let fmt_tag = u16::from_le_bytes([wav_bytes[20], wav_bytes[21]]);
         assert_eq!(fmt_tag, 1); // PCM

@@ -544,6 +544,7 @@ pub fn resolve_secret(field: &str, raw: &str) -> Result<String, SecretError> {
     resolver.resolve_raw(field, raw)
 }
 
+#[cfg(test)]
 fn resolve_secret_with(
     field: &str,
     raw: &str,
@@ -692,6 +693,28 @@ pub fn secret_is_weak(value: &str, min_len: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn minimal_config(extra: &str) -> String {
@@ -720,19 +743,19 @@ udp_port = 15060
     #[test]
     fn parses_secret_reference_prefixes() {
         assert_eq!(
-            parse_secret_ref("env:PULSE_DB_PASSWORD").unwrap(),
+            parse_secret_ref("env:PULSE_DB_PASSWORD").must(),
             SecretRef::Env("PULSE_DB_PASSWORD".to_string())
         );
         assert_eq!(
-            parse_secret_ref("file:/run/secrets/sip-trunk").unwrap(),
+            parse_secret_ref("file:/run/secrets/sip-trunk").must(),
             SecretRef::File("/run/secrets/sip-trunk".to_string())
         );
         assert_eq!(
-            parse_secret_ref("literal:env:not-a-ref").unwrap(),
+            parse_secret_ref("literal:env:not-a-ref").must(),
             SecretRef::Literal("env:not-a-ref".to_string())
         );
         assert_eq!(
-            parse_secret_ref("plain-value").unwrap(),
+            parse_secret_ref("plain-value").must(),
             SecretRef::Literal("plain-value".to_string())
         );
         assert!(parse_secret_ref("env:").is_err());
@@ -744,25 +767,25 @@ udp_port = 15060
     #[test]
     fn resolves_env_file_and_literal_values() {
         assert_eq!(
-            resolve_secret_with("test.field", "env:TEST_SESSION_SECRET", &test_env).unwrap(),
+            resolve_secret_with("test.field", "env:TEST_SESSION_SECRET", &test_env).must(),
             "session-secret-from-env-0123456789abcdef"
         );
 
         let path = std::env::temp_dir().join("rustpbx-secret-resolve-test.txt");
-        std::fs::write(&path, "from-file\r\n").unwrap();
+        std::fs::write(&path, "from-file\r\n").must();
         let reference = format!("file:{}", path.display());
         assert_eq!(
-            resolve_secret_with("test.field", &reference, &test_env).unwrap(),
+            resolve_secret_with("test.field", &reference, &test_env).must(),
             "from-file"
         );
         std::fs::remove_file(&path).ok();
 
         assert_eq!(
-            resolve_secret_with("test.field", "literal", &test_env).unwrap(),
+            resolve_secret_with("test.field", "literal", &test_env).must(),
             "literal"
         );
         assert_eq!(
-            resolve_secret_with("test.field", "literal:env:X", &test_env).unwrap(),
+            resolve_secret_with("test.field", "literal:env:X", &test_env).must(),
             "env:X"
         );
 
@@ -779,7 +802,7 @@ udp_port = 15060
     #[test]
     fn resolves_secret_fields_during_config_load() {
         let file_key = std::env::temp_dir().join("rustpbx-secret-config-ai-key.txt");
-        std::fs::write(&file_key, "sk-file-provider-key").unwrap();
+        std::fs::write(&file_key, "sk-file-provider-key").must();
         // TOML basic strings treat backslash as an escape; use forward slashes.
         let file_key_ref = file_key.display().to_string().replace('\\', "/");
 
@@ -807,13 +830,13 @@ password = "env:TEST_TRUNK_PASSWORD"
 "#,
             file_key_ref
         ));
-        let mut config: Config = toml::from_str(&raw).expect("parse config");
-        resolve_config_secrets_with(&mut config, &test_env).expect("resolve secrets");
+        let mut config: Config = toml::from_str(&raw).must();
+        resolve_config_secrets_with(&mut config, &test_env).must();
 
         assert_eq!(config.database_url, "postgres://user:from-env@db/pluse");
         #[cfg(feature = "console")]
         {
-            let console = config.console.as_ref().expect("console section");
+            let console = config.console.as_ref().must();
             assert_eq!(
                 console.session_secret,
                 "session-secret-from-env-0123456789abcdef"
@@ -821,13 +844,13 @@ password = "env:TEST_TRUNK_PASSWORD"
             assert_eq!(console.api_tokens[0].token, "literal-console-token");
         }
         assert_eq!(
-            config.ai.as_ref().unwrap().llm_providers[0]
+            config.ai.as_ref().must().llm_providers[0]
                 .api_key
                 .as_deref(),
             Some("sk-file-provider-key")
         );
         assert_eq!(
-            config.realtime.as_ref().unwrap()[0].api_key.as_deref(),
+            config.realtime.as_ref().must()[0].api_key.as_deref(),
             Some("rt-key")
         );
         assert_eq!(
@@ -838,7 +861,7 @@ password = "env:TEST_TRUNK_PASSWORD"
         // Missing env reference must fail loading instead of booting with an
         // empty secret.
         let bad = minimal_config("database_url = \"env:TEST_MISSING_DB_URL\"");
-        let mut bad_config: Config = toml::from_str(&bad).expect("parse bad config");
+        let mut bad_config: Config = toml::from_str(&bad).must();
         let err = resolve_config_secrets_with(&mut bad_config, &test_env).unwrap_err();
         assert!(matches!(err, SecretError::MissingEnv { .. }), "{err}");
 

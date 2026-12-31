@@ -96,13 +96,35 @@ impl CpsLimiter {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use std::sync::{Arc, Barrier};
     use std::time::Duration;
 
     #[test]
     fn allows_initial_burst_and_rejects_next_call() {
-        let limiter = CpsLimiter::new(NonZeroU32::new(3).unwrap());
+        let limiter = CpsLimiter::new(NonZeroU32::new(3).must());
 
         assert_eq!(limiter.try_acquire(), Ok(()));
         assert_eq!(limiter.try_acquire(), Ok(()));
@@ -112,9 +134,9 @@ mod tests {
 
     #[test]
     fn refills_continuously_at_configured_rate() {
-        let limiter = CpsLimiter::new(NonZeroU32::new(20).unwrap());
+        let limiter = CpsLimiter::new(NonZeroU32::new(20).must());
         for _ in 0..20 {
-            limiter.try_acquire().unwrap();
+            limiter.try_acquire().must();
         }
         assert_eq!(limiter.try_acquire(), Err(CpsLimitExceeded { limit: 20 }));
 
@@ -127,7 +149,7 @@ mod tests {
     fn concurrent_acquires_do_not_spuriously_reject_burst() {
         const LIMIT: u32 = 128;
         const ATTEMPTS: usize = LIMIT as usize;
-        let limiter = Arc::new(CpsLimiter::new(NonZeroU32::new(LIMIT).unwrap()));
+        let limiter = Arc::new(CpsLimiter::new(NonZeroU32::new(LIMIT).must()));
         let barrier = Arc::new(Barrier::new(ATTEMPTS + 1));
         let mut threads = Vec::new();
 
@@ -143,7 +165,7 @@ mod tests {
         barrier.wait();
         let accepted = threads
             .into_iter()
-            .map(|thread| thread.join().unwrap())
+            .map(|thread| thread.join().must())
             .filter(|accepted| *accepted)
             .count();
 

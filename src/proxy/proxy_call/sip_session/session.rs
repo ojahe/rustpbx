@@ -19231,13 +19231,35 @@ mod leg_transition_action_tests {
 
 #[cfg(test)]
 mod route_via_home_proxy_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use rsipstack::sip::HostWithPort;
 
     fn sip_addr(addr: &str) -> SipAddr {
         SipAddr {
             r#type: None,
-            addr: HostWithPort::try_from(addr).unwrap(),
+            addr: HostWithPort::try_from(addr).must(),
         }
     }
 

@@ -7,6 +7,28 @@
 //! Lives in its own integration-test binary because `MEDIA_RUNTIME` is a
 //! process-wide `OnceLock`.
 
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use std::time::Duration;
 
 use rustpbx_media::{
@@ -23,12 +45,12 @@ fn data_plane_tasks_run_on_media_runtime_not_sip_runtime() {
         .thread_name("media-worker")
         .enable_all()
         .build()
-        .expect("build media runtime");
+        .must();
     let media_handle = media_rt.handle().clone();
     let media_id = media_handle.id();
 
     set_media_runtime(media_handle.clone());
-    assert_eq!(configured().expect("configured media runtime").id(), media_id);
+    assert_eq!(configured().must().id(), media_id);
 
     // Use a single-threaded SIP runtime so any leaked one-shot task spawned
     // onto sip_rt cannot finish on a background thread before we assert
@@ -36,7 +58,7 @@ fn data_plane_tasks_run_on_media_runtime_not_sip_runtime() {
     let sip_rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .expect("build sip runtime");
+        .must();
     let sip_handle = sip_rt.handle().clone();
     let sip_id = sip_handle.id();
     assert_ne!(sip_id, media_id);
@@ -45,7 +67,7 @@ fn data_plane_tasks_run_on_media_runtime_not_sip_runtime() {
         // Confirm we are executing on the SIP runtime with zero spawned tasks.
         assert_eq!(tokio::runtime::Handle::current().id(), sip_id);
         assert_eq!(
-            media_runtime_handle().expect("media handle").id(),
+            media_runtime_handle().must().id(),
             media_id
         );
         assert_eq!(sip_handle.metrics().num_alive_tasks(), 0);
@@ -77,7 +99,7 @@ fn data_plane_tasks_run_on_media_runtime_not_sip_runtime() {
                 }),
             ),
         ] {
-            let (spawned_rt_id, thread_name) = fut.await.expect("spawn join");
+            let (spawned_rt_id, thread_name) = fut.await.must();
             assert_eq!(spawned_rt_id, media_id, "{label} must run on media_rt");
             assert!(
                 thread_name.starts_with("media-worker"),
@@ -90,9 +112,9 @@ fn data_plane_tasks_run_on_media_runtime_not_sip_runtime() {
         let baseline_media_tasks = media_handle.metrics().num_alive_tasks();
         let cfg = LegConfig::rtp_pcmu();
         let leg_a = create_leg("caller", &cfg, None, CaptureRoute::Classic)
-            .expect("create caller leg from sip runtime");
+            .must();
         let leg_b = create_leg("callee", &cfg, None, CaptureRoute::Deferred)
-            .expect("create callee leg from sip runtime");
+            .must();
 
         for leg in [&leg_a, &leg_b] {
             let pc_rt = leg
@@ -100,7 +122,7 @@ fn data_plane_tasks_run_on_media_runtime_not_sip_runtime() {
                 .config()
                 .runtime_handle
                 .as_ref()
-                .expect("PeerConnection must receive media runtime_handle");
+                .must();
             assert_eq!(
                 pc_rt.id(),
                 media_id,
@@ -127,13 +149,13 @@ fn data_plane_tasks_run_on_media_runtime_not_sip_runtime() {
         bridge
             .select_pair(leg_a.clone(), leg_b.clone())
             .await
-            .expect("select pair");
-        let offer = leg_a.create_offer().await.expect("create offer");
-        let answer = leg_b.answer(&offer).await.expect("create answer");
+            .must();
+        let offer = leg_a.create_offer().await.must();
+        let answer = leg_b.answer(&offer).await.must();
         leg_a
             .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
             .await
-            .expect("apply remote answer");
+            .must();
 
         let before_activate_media_tasks = media_handle.metrics().num_alive_tasks();
         bridge.accept(LegSide::A).await;
@@ -165,27 +187,27 @@ fn data_plane_tasks_run_on_media_runtime_not_sip_runtime() {
         let mut srtp_cfg = LegConfig::rtp_pcmu();
         srtp_cfg.transport = TransportMode::Srtp;
         let srtp_a = create_leg("srtp-a", &srtp_cfg, None, CaptureRoute::Classic)
-            .expect("create srtp_a");
+            .must();
         let srtp_b = create_leg("srtp-b", &srtp_cfg, None, CaptureRoute::Deferred)
-            .expect("create srtp_b");
+            .must();
         assert_eq!(sip_handle.metrics().num_alive_tasks(), 0, "after create srtp legs");
-        let offer1 = srtp_a.create_offer().await.expect("srtp offer1");
+        let offer1 = srtp_a.create_offer().await.must();
         assert_eq!(sip_handle.metrics().num_alive_tasks(), 0, "after offer1");
-        let answer1 = srtp_b.answer(&offer1).await.expect("srtp answer1");
+        let answer1 = srtp_b.answer(&offer1).await.must();
         assert_eq!(sip_handle.metrics().num_alive_tasks(), 0, "after answer1");
         srtp_a
             .apply_remote_sdp(&answer1, rustrtc::SdpType::Answer)
             .await
-            .expect("srtp apply answer1");
+            .must();
         assert_eq!(sip_handle.metrics().num_alive_tasks(), 0, "after apply answer1");
 
         // Rekey (local-answer direction): a fresh SRTP peer offers a new SDES
         // crypto key to srtp_b, exercising set_local() -> set_local_description().
         let srtp_rekey = create_leg("srtp-rekey", &srtp_cfg, None, CaptureRoute::Deferred)
-            .expect("create srtp_rekey");
-        let offer2 = srtp_rekey.create_offer().await.expect("srtp offer2");
+            .must();
+        let offer2 = srtp_rekey.create_offer().await.must();
         assert_eq!(sip_handle.metrics().num_alive_tasks(), 0, "after offer2");
-        let answer2 = srtp_b.answer(&offer2).await.expect("srtp rekey answer2");
+        let answer2 = srtp_b.answer(&offer2).await.must();
         assert_eq!(
             sip_handle.metrics().num_alive_tasks(),
             0,
@@ -196,13 +218,13 @@ fn data_plane_tasks_run_on_media_runtime_not_sip_runtime() {
         // receives a rekeyed SDES answer from a fresh peer via
         // apply_remote_sdp() -> set_remote_description().
         let srtp_rekey2 = create_leg("srtp-rekey2", &srtp_cfg, None, CaptureRoute::Deferred)
-            .expect("create srtp_rekey2");
-        let offer3 = srtp_a.create_offer().await.expect("srtp offer3");
-        let answer3 = srtp_rekey2.answer(&offer3).await.expect("srtp answer3");
+            .must();
+        let offer3 = srtp_a.create_offer().await.must();
+        let answer3 = srtp_rekey2.answer(&offer3).await.must();
         srtp_a
             .apply_remote_sdp(&answer3, rustrtc::SdpType::Answer)
             .await
-            .expect("srtp apply rekey answer3");
+            .must();
         assert_eq!(
             sip_handle.metrics().num_alive_tasks(),
             0,

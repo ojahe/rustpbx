@@ -2100,6 +2100,30 @@ pub async fn delete_routing(
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use crate::console::handlers::test_helpers::{setup_state, superuser, unprivileged_user};
 
     use super::*;
@@ -2108,7 +2132,7 @@ mod tests {
 
     #[test]
     fn voicemail_shortcode_respects_commerce_and_settings() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let mut config = crate::config::Config::default();
         config.proxy.generated_dir = dir.path().to_string_lossy().into_owned();
         let path = config.config_dir().join("voicemail.toml");
@@ -2120,7 +2144,7 @@ mod tests {
             ("check_voicemail_number = \"*98\"\ncheck_voicemail_enabled = false", "*98"),
             ("invalid toml", "*97"),
         ] {
-            std::fs::write(&path, content).unwrap();
+            std::fs::write(&path, content).must();
             assert_eq!(
                 check_voicemail_shortcode(&config),
                 if cfg!(feature = "commerce") { expected } else { "*97" }
@@ -2190,7 +2214,7 @@ mod tests {
         }
         .insert(db)
         .await
-        .expect("insert route");
+        .must();
 
         assert!(
             !state
@@ -2266,31 +2290,31 @@ mod tests {
             notes: vec![],
         };
 
-        let value = serde_json::to_value(&doc).unwrap();
-        let obj = value.as_object().expect("value should be object");
+        let value = serde_json::to_value(&doc).must();
+        let obj = value.as_object().must();
 
         let source_trunk_val = obj
             .get("source_trunk")
-            .expect("source_trunk key should exist");
+            .must();
         assert_eq!(source_trunk_val, &Value::String("trunk-a".into()));
 
         let action = obj
             .get("action")
-            .expect("action key should exist")
+            .must()
             .as_object()
-            .expect("action should be object");
+            .must();
         let trunks = action
             .get("trunks")
-            .expect("action.trunks key should exist")
+            .must()
             .as_array()
-            .expect("trunks should be array");
+            .must();
         assert_eq!(trunks.len(), 2);
-        assert_eq!(trunks[0].get("name").unwrap().as_str().unwrap(), "trunk-b");
-        assert_eq!(trunks[0].get("weight").unwrap().as_i64().unwrap(), 100);
-        assert_eq!(trunks[1].get("name").unwrap().as_str().unwrap(), "trunk-c");
-        assert_eq!(trunks[1].get("weight").unwrap().as_i64().unwrap(), 50);
+        assert_eq!(trunks[0].get("name").must().as_str().must(), "trunk-b");
+        assert_eq!(trunks[0].get("weight").must().as_i64().must(), 100);
+        assert_eq!(trunks[1].get("name").must().as_str().must(), "trunk-c");
+        assert_eq!(trunks[1].get("weight").must().as_i64().must(), 50);
         assert_eq!(
-            action.get("target_type").unwrap().as_str().unwrap(),
+            action.get("target_type").must().as_str().must(),
             "sip_trunk"
         );
     }
@@ -2325,7 +2349,7 @@ mod tests {
         };
 
         let metadata = doc.metadata_value();
-        let doc2: RouteDocument = serde_json::from_value(metadata).unwrap();
+        let doc2: RouteDocument = serde_json::from_value(metadata).must();
         assert_eq!(doc2.source_trunk, Some("trunk-a".into()));
         assert_eq!(doc2.action.trunks.len(), 1);
         assert_eq!(doc2.action.trunks[0].name, "trunk-b");
@@ -2346,9 +2370,9 @@ mod tests {
             ..Default::default()
         };
 
-        doc.validate().expect("realtime preset present should pass");
+        doc.validate().must();
 
-        let doc2: RouteDocument = serde_json::from_value(doc.metadata_value()).unwrap();
+        let doc2: RouteDocument = serde_json::from_value(doc.metadata_value()).must();
         assert_eq!(doc2.action.target_type, RouteTargetKind::Realtime);
         assert_eq!(doc2.action.realtime_preset, Some("support-bot".into()));
 
@@ -2404,7 +2428,7 @@ mod tests {
         rewrite.insert("to_user".into(), Value::String("0{1}".into()));
         doc_with_match_rewrite(matchers, rewrite)
             .validate()
-            .expect("valid patterns should pass");
+            .must();
     }
 
     #[test]
@@ -2455,7 +2479,7 @@ mod tests {
         ok_rewrite.insert("to_user".into(), Value::String("86{1}".into()));
         doc_with_match_rewrite(matchers, ok_rewrite)
             .validate()
-            .expect("in-range group should pass");
+            .must();
     }
 
     #[tokio::test]
@@ -2491,7 +2515,7 @@ mod tests {
         }
         .insert(db)
         .await
-        .expect("insert trunk");
+        .must();
 
         let payload = json!({
             "name": "strip-00-to-carrier",
@@ -2512,7 +2536,7 @@ mod tests {
             "notes": []
         });
         let doc: RouteDocument =
-            serde_json::from_value(payload).expect("quick create payload should deserialize");
+            serde_json::from_value(payload).must();
         let resp = create_routing(State(state.clone()), AuthRequired(superuser()), Json(doc)).await;
         assert_eq!(resp.status(), StatusCode::OK);
 
@@ -2520,22 +2544,22 @@ mod tests {
             .filter(RoutingColumn::Name.eq("strip-00-to-carrier"))
             .one(db)
             .await
-            .expect("query route")
-            .expect("quick-created route persisted");
-        let filters: Value = model.header_filters.clone().expect("match filters stored");
+            .must()
+            .must();
+        let filters: Value = model.header_filters.clone().must();
         assert_eq!(
             filters.get("to_user").and_then(|v| v.as_str()),
             Some("^00(\\d+)$")
         );
-        let rewrites: Value = model.rewrite_rules.clone().expect("rewrite rules stored");
+        let rewrites: Value = model.rewrite_rules.clone().must();
         assert_eq!(
             rewrites.get("to_user").and_then(|v| v.as_str()),
             Some("{1}")
         );
-        let trunks = model.target_trunks.expect("target trunks stored");
+        let trunks = model.target_trunks.must();
         assert!(
             serde_json::to_string(&trunks)
-                .unwrap()
+                .must()
                 .contains("carrier-a")
         );
     }
@@ -2552,8 +2576,8 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
-            .expect("read routing page body");
-        let html = std::str::from_utf8(&body).expect("routing page should be utf8");
+            .must();
+        let html = std::str::from_utf8(&body).must();
         assert!(
             html.contains("openQuickCreate"),
             "quick create modal missing"
@@ -2572,8 +2596,8 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
-            .expect("read routing form body");
-        let html = std::str::from_utf8(&body).expect("routing form should be utf8");
+            .must();
+        let html = std::str::from_utf8(&body).must();
         assert!(
             html.contains("routingForm"),
             "routing form component missing"

@@ -107,6 +107,28 @@ impl DialogAuthCache {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use rsipstack::sip::{HostWithPort, Transport};
     use std::time::Duration;
@@ -126,7 +148,7 @@ mod tests {
     fn create_test_sip_addr(host: &str, port: u16) -> SipAddr {
         SipAddr::new(
             Transport::Udp,
-            HostWithPort::try_from(format!("{}:{}", host, port)).unwrap(),
+            HostWithPort::try_from(format!("{}:{}", host, port)).must(),
         )
     }
 

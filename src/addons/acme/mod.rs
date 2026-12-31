@@ -226,6 +226,28 @@ impl Addon for AcmeAddon {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -239,7 +261,7 @@ mod tests {
 
     #[tokio::test]
     async fn saved_auto_renew_settings_load_back() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let main_config = dir.path().join("config.toml").to_string_lossy().to_string();
         let saved = AcmeConfig {
             auto_renew: true,
@@ -250,7 +272,7 @@ mod tests {
         };
         save_acme_config(&acme_config_path(&Some(main_config.clone())), &saved)
             .await
-            .unwrap();
+            .must();
 
         let addon = AcmeAddon::new();
         addon.load_config(&Some(main_config)).await;

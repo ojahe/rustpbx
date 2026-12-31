@@ -169,6 +169,29 @@ impl H264FrameAssembler {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
 
     fn nal(nal_type: u8, body: &[u8]) -> Vec<u8> {
@@ -236,7 +259,7 @@ mod tests {
     fn flush_emits_partial_frame_once() {
         let mut asm = H264FrameAssembler::new();
         assert!(asm.push_nal(&nal(1, b"x"), 15000, false).is_none());
-        let frame = asm.flush().expect("partial AU flushed");
+        let frame = asm.flush().must();
         assert_eq!(frame.rtp_timestamp, 15000);
         assert!(asm.flush().is_none());
     }

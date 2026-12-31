@@ -391,6 +391,28 @@ pub fn ip_from_source(source: &str) -> Option<IpAddr> {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use rustpbx_models::migration::Migrator as ModelsMigrator;
     use sea_orm_migration::MigratorTrait;
@@ -407,8 +429,8 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     async fn migrated_db() -> sea_orm::DatabaseConnection {
-        let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
-        ModelsMigrator::up(&db, None).await.unwrap();
+        let db = sea_orm::Database::connect("sqlite::memory:").await.must();
+        ModelsMigrator::up(&db, None).await.must();
         db
     }
 
@@ -441,7 +463,7 @@ mod tests {
     }
 
     fn ip(s: &str) -> IpAddr {
-        s.parse().unwrap()
+        s.parse().must()
     }
 
     #[tokio::test]
@@ -465,36 +487,36 @@ mod tests {
     #[tokio::test]
     async fn escalation_persists_across_store_instances() {
         let dir = std::env::temp_dir().join(format!("rustpbx_ban_test_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir).must();
         let url = format!("{}?mode=rwc", rustpbx_models::sqlite_url(&dir.join("bans.db")));
 
-        let db1 = sea_orm::Database::connect(&url).await.unwrap();
-        rustpbx_models::migration::Migrator::up(&db1, None).await.unwrap();
+        let db1 = sea_orm::Database::connect(&url).await.must();
+        rustpbx_models::migration::Migrator::up(&db1, None).await.must();
         let (_clock1, now1) = FakeClock::new();
         let store1 = BanStore::with_clock(db1, cfg(2, vec![60, 120], vec![]), None, now1);
         let target = ip("8.8.8.8");
         store1.record_auth_failure(target, "u", "REGISTER").await;
         store1.record_auth_failure(target, "u", "REGISTER").await;
         assert!(store1.is_banned(&target));
-        store1.db.close().await.unwrap();
+        store1.db.close().await.must();
 
-        let db2 = sea_orm::Database::connect(&url).await.unwrap();
+        let db2 = sea_orm::Database::connect(&url).await.must();
         let (_clock2, now2) = FakeClock::new();
         let store2 = BanStore::with_clock(db2.clone(), cfg(2, vec![60, 120], vec![]), None, now2);
-        store2.reload().await.unwrap();
+        store2.reload().await.must();
         assert!(store2.is_banned(&target), "ban must survive restart");
 
         store2.record_auth_failure(target, "u", "INVITE").await;
         store2.record_auth_failure(target, "u", "INVITE").await;
         assert!(store2.is_banned(&target));
 
-        let rows = store2.list_active().await.unwrap();
-        let row = rows.iter().find(|r| r.ip == "8.8.8.8").unwrap();
+        let rows = store2.list_active().await.must();
+        let row = rows.iter().find(|r| r.ip == "8.8.8.8").must();
         assert_eq!(row.offense_count, 2, "second offense must escalate");
 
-        assert!(store2.release("8.8.8.8", "test").await.unwrap());
+        assert!(store2.release("8.8.8.8", "test").await.must());
         assert!(!store2.is_banned(&target));
-        db2.close().await.unwrap();
+        db2.close().await.must();
         std::fs::remove_dir_all(&dir).ok();
     }
 

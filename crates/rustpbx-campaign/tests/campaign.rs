@@ -1,3 +1,25 @@
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -42,14 +64,14 @@ async fn call(
         builder = builder.header("content-type", "application/json");
     }
     let payload = body.map(|value| value.to_string()).unwrap_or_default();
-    let request = builder.body(Body::from(payload)).unwrap();
-    let response = app.clone().oneshot(request).await.unwrap();
+    let request = builder.body(Body::from(payload)).must();
+    let response = app.clone().oneshot(request).await.must();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.must();
     let value = if bytes.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&bytes).unwrap()
+        serde_json::from_slice(&bytes).must()
     };
     (status, value)
 }
@@ -81,8 +103,8 @@ fn compiler_renders_variables_and_blocks_missing_ones() {
         &flow_content().to_string(),
         &json!({ "company": "示例科技", "contact": "张三" }),
     )
-    .unwrap();
-    let instructions = app_params["instructions"].as_str().unwrap();
+    .must();
+    let instructions = app_params["instructions"].as_str().must();
     assert!(instructions.contains("示例科技"));
     assert!(instructions.contains("张三"));
     assert_eq!(app_params["preset"], "sales_realtime");
@@ -90,7 +112,7 @@ fn compiler_renders_variables_and_blocks_missing_ones() {
     assert!(
         app_params
             .as_object()
-            .unwrap()
+            .must()
             .values()
             .all(Value::is_string),
         "realtime app params must all be strings"
@@ -113,7 +135,7 @@ fn compiler_renders_variables_and_blocks_missing_ones() {
 fn compiler_rejects_unsupported_engine() {
     let mut flow = flow_content();
     flow.as_object_mut()
-        .unwrap()
+        .must()
         .insert("engine".to_string(), json!("ivr"));
     let error = compile(
         &script_content().to_string(),
@@ -127,7 +149,7 @@ fn compiler_rejects_unsupported_engine() {
     );
 
     let mut missing = flow_content();
-    missing.as_object_mut().unwrap().remove("engine");
+    missing.as_object_mut().must().remove("engine");
     let error = compile(
         &script_content().to_string(),
         &missing.to_string(),
@@ -152,7 +174,7 @@ async fn campaign_targets_are_tenant_scoped() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let script_version_id = script["id"].as_str().unwrap();
+    let script_version_id = script["id"].as_str().must();
 
     let (status, detail) = call(
         &app,
@@ -163,7 +185,7 @@ async fn campaign_targets_are_tenant_scoped() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let version_id = detail["versions"][0]["id"].as_str().unwrap();
+    let version_id = detail["versions"][0]["id"].as_str().must();
 
     let (status, campaign) = call(
         &app,
@@ -178,7 +200,7 @@ async fn campaign_targets_are_tenant_scoped() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let campaign_id = campaign["id"].as_str().unwrap();
+    let campaign_id = campaign["id"].as_str().must();
 
     let (status, imported) = call(
         &app,
@@ -211,7 +233,7 @@ async fn campaign_targets_are_tenant_scoped() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(targets.as_array().unwrap().len(), 1);
+    assert_eq!(targets.as_array().must().len(), 1);
 
     let (status, _) = call(
         &app,
@@ -236,11 +258,11 @@ async fn campaign_rejects_foreign_script_version() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let script_id = script["id"].as_str().unwrap();
+    let script_id = script["id"].as_str().must();
 
     let (status, detail) = call(&app, "GET", &format!("/scripts/{script_id}"), "t3", None).await;
     assert_eq!(status, StatusCode::OK);
-    let version_id = detail["versions"][0]["id"].as_str().unwrap();
+    let version_id = detail["versions"][0]["id"].as_str().must();
 
     let (status, _) = call(
         &app,
@@ -268,7 +290,7 @@ async fn dnc_api_and_runtime_policy_fields() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let script_version_id = script["id"].as_str().unwrap();
+    let script_version_id = script["id"].as_str().must();
     let (_, detail) = call(
         &app,
         "GET",
@@ -277,7 +299,7 @@ async fn dnc_api_and_runtime_policy_fields() {
         None,
     )
     .await;
-    let version_id = detail["versions"][0]["id"].as_str().unwrap();
+    let version_id = detail["versions"][0]["id"].as_str().must();
 
     // Campaign accepts the runtime policy fields and rejects bad windows.
     let (status, campaign) = call(
@@ -300,7 +322,7 @@ async fn dnc_api_and_runtime_policy_fields() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let campaign_id = campaign["id"].as_str().unwrap();
+    let campaign_id = campaign["id"].as_str().must();
 
     let (status, _) = call(
         &app,
@@ -359,10 +381,10 @@ async fn dnc_api_and_runtime_policy_fields() {
     assert_eq!(status, StatusCode::CREATED);
     let (status, list) = call(&app, "GET", "/dnc", "t2", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list.as_array().must().len(), 1);
     let (status, other) = call(&app, "GET", "/dnc", "t3", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(other.as_array().unwrap().is_empty());
+    assert!(other.as_array().must().is_empty());
     let (status, _) = call(&app, "DELETE", "/dnc/13800000000", "t2", None).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = call(&app, "DELETE", "/dnc/13800000000", "t2", None).await;
@@ -402,9 +424,9 @@ async fn csv_import_timeseries_and_contact_deletion() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let script_id = script["id"].as_str().unwrap();
+    let script_id = script["id"].as_str().must();
     let (_, detail) = call(&app, "GET", &format!("/scripts/{script_id}"), "t2", None).await;
-    let version_id = detail["versions"][0]["id"].as_str().unwrap();
+    let version_id = detail["versions"][0]["id"].as_str().must();
     let (status, campaign) = call(
         &app,
         "POST",
@@ -414,7 +436,7 @@ async fn csv_import_timeseries_and_contact_deletion() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let campaign_id = campaign["id"].as_str().unwrap();
+    let campaign_id = campaign["id"].as_str().must();
 
     let csv = "phone,display_name,company\n\
                +86 138-0000-0000,张三,示例科技\n\
@@ -426,11 +448,11 @@ async fn csv_import_timeseries_and_contact_deletion() {
         .header("x-campaign-token", "t2")
         .header("content-type", "text/csv")
         .body(Body::from(csv))
-        .expect("valid request");
-    let response = app.clone().oneshot(request).await.expect("router responds");
+        .must();
+    let response = app.clone().oneshot(request).await.must();
     assert_eq!(response.status(), StatusCode::CREATED);
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.must();
+    let body: Value = serde_json::from_slice(&bytes).must();
     assert_eq!(body["inserted"], 2);
     assert_eq!(body["skipped"], 1);
 
@@ -443,17 +465,17 @@ async fn csv_import_timeseries_and_contact_deletion() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let targets = targets.as_array().unwrap();
+    let targets = targets.as_array().must();
     assert_eq!(targets.len(), 2);
     let first = targets
         .iter()
         .find(|t| t["phone"] == "+8613800000000")
-        .expect("normalized phone stored");
+        .must();
     assert_eq!(first["vars_json"], r#"{"company":"示例科技"}"#);
     let second = targets
         .iter()
         .find(|t| t["phone"] == "13800000001")
-        .unwrap();
+        .must();
     assert_eq!(second["vars_json"], r#"{"company":"示例,科技"}"#);
 
     let (status, series) = call(
@@ -496,7 +518,7 @@ async fn csv_import_timeseries_and_contact_deletion() {
         None,
     )
     .await;
-    assert_eq!(targets.as_array().unwrap().len(), 1);
+    assert_eq!(targets.as_array().must().len(), 1);
 }
 
 #[tokio::test]
@@ -511,9 +533,9 @@ async fn predictive_pacing_frequency_alerts_and_compliance_endpoints() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let script_id = script["id"].as_str().unwrap();
+    let script_id = script["id"].as_str().must();
     let (_, detail) = call(&app, "GET", &format!("/scripts/{script_id}"), "t2", None).await;
-    let version_id = detail["versions"][0]["id"].as_str().unwrap();
+    let version_id = detail["versions"][0]["id"].as_str().must();
 
     let (status, campaign) = call(
         &app,
@@ -536,7 +558,7 @@ async fn predictive_pacing_frequency_alerts_and_compliance_endpoints() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let campaign_id = campaign["id"].as_str().unwrap();
+    let campaign_id = campaign["id"].as_str().must();
 
     let (_, detail) = call(
         &app,
@@ -600,7 +622,7 @@ async fn predictive_pacing_frequency_alerts_and_compliance_endpoints() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(alerts["alerts"].as_array().unwrap().is_empty());
+    assert!(alerts["alerts"].as_array().must().is_empty());
 
     let (status, summaries) = call(
         &app,
@@ -611,7 +633,7 @@ async fn predictive_pacing_frequency_alerts_and_compliance_endpoints() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(summaries.as_array().unwrap().is_empty());
+    assert!(summaries.as_array().must().is_empty());
 
     let (status, exported) = call(
         &app,
@@ -691,26 +713,26 @@ async fn predictive_pacing_frequency_alerts_and_compliance_endpoints() {
 }
 
 async fn spawn_fake_ftp(csv: &'static str) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let data_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let data_addr = data_listener.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let addr = listener.local_addr().must();
+    let data_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let data_addr = data_listener.local_addr().must();
     tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
+        let (stream, _) = listener.accept().await.must();
         let (read_half, mut writer) = stream.into_split();
         let mut reader = tokio::io::BufReader::new(read_half);
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-        writer.write_all(b"220 ready\r\n").await.unwrap();
+        writer.write_all(b"220 ready\r\n").await.must();
         loop {
             let mut line = String::new();
-            if reader.read_line(&mut line).await.unwrap() == 0 {
+            if reader.read_line(&mut line).await.must() == 0 {
                 break;
             }
             let command = line.trim().to_ascii_uppercase();
             if command.starts_with("USER") || command.starts_with("PASS") {
-                writer.write_all(b"230 ok\r\n").await.unwrap();
+                writer.write_all(b"230 ok\r\n").await.must();
             } else if command.starts_with("TYPE") {
-                writer.write_all(b"200 ok\r\n").await.unwrap();
+                writer.write_all(b"200 ok\r\n").await.must();
             } else if command.starts_with("PASV") {
                 let octets: Vec<&str> = "127.0.0.1".split('.').collect();
                 let port = data_addr.port();
@@ -723,18 +745,18 @@ async fn spawn_fake_ftp(csv: &'static str) -> String {
                     port / 256,
                     port % 256
                 );
-                writer.write_all(response.as_bytes()).await.unwrap();
+                writer.write_all(response.as_bytes()).await.must();
             } else if command.starts_with("RETR") {
-                writer.write_all(b"150 opening\r\n").await.unwrap();
-                let (mut data_stream, _) = data_listener.accept().await.unwrap();
-                data_stream.write_all(csv.as_bytes()).await.unwrap();
+                writer.write_all(b"150 opening\r\n").await.must();
+                let (mut data_stream, _) = data_listener.accept().await.must();
+                data_stream.write_all(csv.as_bytes()).await.must();
                 data_stream.shutdown().await.ok();
-                writer.write_all(b"226 done\r\n").await.unwrap();
+                writer.write_all(b"226 done\r\n").await.must();
             } else if command.starts_with("QUIT") {
-                writer.write_all(b"221 bye\r\n").await.unwrap();
+                writer.write_all(b"221 bye\r\n").await.must();
                 break;
             } else {
-                writer.write_all(b"200 ok\r\n").await.unwrap();
+                writer.write_all(b"200 ok\r\n").await.must();
             }
         }
     });
@@ -753,9 +775,9 @@ async fn ftp_imports_csv_from_server() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let script_id = script["id"].as_str().unwrap();
+    let script_id = script["id"].as_str().must();
     let (_, detail) = call(&app, "GET", &format!("/scripts/{script_id}"), "t2", None).await;
-    let version_id = detail["versions"][0]["id"].as_str().unwrap();
+    let version_id = detail["versions"][0]["id"].as_str().must();
     let (status, campaign) = call(
         &app,
         "POST",
@@ -765,7 +787,7 @@ async fn ftp_imports_csv_from_server() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let campaign_id = campaign["id"].as_str().unwrap();
+    let campaign_id = campaign["id"].as_str().must();
 
     let url =
         spawn_fake_ftp("phone,display_name,company\n+86 139-0000-0000,王五,示例科技\nbad,无效,-\n")
@@ -792,7 +814,7 @@ async fn ftp_imports_csv_from_server() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(targets.as_array().unwrap().len(), 1);
+    assert_eq!(targets.as_array().must().len(), 1);
     assert_eq!(targets[0]["phone"], "+8613900000000");
     assert_eq!(targets[0]["vars_json"], r#"{"company":"示例科技"}"#);
 
@@ -832,14 +854,14 @@ async fn node_flow_compiles_validates_and_simulates() {
             "on_intent": { "rejected": "好的，不打扰您了" }
         }
     });
-    rustpbx_campaign::models::validate_flow_content(&flow).unwrap();
+    rustpbx_campaign::models::validate_flow_content(&flow).must();
     let app_params = compile(
         &script_content().to_string(),
         &flow.to_string(),
         &json!({ "company": "示例科技", "contact": "张三" }),
     )
-    .unwrap();
-    let instructions = app_params["instructions"].as_str().unwrap();
+    .must();
+    let instructions = app_params["instructions"].as_str().must();
     assert!(instructions.contains("节点 `greet`"));
     assert!(instructions.contains("向 张三 问好"));
     assert!(instructions.contains("识别到意图 `pricing` 时进入节点 `quote`"));
@@ -851,21 +873,21 @@ async fn node_flow_compiles_validates_and_simulates() {
         &json!({ "contact": "张三", "company": "示例科技" }),
         &["pricing".to_string()],
     )
-    .unwrap();
+    .must();
     assert_eq!(simulated, vec!["greet", "quote"]);
     let follow_next = rustpbx_campaign::compile::simulate_flow(
         &flow.to_string(),
         &json!({ "contact": "张三", "company": "示例科技" }),
         &["pricing".to_string(), "anything".to_string()],
     )
-    .unwrap();
+    .must();
     assert_eq!(follow_next, vec!["greet", "quote", "bye"]);
     let exited = rustpbx_campaign::compile::simulate_flow(
         &flow.to_string(),
         &json!({ "contact": "张三", "company": "示例科技" }),
         &["pricing".to_string(), "rejected".to_string()],
     )
-    .unwrap();
+    .must();
     assert_eq!(exited, vec!["greet", "quote", "global_exit"]);
 
     let mut bad = flow.clone();
@@ -888,14 +910,14 @@ async fn node_flow_compiles_validates_and_simulates() {
             }
         ]
     });
-    rustpbx_campaign::models::validate_flow_content(&handoff_flow).unwrap();
+    rustpbx_campaign::models::validate_flow_content(&handoff_flow).must();
     let handoff_params = compile(
         &script_content().to_string(),
         &handoff_flow.to_string(),
         &json!({ "company": "示例科技", "contact": "张三" }),
     )
-    .unwrap();
-    let handoff_instructions = handoff_params["instructions"].as_str().unwrap();
+    .must();
+    let handoff_instructions = handoff_params["instructions"].as_str().must();
     assert!(handoff_instructions.contains("转人工"));
     assert!(handoff_instructions.contains("sales-desk"));
     assert!(handoff_instructions.contains("正在为您转接销售坐席"));
@@ -904,11 +926,11 @@ async fn node_flow_compiles_validates_and_simulates() {
         &json!({}),
         &["transfer_agent".to_string(), "anything".to_string()],
     )
-    .unwrap();
+    .must();
     assert_eq!(handoff_path, vec!["greet", "transfer", "handoff:sales-desk"]);
 
     let mut bad_handoff = handoff_flow.clone();
-    bad_handoff["nodes"][1].as_object_mut().unwrap().remove("target");
+    bad_handoff["nodes"][1].as_object_mut().must().remove("target");
     assert!(rustpbx_campaign::models::validate_flow_content(&bad_handoff).is_err());
 
     let app = router(test_config());
@@ -945,9 +967,9 @@ async fn dial_modes_require_enablement_and_preview_uses_manual_dial_state() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let script_id = script["id"].as_str().unwrap();
+    let script_id = script["id"].as_str().must();
     let (_, detail) = call(&app, "GET", &format!("/scripts/{script_id}"), "t2", None).await;
-    let version_id = detail["versions"][0]["id"].as_str().unwrap();
+    let version_id = detail["versions"][0]["id"].as_str().must();
     for mode in ["preview", "power", "agentless"] {
         let (status, body) = call(
             &app,
@@ -984,9 +1006,9 @@ async fn dial_modes_require_enablement_and_preview_uses_manual_dial_state() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let script_id = script["id"].as_str().unwrap();
+    let script_id = script["id"].as_str().must();
     let (_, detail) = call(&app, "GET", &format!("/scripts/{script_id}"), "t2", None).await;
-    let version_id = detail["versions"][0]["id"].as_str().unwrap();
+    let version_id = detail["versions"][0]["id"].as_str().must();
 
     let mut campaign_ids = std::collections::HashMap::new();
     for mode in ["preview", "power", "agentless", "progressive", "predictive"] {
@@ -1004,7 +1026,7 @@ async fn dial_modes_require_enablement_and_preview_uses_manual_dial_state() {
         )
         .await;
         assert_eq!(status, StatusCode::CREATED, "mode {mode} must be accepted");
-        let campaign_id = campaign["id"].as_str().unwrap().to_string();
+        let campaign_id = campaign["id"].as_str().must().to_string();
         let (status, detail) = call(
             &app,
             "GET",
@@ -1057,8 +1079,8 @@ async fn dial_modes_require_enablement_and_preview_uses_manual_dial_state() {
         .header("x-campaign-token", "t2")
         .header("content-type", "text/csv")
         .body(Body::from(csv))
-        .expect("valid request");
-    let response = app.clone().oneshot(request).await.expect("router responds");
+        .must();
+    let response = app.clone().oneshot(request).await.must();
     assert_eq!(response.status(), StatusCode::CREATED);
 
     let (status, _) = call(
@@ -1079,10 +1101,10 @@ async fn dial_modes_require_enablement_and_preview_uses_manual_dial_state() {
         None,
     )
     .await;
-    let targets = targets.as_array().unwrap();
+    let targets = targets.as_array().must();
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0]["status"], "pending", "preview never auto-dials");
-    let target_id = targets[0]["id"].as_str().unwrap();
+    let target_id = targets[0]["id"].as_str().must();
 
     let (status, body) = call(
         &app,
@@ -1140,9 +1162,9 @@ async fn qa_rules_api_validates_updates_and_isolates_tenants() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let script_id = script["id"].as_str().unwrap();
+    let script_id = script["id"].as_str().must();
     let (_, detail) = call(&app, "GET", &format!("/scripts/{script_id}"), "t2", None).await;
-    let version_id = detail["versions"][0]["id"].as_str().unwrap();
+    let version_id = detail["versions"][0]["id"].as_str().must();
 
     // Invalid rule sets are rejected at campaign creation.
     let (status, _) = call(
@@ -1207,7 +1229,7 @@ async fn qa_rules_api_validates_updates_and_isolates_tenants() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let campaign_id = campaign["id"].as_str().unwrap();
+    let campaign_id = campaign["id"].as_str().must();
 
     let (status, body) = call(
         &app,
@@ -1316,18 +1338,18 @@ async fn dashboard_page_and_overview_match_apis_and_enforce_tenancy() {
                 .method("GET")
                 .uri("/dashboard")
                 .body(Body::empty())
-                .unwrap(),
+                .must(),
         )
         .await
-        .unwrap();
+        .must();
     assert_eq!(response.status(), StatusCode::OK);
     let html = String::from_utf8(
         to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap()
+            .must()
             .to_vec(),
     )
-    .unwrap();
+    .must();
     assert!(html.contains("Campaign Ops Dashboard"));
     assert!(html.contains("/overview"));
     assert!(html.contains("events/stream"));
@@ -1341,9 +1363,9 @@ async fn dashboard_page_and_overview_match_apis_and_enforce_tenancy() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let script_id = script["id"].as_str().unwrap();
+    let script_id = script["id"].as_str().must();
     let (_, detail) = call(&app, "GET", &format!("/scripts/{script_id}"), "t2", None).await;
-    let version_id = detail["versions"][0]["id"].as_str().unwrap();
+    let version_id = detail["versions"][0]["id"].as_str().must();
     let (status, campaign) = call(
         &app,
         "POST",
@@ -1359,7 +1381,7 @@ async fn dashboard_page_and_overview_match_apis_and_enforce_tenancy() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let id = campaign["id"].as_str().unwrap();
+    let id = campaign["id"].as_str().must();
 
     let (status, overview) = call(
         &app,
@@ -1410,10 +1432,10 @@ async fn dashboard_page_and_overview_match_apis_and_enforce_tenancy() {
                 .method("GET")
                 .uri(format!("/campaigns/{id}/overview"))
                 .body(Body::empty())
-                .unwrap(),
+                .must(),
         )
         .await
-        .unwrap();
+        .must();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
@@ -1429,9 +1451,9 @@ async fn calibration_report_apply_and_history_record_baseline() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let script_id = script["id"].as_str().unwrap();
+    let script_id = script["id"].as_str().must();
     let (_, detail) = call(&app, "GET", &format!("/scripts/{script_id}"), "t2", None).await;
-    let version_id = detail["versions"][0]["id"].as_str().unwrap();
+    let version_id = detail["versions"][0]["id"].as_str().must();
     let (status, campaign) = call(
         &app,
         "POST",
@@ -1451,7 +1473,7 @@ async fn calibration_report_apply_and_history_record_baseline() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let id = campaign["id"].as_str().unwrap();
+    let id = campaign["id"].as_str().must();
 
     // Report on zero calls: insufficient sample keeps thresholds.
     let (status, report) = call(
@@ -1506,7 +1528,7 @@ async fn calibration_report_apply_and_history_record_baseline() {
     assert_eq!(run["previous"]["max_abandon_rate_pct"], 5);
     assert_eq!(run["applied"]["max_abandon_rate_pct"], 5);
     assert_eq!(run["applied"]["amd_enabled"], false);
-    let baseline_id = run["id"].as_str().unwrap();
+    let baseline_id = run["id"].as_str().must();
 
     // The report now exposes the latest baseline; history has the row.
     let (_, report) = call(
@@ -1527,7 +1549,7 @@ async fn calibration_report_apply_and_history_record_baseline() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let calibrations = history["calibrations"].as_array().unwrap();
+    let calibrations = history["calibrations"].as_array().must();
     assert_eq!(calibrations.len(), 1);
     assert_eq!(calibrations[0]["id"], baseline_id);
     assert_ne!(calibrations[0]["applied_json"], "{}");

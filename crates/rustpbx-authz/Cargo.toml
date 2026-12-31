@@ -1,6 +1,6 @@
 [package]
 name = "rustpbx-authz"
-version = "0.5.2"
+version = "1.0.0"
 edition = "2024"
 description = "Scope-based authorization helpers for RustPBX control-plane services"
 license = "MIT"

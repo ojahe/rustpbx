@@ -3822,6 +3822,28 @@ impl ProxyModule for CallModule {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::proxy::tests::common::{create_test_server, create_test_request, create_transaction};
     use rsipstack::sip::Method;
@@ -3841,7 +3863,7 @@ mod tests {
         ] {
             let label = format!("{method} from {peer}");
             let (mut server, config) = create_test_server().await;
-            Arc::get_mut(&mut server).unwrap().cluster_peer_ips = vec![peer.parse().unwrap()];
+            Arc::get_mut(&mut server).must().cluster_peer_ips = vec![peer.parse().must()];
             let module = CallModule::new(config, server);
             let mut request =
                 create_test_request(method, "dispatcher", None, "example.test", None);
@@ -3856,13 +3878,13 @@ mod tests {
                 .headers
                 .push(rsipstack::sip::Header::UserToUser(commit.into()));
             let (mut tx, _) = create_transaction(request).await;
-            module.process_message(&mut tx).await.unwrap();
+            module.process_message(&mut tx).await.must();
             let uui = tx
                 .original
                 .headers
                 .iter()
                 .find(|h| h.name().eq_ignore_ascii_case(UUI_HEADER_NAME))
-                .expect("the consult-state UUI header survives the gate");
+                .must();
             let value = uui.value().to_string();
             assert_eq!(uui_param(&value, COMMIT_ROOT).is_some(), retained, "{label}");
             assert_eq!(

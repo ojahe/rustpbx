@@ -483,6 +483,29 @@ pub(crate) fn make_sink(
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use audio_codec::{create_decoder, create_encoder, CodecType, Decoder, opus::OpusEncoder};
     use rustpbx_record_common::dtmf::DtmfGenerator;
@@ -1004,15 +1027,15 @@ mod tests {
     #[test]
     fn inband_dtmf_mode_serde() {
         assert_eq!(InbandDtmfMode::default(), InbandDtmfMode::Off);
-        assert_eq!(serde_json::to_value(InbandDtmfMode::Auto).unwrap(), "auto");
-        assert_eq!(serde_json::to_value(InbandDtmfMode::AlwaysOn).unwrap(), "on");
-        assert_eq!(serde_json::to_value(InbandDtmfMode::Off).unwrap(), "off");
+        assert_eq!(serde_json::to_value(InbandDtmfMode::Auto).must(), "auto");
+        assert_eq!(serde_json::to_value(InbandDtmfMode::AlwaysOn).must(), "on");
+        assert_eq!(serde_json::to_value(InbandDtmfMode::Off).must(), "off");
         for (wire, mode) in [
             ("auto", InbandDtmfMode::Auto),
             ("on", InbandDtmfMode::AlwaysOn),
             ("off", InbandDtmfMode::Off),
         ] {
-            assert_eq!(serde_json::from_value::<InbandDtmfMode>(serde_json::json!(wire)).unwrap(), mode);
+            assert_eq!(serde_json::from_value::<InbandDtmfMode>(serde_json::json!(wire)).must(), mode);
         }
     }
 
@@ -1047,13 +1070,13 @@ mod tests {
         let mut cfg = crate::leg::LegConfig::rtp_pcmu();
         cfg.inband_dtmf = InbandDtmfMode::Auto;
         let leg = crate::leg::LegInner::new("inband-auto", &cfg, None)
-            .expect("leg");
+            .must();
         assert!(!leg.inband_dtmf_active(), "inactive before any SDP");
-        leg.apply_profile_from_sdp(SDP_PCMU_NO_DTMF).await.unwrap();
+        leg.apply_profile_from_sdp(SDP_PCMU_NO_DTMF).await.must();
         assert!(leg.inband_dtmf_active(), "auto must start without telephone-event");
         // Re-applying the SAME profile must not rebuild the tap.
         let generation = leg.inband_dtmf_generation();
-        leg.apply_profile_from_sdp(SDP_PCMU_NO_DTMF).await.unwrap();
+        leg.apply_profile_from_sdp(SDP_PCMU_NO_DTMF).await.must();
         assert_eq!(leg.inband_dtmf_generation(), generation, "same profile must not rebuild");
         leg.stop();
         assert!(!leg.inband_dtmf_active(), "stop() must tear the tap down");
@@ -1066,11 +1089,11 @@ mod tests {
         let mut cfg = crate::leg::LegConfig::rtp_pcmu();
         cfg.inband_dtmf = InbandDtmfMode::Auto;
         let leg = crate::leg::LegInner::new("inband-mixed", &cfg, None)
-            .expect("leg");
-        leg.apply_profile_from_sdp(SDP_PCMU_NO_DTMF).await.unwrap();
+            .must();
+        leg.apply_profile_from_sdp(SDP_PCMU_NO_DTMF).await.must();
         assert!(leg.inband_dtmf_active());
         // A re-INVITE negotiates telephone-event → auto stops the tap.
-        leg.apply_profile_from_sdp(SDP_PCMU_WITH_DTMF).await.unwrap();
+        leg.apply_profile_from_sdp(SDP_PCMU_WITH_DTMF).await.must();
         assert!(!leg.inband_dtmf_active(), "auto must stop once telephone-event exists");
         leg.stop();
     }
@@ -1079,8 +1102,8 @@ mod tests {
     #[tokio::test]
     async fn policy_off_never_starts() {
         let cfg = crate::leg::LegConfig::rtp_pcmu();
-        let leg = crate::leg::LegInner::new("inband-off", &cfg, None).expect("leg");
-        leg.apply_profile_from_sdp(SDP_PCMU_NO_DTMF).await.unwrap();
+        let leg = crate::leg::LegInner::new("inband-off", &cfg, None).must();
+        leg.apply_profile_from_sdp(SDP_PCMU_NO_DTMF).await.must();
         assert!(!leg.inband_dtmf_active());
         // Arming after SDP negotiation (e.g. on call accept) activates the detector.
         leg.set_inband_dtmf_mode(InbandDtmfMode::Auto);
@@ -1094,8 +1117,8 @@ mod tests {
     async fn policy_always_on_runs_alongside_telephone_event() {
         let mut cfg = crate::leg::LegConfig::rtp_pcmu();
         cfg.inband_dtmf = InbandDtmfMode::AlwaysOn;
-        let leg = crate::leg::LegInner::new("inband-on", &cfg, None).expect("leg");
-        leg.apply_profile_from_sdp(SDP_PCMU_WITH_DTMF).await.unwrap();
+        let leg = crate::leg::LegInner::new("inband-on", &cfg, None).must();
+        leg.apply_profile_from_sdp(SDP_PCMU_WITH_DTMF).await.must();
         assert!(leg.inband_dtmf_active());
         leg.stop();
     }
@@ -1107,12 +1130,12 @@ mod tests {
         let mut cfg = crate::leg::LegConfig::rtp_pcmu();
         cfg.inband_dtmf = InbandDtmfMode::Auto;
         let leg = crate::leg::LegInner::new("inband-reinvite", &cfg, None)
-            .expect("leg");
-        leg.apply_profile_from_sdp(SDP_PCMU_NO_DTMF).await.unwrap();
+            .must();
+        leg.apply_profile_from_sdp(SDP_PCMU_NO_DTMF).await.must();
         assert!(leg.inband_dtmf_active());
         let generation = leg.inband_dtmf_generation();
         // re-INVITE to PCMA (different PT, same clock): tap must be rebuilt.
-        leg.apply_profile_from_sdp(SDP_PCMA_NO_DTMF).await.unwrap();
+        leg.apply_profile_from_sdp(SDP_PCMA_NO_DTMF).await.must();
         assert!(leg.inband_dtmf_active());
         assert_eq!(
             leg.inband_dtmf_generation(),

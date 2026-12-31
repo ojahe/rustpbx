@@ -4,6 +4,27 @@
 
 #![cfg(test)]
 
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use super::*;
 
 #[test]
@@ -24,10 +45,10 @@ fn build_sip_uri_preserves_explicit_sip_addresses() {
 #[test]
 fn sequential_attempt_preserves_registered_contact_and_transport() {
     let location = Location {
-        aor: "sip:alice@192.0.2.10".try_into().unwrap(),
-        registered_aor: Some("sip:alice@pbx.local".try_into().unwrap()),
+        aor: "sip:alice@192.0.2.10".try_into().must(),
+        registered_aor: Some("sip:alice@pbx.local".try_into().must()),
         contact_raw: Some("<sip:alice@192.0.2.10>;ob".into()),
-        path: Some(vec!["sip:edge@192.0.2.1;lr".try_into().unwrap()]),
+        path: Some(vec!["sip:edge@192.0.2.1;lr".try_into().must()]),
         transport: Some(Transport::Wss),
         supports_webrtc: true,
         ..Default::default()
@@ -35,7 +56,7 @@ fn sequential_attempt_preserves_registered_contact_and_transport() {
     let mut attempt = DialAttempt::from(location.clone());
     assert!(attempt.caller.is_none());
     assert!(attempt.retry_policy.is_none());
-    attempt.location.aor = "sip:rewritten@192.0.2.10".try_into().unwrap();
+    attempt.location.aor = "sip:rewritten@192.0.2.10".try_into().must();
     let resolved = &attempt.location;
     assert_eq!(resolved.aor.user(), Some("rewritten"));
     assert_eq!(resolved.registered_aor, location.registered_aor);
@@ -50,7 +71,7 @@ fn location_routes_via_remote_home_proxy_matches_routing_rule() {
     fn sip_addr(addr: &str) -> SipAddr {
         SipAddr {
             r#type: None,
-            addr: rsipstack::sip::HostWithPort::try_from(addr).unwrap(),
+            addr: rsipstack::sip::HostWithPort::try_from(addr).must(),
         }
     }
     let local = sip_addr("10.0.0.1:5060");
@@ -81,7 +102,7 @@ fn location_routes_via_remote_home_proxy_matches_routing_rule() {
 
 #[test]
 fn route_point_transfer_endpoint_preserves_distinct_prefix() {
-    let endpoint = TransferEndpoint::parse("toivr:39230").expect("route point must parse");
+    let endpoint = TransferEndpoint::parse("toivr:39230").must();
 
     assert_eq!(endpoint.to_string(), "toivr:39230");
 }
@@ -89,13 +110,13 @@ fn route_point_transfer_endpoint_preserves_distinct_prefix() {
 #[test]
 fn realtime_transfer_endpoint_roundtrip() {
     let endpoint =
-        TransferEndpoint::parse("realtime:support-bot").expect("realtime target must parse");
+        TransferEndpoint::parse("realtime:support-bot").must();
     assert_eq!(endpoint, TransferEndpoint::Realtime("support-bot".into()));
     assert_eq!(endpoint.kind(), "realtime");
     assert_eq!(endpoint.to_string(), "realtime:support-bot");
 
     // Case-insensitive prefix, trimmed value.
-    let endpoint = TransferEndpoint::parse("  Realtime: Sales-Bot ").unwrap();
+    let endpoint = TransferEndpoint::parse("  Realtime: Sales-Bot ").must();
     assert_eq!(endpoint, TransferEndpoint::Realtime("Sales-Bot".into()));
 
     // Empty preset name is rejected (falls into the empty-name guard).
@@ -117,7 +138,7 @@ fn queue_plan_from_app_params_skill_group_passthrough() {
         "queue": "skill-group:42",
         "priority": 5,
     }))
-    .expect("skill-group target must parse");
+    .must();
 
     assert_eq!(priority, Some(5));
     // Regression guard: the parsed priority MUST land on the plan itself —
@@ -139,7 +160,7 @@ fn queue_plan_from_app_params_sip_uri_passthrough() {
     let (plan, priority) = QueuePlan::from_app_params(&serde_json::json!({
         "queue": "sip:1001@pbx.local"
     }))
-    .expect("sip target must parse");
+    .must();
 
     assert_eq!(priority, None);
     assert_eq!(
@@ -158,7 +179,7 @@ fn queue_plan_from_app_params_bare_name_maps_to_skill_group() {
     let (plan, _) = QueuePlan::from_app_params(&serde_json::json!({
         "queue": "sales"
     }))
-    .expect("bare name must parse");
+    .must();
 
     // queue_name keeps the caller-supplied id; the dial target widens to
     // the skill-group scheme.
@@ -183,7 +204,7 @@ fn queue_plan_from_app_params_ignores_out_of_range_priority() {
     let (_, priority) = QueuePlan::from_app_params(
         &serde_json::json!({"queue": "sg", "priority": 1_000_000_000_000_u64}),
     )
-    .expect("must parse despite oversized priority");
+    .must();
     assert_eq!(
         priority, None,
         "priority beyond u32 must be dropped, not fatal"
@@ -195,7 +216,7 @@ fn queue_plan_from_app_params_accepts_numeric_and_string_priority() {
     let (_, numeric) = QueuePlan::from_app_params(&serde_json::json!({
         "queue": "sg", "priority": 3
     }))
-    .expect("numeric priority must parse");
+    .must();
     assert_eq!(numeric, Some(3));
 
     // Producers that stringify app params (HashMap<String, String>) send
@@ -203,13 +224,13 @@ fn queue_plan_from_app_params_accepts_numeric_and_string_priority() {
     let (_, stringified) = QueuePlan::from_app_params(&serde_json::json!({
         "queue": "sg", "priority": "3"
     }))
-    .expect("stringified priority must parse");
+    .must();
     assert_eq!(stringified, Some(3));
 
     let (_, garbage) = QueuePlan::from_app_params(&serde_json::json!({
         "queue": "sg", "priority": "high"
     }))
-    .expect("must parse despite non-numeric priority");
+    .must();
     assert_eq!(
         garbage, None,
         "non-numeric priority must be dropped, not fatal"
@@ -286,7 +307,7 @@ fn minimal_request() -> rsipstack::sip::Request {
             password: None,
         }),
         host_with_port: rsipstack::sip::HostWithPort {
-            host: "pbx.local".parse().unwrap(),
+            host: "pbx.local".parse().must(),
             port: None,
         },
         params: vec![],
@@ -403,7 +424,7 @@ fn registered_owner_none_unless_every_target_is_that_users_phone() {
 
 fn make_location(aor: &str, supports_webrtc: bool) -> Location {
     Location {
-        aor: aor.try_into().unwrap(),
+        aor: aor.try_into().must(),
         supports_webrtc,
         ..Default::default()
     }
@@ -595,7 +616,7 @@ fn diversion_chain_seeds_from_request_and_appends() {
     assert_eq!(dp.diversion_chain.len(), 2);
     assert_eq!(dp.diversion_chain[1].counter, 2);
 
-    let header = crate::call::diversion::diversion_header(&dp.diversion_chain).unwrap();
+    let header = crate::call::diversion::diversion_header(&dp.diversion_chain).must();
     let value = header.value();
     assert!(value.contains("<sip:origin@example.com>;reason=user-busy;counter=1"));
     assert!(value.contains("<sip:1002@pbx.local>;reason=unconditional;counter=2"));
@@ -807,7 +828,7 @@ fn queue_plan_with_hold(hold: Option<QueueHoldConfig>) -> QueuePlan {
 fn queue_hold_default_global_fills_when_queue_has_none() {
     let mut plan = queue_plan_with_hold(None);
     apply_queue_hold_music_default(&mut plan, Some("sounds/moh/kzmusic.wav".into()));
-    let hold = plan.hold.expect("global default must materialize hold");
+    let hold = plan.hold.must();
     assert_eq!(hold.audio_file.as_deref(), Some("sounds/moh/kzmusic.wav"));
     assert!(hold.loop_playback, "default hold loops");
 }
@@ -818,7 +839,7 @@ fn queue_hold_default_per_queue_config_wins() {
         QueueHoldConfig::default().with_audio_file("sounds/queue-own.wav".into()),
     ));
     apply_queue_hold_music_default(&mut plan, Some("sounds/moh/kzmusic.wav".into()));
-    let hold = plan.hold.expect("per-queue hold must survive");
+    let hold = plan.hold.must();
     assert_eq!(hold.audio_file.as_deref(), Some("sounds/queue-own.wav"));
 }
 
@@ -829,7 +850,7 @@ fn queue_hold_default_fills_hold_without_file_and_keeps_loop_setting() {
         loop_playback: false,
     }));
     apply_queue_hold_music_default(&mut plan, Some("sounds/moh/kzmusic.wav".into()));
-    let hold = plan.hold.expect("hold segment must stay Some");
+    let hold = plan.hold.must();
     assert_eq!(hold.audio_file.as_deref(), Some("sounds/moh/kzmusic.wav"));
     assert!(!hold.loop_playback, "existing loop setting must be kept");
 }

@@ -1,3 +1,25 @@
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use crate::proxy::user::UserBackend;
 use crate::proxy::user_db::{DbBackend, DbBackendConfig};
 use tempfile;
@@ -5,12 +27,12 @@ use tempfile;
 #[tokio::test]
 async fn test_db_backend() {
     // Create a temporary file for the database
-    let temp_db_file = tempfile::NamedTempFile::new().unwrap();
-    let db_url = format!("sqlite:{}", temp_db_file.path().to_str().unwrap());
+    let temp_db_file = tempfile::NamedTempFile::new().must();
+    let db_url = format!("sqlite:{}", temp_db_file.path().to_str().must());
 
     sqlx::any::install_default_drivers();
     // Setup the database directly with SQLite
-    let setup_db = sqlx::SqlitePool::connect(&db_url).await.unwrap();
+    let setup_db = sqlx::SqlitePool::connect(&db_url).await.must();
 
     // Create test table
     sqlx::query(
@@ -24,7 +46,7 @@ async fn test_db_backend() {
     )
     .execute(&setup_db)
     .await
-    .unwrap();
+    .must();
 
     // Insert test data
     sqlx::query("INSERT INTO users (username, password, realm) VALUES (?, ?, ?), (?, ?, ?)")
@@ -36,7 +58,7 @@ async fn test_db_backend() {
         .bind("rustpbx.com")
         .execute(&setup_db)
         .await
-        .unwrap();
+        .must();
 
     // Create custom users table for testing optional columns
     sqlx::query(
@@ -50,7 +72,7 @@ async fn test_db_backend() {
     )
     .execute(&setup_db)
     .await
-    .unwrap();
+    .must();
 
     sqlx::query("INSERT INTO custom_users (user_name, pass_word, is_enabled, realm_name) VALUES (?, ?, ?, ?)")
         .bind("customuser")
@@ -59,7 +81,7 @@ async fn test_db_backend() {
         .bind("rustpbx.com")
         .execute(&setup_db)
         .await
-        .unwrap();
+        .must();
 
     // Close the setup connection
     setup_db.close().await;
@@ -75,14 +97,14 @@ async fn test_db_backend() {
     // Create backend with the database URL (this will create its own connection)
     let backend = DbBackend::new(db_url.clone(), db_config, None)
         .await
-        .expect("Failed to create DbBackend");
+        .must();
 
     // Test get_user
     let user = backend
         .get_user("testuser", None, None)
         .await
-        .unwrap()
-        .expect("Failed to get user");
+        .must()
+        .must();
     assert_eq!(user.username, "testuser");
     assert_eq!(user.password, Some("testpass".to_string()));
     assert!(user.enabled);
@@ -91,8 +113,8 @@ async fn test_db_backend() {
     let admin_user = backend
         .get_user("admin", None, None)
         .await
-        .unwrap()
-        .expect("Failed to get user");
+        .must()
+        .must();
     assert_eq!(admin_user.username, "admin");
     assert_eq!(admin_user.password, Some("adminpass".to_string()));
     assert!(admin_user.enabled);
@@ -109,14 +131,14 @@ async fn test_db_backend() {
     };
     let custom_backend = DbBackend::new(db_url.clone(), db_config, None)
         .await
-        .expect("Failed to create DbBackend");
+        .must();
 
     // Test get_user with custom table
     let user = custom_backend
         .get_user("customuser", None, None)
         .await
-        .unwrap()
-        .expect("Failed to get user");
+        .must()
+        .must();
     assert_eq!(user.username, "customuser");
     assert_eq!(user.password, Some("custompass".to_string()));
     assert!(user.enabled);
@@ -125,8 +147,8 @@ async fn test_db_backend() {
     let user_with_realm = custom_backend
         .get_user("customuser", Some("rustpbx.com"), None)
         .await
-        .unwrap()
-        .expect("Failed to get user");
+        .must()
+        .must();
     assert_eq!(user_with_realm.username, "customuser");
     assert_eq!(user_with_realm.realm, Some("rustpbx.com".to_string()));
 }
@@ -137,63 +159,63 @@ async fn test_db_backend() {
 async fn assert_db_backend_lookups(url: &str, table: &str) {
     use sqlx::Executor;
     sqlx::any::install_default_drivers();
-    let setup = sqlx::AnyPool::connect(url).await.unwrap();
-    setup.execute(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}"))).await.unwrap();
+    let setup = sqlx::AnyPool::connect(url).await.must();
+    setup.execute(sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS {table}"))).await.must();
     setup
         .execute(sqlx::AssertSqlSafe(format!(
             "CREATE TABLE {table} (id BIGINT PRIMARY KEY, username VARCHAR(64) NOT NULL, \
              password VARCHAR(64) NOT NULL, realm VARCHAR(64))"
         )))
         .await
-        .unwrap();
+        .must();
     setup
         .execute(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {table} (id, username, password, realm) VALUES \
              (1, 'alice', 'alicepass', 'rustpbx.com'), (2, 'bob', 'bobpass', 'other.com')"
         )))
         .await
-        .unwrap();
+        .must();
     let config = DbBackendConfig {
         table_name: table.to_string(),
         id_column: Some("id".to_string()),
         realm_column: Some("realm".to_string()),
         ..Default::default()
     };
-    let backend = DbBackend::new(url.to_string(), config, None).await.unwrap();
+    let backend = DbBackend::new(url.to_string(), config, None).await.must();
 
-    let alice = backend.get_user("alice", None, None).await.unwrap().expect("alice");
+    let alice = backend.get_user("alice", None, None).await.must().must();
     assert_eq!((alice.id, alice.password.as_deref()), (1, Some("alicepass")));
     let alice = backend
         .get_user("alice", Some("rustpbx.com:5060"), None)
         .await
-        .unwrap()
-        .expect("alice by host:port");
+        .must()
+        .must();
     assert_eq!(alice.username, "alice");
-    assert!(backend.get_user("alice", Some("other.com"), None).await.unwrap().is_none());
-    assert!(backend.get_user("nobody", None, None).await.unwrap().is_none());
+    assert!(backend.get_user("alice", Some("other.com"), None).await.must().is_none());
+    assert!(backend.get_user("nobody", None, None).await.must().is_none());
     assert!(backend.is_same_realm("rustpbx.com:5060").await);
     assert!(!backend.is_same_realm("unknown.com").await);
 
-    setup.execute(sqlx::AssertSqlSafe(format!("DROP TABLE {table}"))).await.unwrap();
+    setup.execute(sqlx::AssertSqlSafe(format!("DROP TABLE {table}"))).await.must();
 }
 
 #[tokio::test]
 async fn test_db_backend_lookups_sqlite() {
-    let file = tempfile::NamedTempFile::new().unwrap();
-    let url = format!("sqlite:{}", file.path().to_str().unwrap());
+    let file = tempfile::NamedTempFile::new().must();
+    let url = format!("sqlite:{}", file.path().to_str().must());
     assert_db_backend_lookups(&url, "sip_users").await;
 }
 
 #[tokio::test]
 #[ignore = "requires RUSTPBX_POSTGRES_TEST_URL pointing to a PostgreSQL test database"]
 async fn test_db_backend_lookups_postgres() {
-    let url = std::env::var("RUSTPBX_POSTGRES_TEST_URL").unwrap();
+    let url = std::env::var("RUSTPBX_POSTGRES_TEST_URL").must();
     assert_db_backend_lookups(&url, "rustpbx_user_db_test").await;
 }
 
 #[tokio::test]
 #[ignore = "requires RUSTPBX_MYSQL_TEST_URL pointing to a MySQL test server"]
 async fn test_db_backend_lookups_mysql() {
-    let url = std::env::var("RUSTPBX_MYSQL_TEST_URL").unwrap();
+    let url = std::env::var("RUSTPBX_MYSQL_TEST_URL").must();
     assert_db_backend_lookups(&url, "rustpbx_user_db_test").await;
 }

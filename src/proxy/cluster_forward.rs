@@ -628,6 +628,30 @@ async fn fan_out_to_peers(
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
 
     fn peer(addr: &str, sip_port: u16, ami_port: u16) -> ClusterPeer {
@@ -745,8 +769,8 @@ mod tests {
             .route("/cluster/dispatch_command", post(capture))
             .route("/cluster/session_op", post(capture))
             .with_state((tx, hits.clone(), status));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let port = listener.local_addr().must().port();
         tokio::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
@@ -884,8 +908,8 @@ mod tests {
                 post(answer_fn),
             )
             .with_state((tx, answer));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let port = listener.local_addr().must().port();
         tokio::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
@@ -993,7 +1017,7 @@ mod tests {
         let d = target_dialog("real-call@h", "PL", "PR", false, "root-1");
         let v = serde_json::json!({ "dialog": d });
         let back: crate::call::domain::TransferTargetDialog =
-            serde_json::from_value(v.get("dialog").cloned().unwrap()).unwrap();
+            serde_json::from_value(v.get("dialog").cloned().must()).must();
         assert_eq!(back, d);
         // Legacy-tolerant: a peer without root bookkeeping (missing field)
         // still parses.
@@ -1002,7 +1026,7 @@ mod tests {
             "remote_registered": false,
         });
         let back: crate::call::domain::TransferTargetDialog =
-            serde_json::from_value(minimal).unwrap();
+            serde_json::from_value(minimal).must();
         assert_eq!(back.root_session_id, "");
         assert!(!back.remote_registered);
         assert!(!back.endpoint_matched, "missing flag defaults to fallback shape");
@@ -1053,13 +1077,13 @@ mod tests {
                 .status(200)
                 .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
                 .body(axum::body::Body::from("event: segment\ndata: {}\n\n"))
-                .unwrap()
+                .must()
         }
         let app: Router = Router::new()
             .route("/api/cc/calls/c-1/transcript", get(stream_handler))
             .with_state(tx);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let port = listener.local_addr().must().port();
         tokio::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
@@ -1073,7 +1097,7 @@ mod tests {
         registry
             .register(&SessionInfo::new("c-1", "127.0.0.1:5060"))
             .await
-            .unwrap();
+            .must();
         let client = reqwest::Client::new();
 
         // 1. Owner is the peer → Streaming: headers captured, body piped.
@@ -1098,12 +1122,12 @@ mod tests {
                         .and_then(|v| v.to_str().ok()),
                     Some("text/event-stream")
                 );
-                let body = resp.text().await.unwrap();
+                let body = resp.text().await.must();
                 assert!(body.contains("event: segment"), "stream body piped: {body}");
             }
             other => panic!("expected Streaming, got {other:?}"),
         }
-        let (marker, auth) = rx.recv().await.unwrap();
+        let (marker, auth) = rx.recv().await.must();
         assert_eq!(marker.as_deref(), Some("self-node"), "forwarded marker sent");
         assert_eq!(auth.as_deref(), Some("Bearer tok"), "authorization forwarded");
 
@@ -1188,8 +1212,8 @@ mod tests {
         let app: Router = Router::new()
             .route("/cluster/dispatch_command", post(capture))
             .with_state(tx);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let port = listener.local_addr().must().port();
         tokio::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
@@ -1217,8 +1241,8 @@ mod tests {
             for alias_first in [false, true] {
                 let registry: SessionRegistryRef = if backend != "memory" {
                     let url = match backend {
-                        "mysql" => mysql_url.as_deref().unwrap(),
-                        "postgres" => postgres_url.as_deref().unwrap(),
+                        "mysql" => mysql_url.as_deref().must(),
+                        "postgres" => postgres_url.as_deref().must(),
                         _ => "sqlite::memory:",
                     };
                     let db = sea_orm::Database::connect(url)
@@ -1229,7 +1253,7 @@ mod tests {
                     table.if_not_exists();
                     db.execute_raw(db.get_database_backend().build(&table))
                         .await
-                        .unwrap();
+                        .must();
                     DbSessionRegistry::new(
                         db,
                         std::time::Duration::from_secs(60),
@@ -1247,7 +1271,7 @@ mod tests {
                     Some(
                         SessionGuard::register(registry.clone(), alias.clone())
                             .await
-                            .unwrap(),
+                            .must(),
                     )
                 } else {
                     None
@@ -1257,12 +1281,12 @@ mod tests {
                     SessionInfo::new("sess-1", "127.0.0.1:5060"),
                 )
                 .await
-                .unwrap();
+                .must();
                 if !alias_first {
                     alias_guard = Some(
                         SessionGuard::register(registry.clone(), alias)
                             .await
-                            .unwrap(),
+                            .must(),
                     );
                 }
                 let op = ConsoleCommandOp {
@@ -1285,18 +1309,18 @@ mod tests {
                 } else {
                     let got = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
                         .await
-                        .unwrap()
-                        .unwrap();
+                        .must()
+                        .must();
                     assert_eq!(got["session_id"], "sess-1");
                     assert_eq!(got["payload"]["action"], "hangup");
                 }
-                alias_guard.unwrap().release().await.unwrap();
+                alias_guard.must().release().await.must();
                 if registry.lookup_owner("sess-1").await.as_deref() != Some("127.0.0.1:5060") {
                     failures.push(format!(
                         "backend={backend} alias_first={alias_first}: alias removed canonical owner"
                     ));
                 }
-                owner.release().await.unwrap();
+                owner.release().await.must();
                 assert!(registry.lookup_owner("sess-1").await.is_none());
             }
         }
@@ -1347,8 +1371,8 @@ mod tests {
             owner_rx.recv(),
         )
         .await
-        .expect("owner must capture the body")
-        .expect("body");
+        .must()
+        .must();
         assert_eq!(body["session_id"], "call-9");
         assert_eq!(body["data"]["crm_id"], "C-9");
     }
@@ -1451,8 +1475,8 @@ mod tests {
         );
         let body = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
             .await
-            .expect("holder must capture the command")
-            .expect("body");
+            .must()
+            .must();
         assert_eq!(body["session_id"], "cau2qi16vv8827emtc1h");
         assert_eq!(body["payload"]["action"], "play");
     }
@@ -1517,8 +1541,8 @@ mod tests {
         );
         let body = tokio::time::timeout(std::time::Duration::from_secs(2), rx_a.recv())
             .await
-            .expect("one peer must have been hit")
-            .expect("body");
+            .must()
+            .must();
         assert_eq!(body["session_id"], "call-9");
     }
 
@@ -1601,8 +1625,8 @@ mod tests {
         assert_eq!(count(&owner_hits), 1);
         let body = tokio::time::timeout(std::time::Duration::from_secs(2), owner_rx.recv())
             .await
-            .expect("owner must capture the body")
-            .expect("body");
+            .must()
+            .must();
         assert_eq!(body["session_id"], "call-9");
         assert_eq!(body["command"]["action"], "call.set_var");
         assert_eq!(body["command"]["params"]["key"], "menu");
@@ -1664,8 +1688,8 @@ mod tests {
         assert_eq!(count(&owner_hits), 1);
         let body = tokio::time::timeout(std::time::Duration::from_secs(2), owner_rx.recv())
             .await
-            .expect("owner must capture the body")
-            .expect("body");
+            .must()
+            .must();
         assert_eq!(body["session_id"], "call-9");
         assert_eq!(body["payload"]["action"], "hangup");
     }

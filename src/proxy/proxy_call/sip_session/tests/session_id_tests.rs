@@ -25,10 +25,10 @@ async fn attended_commit_on_home_dialog_reports_the_retained_agent_once() {
     let mut leg = Leg::new(callee.clone());
     leg.agent_id = Some("agent-b".into());
     session.legs.insert(callee.clone(), leg);
-    let mut events = session.server.rwi_gateway.as_ref().unwrap().read().subscribe_events();
-    let dialog = session.caller_dialog.as_ref().unwrap().id();
+    let mut events = session.server.rwi_gateway.as_ref().must().read().subscribe_events();
+    let dialog = session.caller_dialog.as_ref().must().id();
     session.update_leg_state(&callee, LegState::Connected);
-    let answered = events.try_recv().unwrap().event;
+    let answered = events.try_recv().must().event;
     assert_eq!(answered.event_type, "call_answered");
     assert_eq!(answered.payload["consultation_peer_dialog_id"], dialog.call_id);
 
@@ -90,7 +90,7 @@ fn mark_consultation_data_join(invite: &mut rsipstack::sip::Request, count: usiz
     use rsipstack::sip::{Header, Param, ToTypedHeader};
     for header in invite.headers.iter_mut() {
         if let Header::From(from) = header {
-            let mut from = from.typed().unwrap();
+            let mut from = from.typed().must();
             from.params.extend((0..count).map(|_| Param::Other(CONSULT_DATA_JOIN_PARAM.into(), None)));
             *header = from.into();
             return;
@@ -127,13 +127,13 @@ async fn attended_consultation_data_join_requires_one_marker_from_trusted_peer()
             invite, Some("collided-call"), true, from_peer, false, false, false,
         )
         .await;
-        let dialog = session.caller_dialog.as_ref().unwrap().id().call_id;
-        let gateway = session.server.rwi_gateway.as_ref().unwrap().clone();
+        let dialog = session.caller_dialog.as_ref().must().id().call_id;
+        let gateway = session.server.rwi_gateway.as_ref().must().clone();
         let mut events = gateway.read().subscribe_events();
         let callee = LegId::from("callee");
         session.legs.insert(callee.clone(), Leg::new(callee.clone()));
         session.update_leg_state(&callee, LegState::Connected);
-        let event = events.try_recv().unwrap().event;
+        let event = events.try_recv().must().event;
         assert_eq!(event.event_type, "call_answered");
         assert_eq!(event.call_id.as_deref(), Some("collided-call"));
         assert_eq!(
@@ -165,7 +165,7 @@ async fn session_id_peer_dialog_query_does_not_confuse_correlation_with_control(
         if local_queue {
             session.meta.queue_name = Some("locally-owned-queue".into());
         }
-        let caller_id = session.caller_dialog.as_ref().unwrap().id().call_id;
+        let caller_id = session.caller_dialog.as_ref().must().id().call_id;
         let (reply, result) = tokio::sync::oneshot::channel();
         assert!(
             session
@@ -173,14 +173,14 @@ async fn session_id_peer_dialog_query_does_not_confuse_correlation_with_control(
                 .await
                 .success
         );
-        let upstream = result.await.unwrap();
+        let upstream = result.await.must();
         if from_peer && role.is_some() && !local_queue {
             assert_eq!(
                 upstream,
                 Some((
                     caller_id,
-                    "192.0.2.44:5060".parse().unwrap(),
-                    role.unwrap().into()
+                    "192.0.2.44:5060".parse().must(),
+                    role.must().into()
                 ))
             );
         } else {
@@ -217,7 +217,7 @@ async fn vendor_review_regression_statistics_owner_survives_attribution_reset() 
             Arc::new(parking_lot::RwLock::new(gateway)),
         )
         .await;
-        Arc::get_mut(&mut server).unwrap().cluster_peer_ips = vec!["192.0.2.10".parse().unwrap()];
+        Arc::get_mut(&mut server).must().cluster_peer_ips = vec!["192.0.2.10".parse().must()];
         let mut request = create_test_request(
             rsipstack::sip::Method::Invite,
             "source",
@@ -237,7 +237,7 @@ async fn vendor_review_regression_statistics_owner_survives_attribution_reset() 
         let dialog = server
             .dialog_layer
             .get_or_create_server_invite(&tx, state_tx, None, None)
-            .unwrap();
+            .must();
         let cookie = TransactionCookie::default();
         cookie.insert_extension(crate::call::CallerPeerContext(
             if trusted {
@@ -304,7 +304,7 @@ async fn cluster_call_session(
         Arc::new(parking_lot::RwLock::new(gateway)),
     )
     .await;
-    Arc::get_mut(&mut server).unwrap().cluster_peer_ips = vec!["192.0.2.10".parse().unwrap()];
+    Arc::get_mut(&mut server).must().cluster_peer_ips = vec!["192.0.2.10".parse().must()];
     let mut request = create_test_request(
         rsipstack::sip::Method::Invite,
         "source",
@@ -326,7 +326,7 @@ async fn cluster_call_session(
     let dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .unwrap();
+        .must();
     let cookie = TransactionCookie::default();
     cookie.insert_extension(crate::call::CallerPeerContext(
         if trusted {
@@ -535,13 +535,13 @@ async fn delivery_session_from_request(
         Arc::new(parking_lot::RwLock::new(crate::rwi::gateway::RwiGateway::new())),
     )
     .await;
-    Arc::get_mut(&mut server).unwrap().cluster_peer_ips = vec!["192.0.2.44".parse().unwrap()];
+    Arc::get_mut(&mut server).must().cluster_peer_ips = vec!["192.0.2.44".parse().must()];
     let (tx, _) = create_transaction(request.clone()).await;
     let (state_tx, _state_rx) = mpsc::unbounded_channel();
     let dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("server dialog");
+        .must();
     let cookie = TransactionCookie::default();
     if from_peer {
         cookie.insert_extension(crate::call::CallerPeerContext("192.0.2.44:5060".into()));
@@ -571,7 +571,7 @@ async fn delivery_session_from_request(
         }
     };
     let mut dialplan = Dialplan::new(local_id.clone(), request, DialDirection::Inbound)
-        .with_caller("sip:alice@example.test".parse().unwrap())
+        .with_caller("sip:alice@example.test".parse().must())
         .with_session_id_enabled(enabled);
     if let Some(correlation) = correlation {
         dialplan.extensions.insert(correlation);
@@ -642,10 +642,10 @@ async fn trunk_correlation_session(with_trunk_context: bool) -> SipSession {
     let dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("server dialog");
+        .must();
     let root = "ORD-88923";
     let mut dialplan = Dialplan::new(root.to_string(), request, DialDirection::Outbound)
-        .with_caller("sip:alice@example.test".parse().unwrap())
+        .with_caller("sip:alice@example.test".parse().must())
         .with_session_id_enabled(true);
     if with_trunk_context {
         dialplan.extensions.insert(OutboundTrunkContext {
@@ -748,13 +748,13 @@ async fn cluster_child_root_linkage_accepts_non_hex_custom_root() {
 async fn trunk_leg_stamps_correlation_header_outbound() {
     let mut session = trunk_correlation_session(true).await;
     let target = crate::call::Location {
-        aor: "sip:13800000000@1.2.3.4".parse().unwrap(),
+        aor: "sip:13800000000@1.2.3.4".parse().must(),
         ..Default::default()
     };
     let (option, _callee, _call_id, _via_home) = session
         .build_target_invite_option(&target, None, None)
         .await
-        .expect("trunk-bound INVITE must build");
+        .must();
     assert_eq!(
         correlation_header_of(&option),
         Some("ORD-88923".to_string()),
@@ -768,13 +768,13 @@ async fn trunk_leg_stamps_correlation_header_outbound() {
 async fn internal_legs_do_not_stamp_correlation_header() {
     let mut session = trunk_correlation_session(false).await;
     let target = crate::call::Location {
-        aor: "sip:1001@example.test".parse().unwrap(),
+        aor: "sip:1001@example.test".parse().must(),
         ..Default::default()
     };
     let (option, _callee, _call_id, _via_home) = session
         .build_target_invite_option(&target, None, None)
         .await
-        .expect("internal INVITE must build");
+        .must();
     assert_eq!(
         correlation_header_of(&option),
         None,
@@ -789,7 +789,7 @@ async fn internal_legs_do_not_stamp_correlation_header() {
 async fn target_trunk_correlation_header_wins_over_dialplan_trunk() {
     let mut session = trunk_correlation_session(true).await;
     let target = crate::call::Location {
-        aor: "sip:13800000000@1.2.3.4:5060".parse().unwrap(),
+        aor: "sip:13800000000@1.2.3.4:5060".parse().must(),
         outbound_trunk: Some(crate::call::OutboundTrunkContext {
             id: Some(2),
             name: "target-g".to_string(),
@@ -801,7 +801,7 @@ async fn target_trunk_correlation_header_wins_over_dialplan_trunk() {
     let (option, _callee, _call_id, _via_home) = session
         .build_target_invite_option(&target, None, None)
         .await
-        .expect("target-trunk INVITE must build");
+        .must();
     assert_eq!(
         header_value_of(&option, "X-GSession-ID").as_deref(),
         Some("ORD-88923")
@@ -819,13 +819,13 @@ async fn target_trunk_correlation_header_wins_over_dialplan_trunk() {
 async fn destination_matching_stamps_trunk_correlation_header() {
     let mut session = trunk_correlation_session(false).await;
     let target = crate::call::Location {
-        aor: "sip:13800000000@1.2.3.4:5060".parse().unwrap(),
+        aor: "sip:13800000000@1.2.3.4:5060".parse().must(),
         ..Default::default()
     };
     let (option, _callee, _call_id, _via_home) = session
         .build_target_invite_option(&target, None, None)
         .await
-        .expect("destination-matched INVITE must build");
+        .must();
     assert_eq!(
         header_value_of(&option, "X-GSession-ID").as_deref(),
         Some("ORD-88923")
@@ -839,7 +839,7 @@ async fn destination_matching_stamps_trunk_correlation_header() {
 async fn root_id_replaces_stale_correlation_header() {
     let mut session = trunk_correlation_session(true).await;
     let target = crate::call::Location {
-        aor: "sip:13800000000@1.2.3.4".parse().unwrap(),
+        aor: "sip:13800000000@1.2.3.4".parse().must(),
         headers: Some(vec![rsipstack::sip::Header::Other(
             "X-Correlation-Id".to_string(),
             "stale-id".to_string(),
@@ -849,7 +849,7 @@ async fn root_id_replaces_stale_correlation_header() {
     let (option, _callee, _call_id, _via_home) = session
         .build_target_invite_option(&target, None, None)
         .await
-        .expect("trunk INVITE must build");
+        .must();
     assert_eq!(
         correlation_header_of(&option).as_deref(),
         Some("ORD-88923"),
@@ -883,7 +883,7 @@ async fn dynamic_leg_wire_invite_stamps_root_correlation_header() {
     )
     .await;
     Arc::get_mut(&mut server)
-        .unwrap()
+        .must()
         .data_context
         .trunks
         .insert(
@@ -899,16 +899,16 @@ async fn dynamic_leg_wire_invite_stamps_root_correlation_header() {
     let endpoint = server.endpoint.inner.clone();
     server.endpoint.inner.transport_layer.del_transport(&SipAddr {
         r#type: Some(rsipstack::sip::Transport::Udp),
-        addr: "127.0.0.1:5060".try_into().unwrap(),
+        addr: "127.0.0.1:5060".try_into().must(),
     });
     let transport =
         rsipstack::transport::udp::UdpConnection::create_connection(
-            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().must(),
             None,
             None,
         )
         .await
-        .unwrap();
+        .must();
     server
         .endpoint
         .inner
@@ -927,14 +927,14 @@ async fn dynamic_leg_wire_invite_stamps_root_correlation_header() {
         None,
     );
     let dialplan = Dialplan::new(root.to_string(), request, DialDirection::Outbound)
-        .with_caller("sip:alice@example.test".parse().unwrap())
+        .with_caller("sip:alice@example.test".parse().must())
         .with_session_id_enabled(true);
     let (mut session, _handle, _commands) = build_session_with_cmd_rx_on(server, dialplan).await;
 
-    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = socket.local_addr().unwrap();
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+    let address = socket.local_addr().must();
     let target = crate::call::Location {
-        aor: format!("sip:agent@{address}").parse().unwrap(),
+        aor: format!("sip:agent@{address}").parse().must(),
         outbound_trunk: Some(OutboundTrunkContext {
             id: Some(1),
             name: "target-g".to_string(),
@@ -950,13 +950,13 @@ async fn dynamic_leg_wire_invite_stamps_root_correlation_header() {
     session
         .initiate_sip_leg(&leg, target, None, None)
         .await
-        .expect("dynamic leg must start");
+        .must();
 
     let mut buffer = [0u8; 8192];
     let (size, _) = tokio::time::timeout(Duration::from_secs(3), socket.recv_from(&mut buffer))
         .await
-        .expect("dynamic-leg INVITE must reach the target")
-        .expect("UDP receive");
+        .must()
+        .must();
     let invite = String::from_utf8_lossy(&buffer[..size]).to_ascii_lowercase();
     assert!(
         invite.contains(&format!("\r\nx-gsession-id: {root}")),
@@ -982,11 +982,11 @@ async fn session_id_rfc_padding_preserves_original_root_without_truncating_other
             session.record_snapshot().root_session_id.as_deref(),
             Some(expected)
         );
-        let gateway = session.server.rwi_gateway.as_ref().unwrap().read();
+        let gateway = session.server.rwi_gateway.as_ref().must().read();
         let meta = gateway
             .meta_store
             .get_sync(&session.context.session_id)
-            .unwrap();
+            .must();
         assert_eq!(meta.session_id.as_deref(), Some(expected));
     }
 }
@@ -1055,14 +1055,14 @@ async fn session_id_rfc_generic_target_preserves_short_root_and_existing_uui() {
         let mut session =
             inherited_session_id_session_with_enabled(short, Some(short), enabled).await;
         let target = crate::call::Location {
-            aor: "sip:bob@example.test".parse().unwrap(),
+            aor: "sip:bob@example.test".parse().must(),
             headers: supplied.map(|header| vec![header.clone()]),
             ..Default::default()
         };
         let (option, _, _, _) = session
             .build_target_invite_option(&target, None, None)
             .await
-            .expect("generic target INVITE");
+            .must();
         let headers = option.headers.unwrap_or_default();
         let uui_headers: Vec<_> = headers
             .iter()
@@ -1077,7 +1077,7 @@ async fn session_id_rfc_generic_target_preserves_short_root_and_existing_uui() {
             assert!(uui_headers.is_empty(), "plain P2P must remain header-free");
             continue;
         }
-        let wire_id = option.session_id.expect("RFC wire ID");
+        let wire_id = option.session_id.must();
         assert_eq!(wire_id, format!("{short:0>32}"));
         let uui = uui_headers
             .iter()
@@ -1130,25 +1130,25 @@ async fn consultation_peer_wire_preserves_routing_and_carries_trusted_business_i
     let mut leg = Leg::new(callee.clone());
     leg.purpose = Some(crate::call::domain::LegPurpose::Agent);
     origin.legs.insert(callee.clone(), leg);
-    let target_aor: rsipstack::sip::Uri = "sip:bob@example.test".parse().unwrap();
+    let target_aor: rsipstack::sip::Uri = "sip:bob@example.test".parse().must();
     let target = crate::call::Location {
         aor: target_aor.clone(),
         registered_aor: Some(target_aor),
         home_proxy: Some(SipAddr::new(
             rsipstack::sip::Transport::Udp,
-            rsipstack::sip::HostWithPort::try_from("192.0.2.44:5060").unwrap(),
+            rsipstack::sip::HostWithPort::try_from("192.0.2.44:5060").must(),
         )),
         ..Default::default()
     };
     let (option, _, dialog_id, via_peer) = origin
         .build_target_invite_option(&target, None, None)
         .await
-        .expect("consultation INVITE");
+        .must();
     assert!(via_peer);
     assert_eq!(option.session_id.as_deref(), Some(PARENT));
     let uui = header_value_of(&option, crate::call::uui::UUI_HEADER_NAME)
         .and_then(|value| crate::call::uui::parse_uui(&value))
-        .expect("SIP UUI agent marker");
+        .must();
     assert_eq!(uui.session_id, PARENT);
     assert_eq!(uui.leg.as_deref(), Some("agent"));
     // The additive consultation identity rides the SAME UUI header.
@@ -1165,14 +1165,14 @@ async fn consultation_peer_wire_preserves_routing_and_carries_trusted_business_i
         request.headers.push(CallId::new(dialog_id.clone()).into());
         request.headers.push(Header::from(SessionId::new(format!(
             "{};remote={}",
-            option.session_id.as_deref().unwrap(),
+            option.session_id.as_deref().must(),
             SessionId::NIL,
         ))));
         request.headers.extend(
             option
                 .headers
                 .as_ref()
-                .unwrap()
+                .must()
                 .iter()
                 .map(|header| {
                     // Strip the consult hints by rebuilding the CC UUI without
@@ -1211,12 +1211,12 @@ async fn consultation_peer_wire_preserves_routing_and_carries_trusted_business_i
             .server
             .rwi_gateway
             .as_ref()
-            .unwrap()
+            .must()
             .read()
             .subscribe_events();
         receiver.legs.insert(callee.clone(), Leg::new(callee.clone()));
         assert!(receiver.update_leg_state(&callee, LegState::Ringing));
-        let event = events.try_recv().expect("callee ringing event").event;
+        let event = events.try_recv().must().event;
         assert_eq!(event.event_type, "call_ringing");
         assert_eq!(
             event.call_id.as_deref(),
@@ -1259,7 +1259,7 @@ async fn session_id_peer_delivery_preserves_root_without_collapsing_local_ids() 
                     .server
                     .rwi_gateway
                     .as_ref()
-                    .unwrap()
+                    .must()
                     .read()
                     .subscribe_events();
                 assert_eq!(session.session_hook_ctx().logical_session_id(), root);
@@ -1281,7 +1281,7 @@ async fn session_id_peer_delivery_preserves_root_without_collapsing_local_ids() 
                 use rustrtc::peer_connection::RtpObserver;
                 use rustrtc::rtp::{RtpHeader, RtpPacket};
                 setup_recording_test_media(&mut session).await;
-                let dir = tempfile::tempdir().unwrap();
+                let dir = tempfile::tempdir().must();
                 let path = dir.path().join("peer-transfer.wav");
                 let recording_id = "33333333-3333-4333-8333-333333333333";
                 let started = session
@@ -1298,7 +1298,7 @@ async fn session_id_peer_delivery_preserves_root_without_collapsing_local_ids() 
                     )
                     .await;
                 assert!(started.success, "{started:?}");
-                let caller = session.media_leg(&LegId::from("caller")).unwrap();
+                let caller = session.media_leg(&LegId::from("caller")).must();
                 let tap = caller.ingress_tap();
                 let mut encoder = audio_codec::create_encoder(audio_codec::CodecType::PCMU);
                 for seq in 0..10u16 {
@@ -1306,7 +1306,7 @@ async fn session_id_peer_delivery_preserves_root_without_collapsing_local_ids() 
                         RtpHeader::new(0, seq, u32::from(seq) * 160, 1234),
                         encoder.encode(&vec![8000; 160]).to_vec(),
                     );
-                    tap.on_ingress(&packet, "127.0.0.1:12345".parse().unwrap());
+                    tap.on_ingress(&packet, "127.0.0.1:12345".parse().must());
                 }
                 let (records, mut received) = mpsc::channel(1);
                 session.reporter = Some(CallReporter {
@@ -1321,22 +1321,22 @@ async fn session_id_peer_delivery_preserves_root_without_collapsing_local_ids() 
                         .recording
                         .recorder_status()
                         .await
-                        .unwrap()
+                        .must()
                         .active
                 );
-                let wav = std::fs::read(&path).unwrap();
+                let wav = std::fs::read(&path).must();
                 assert!(
                     wav.len() > 44
                         && wav[44..]
                             .chunks_exact(2)
                             .any(|sample| i16::from_le_bytes([sample[0], sample[1]]) != 0)
                 );
-                let record = received.try_recv().expect("CDR must be published");
+                let record = received.try_recv().must();
                 assert_eq!(record.session_id.as_deref(), Some(root));
                 assert_eq!(record.recorder.len(), 1);
                 assert_eq!(record.recorder[0].unique_id.as_deref(), Some(recording_id));
                 assert_eq!(
-                    record.recorder[0].extra.as_ref().unwrap()["session_id"],
+                    record.recorder[0].extra.as_ref().must()["session_id"],
                     root
                 );
                 let mut hangups = Vec::new();
@@ -1476,7 +1476,7 @@ async fn split_trunk_reentry_peer_uses_distinct_control_and_keeps_dispatch_bindi
         if marked {
             for header in request.headers.iter_mut() {
                 if let rsipstack::sip::Header::From(from) = header {
-                    let mut parsed = from.typed().unwrap();
+                    let mut parsed = from.typed().must();
                     parsed.params.push(Param::Other(
                         crate::call::session_id::PEER_REENTRY_FROM_PARAM.into(),
                         None,
@@ -1547,15 +1547,15 @@ async fn split_trunk_dispatch_keeps_internal_id_off_the_handset_session_id() {
     );
     let request = create_test_request(Method::Invite, "customer", None, "example.test", None);
     let (mut server, _) = create_test_server().await;
-    Arc::get_mut(&mut server).unwrap().cluster_peer_ips = vec!["192.0.2.44".parse().unwrap()];
+    Arc::get_mut(&mut server).must().cluster_peer_ips = vec!["192.0.2.44".parse().must()];
     let (tx, _) = create_transaction(request.clone()).await;
     let (state_tx, _state_rx) = mpsc::unbounded_channel();
     let dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .unwrap();
+        .must();
     let mut dialplan = Dialplan::new(DISPATCH.into(), request, DialDirection::Inbound)
-        .with_caller("sip:customer@example.test".parse().unwrap())
+        .with_caller("sip:customer@example.test".parse().must())
         .with_session_id_enabled(true);
     dialplan
         .extensions
@@ -1579,16 +1579,16 @@ async fn split_trunk_dispatch_keeps_internal_id_off_the_handset_session_id() {
     for addr in endpoint.transport_layer.get_addrs() {
         endpoint.transport_layer.del_transport(&addr);
     }
-    let local = SipAddr::new(Transport::Udp, "127.0.0.1:5060".try_into().unwrap());
-    let home = SipAddr::new(Transport::Udp, "192.0.2.44:5070".try_into().unwrap());
+    let local = SipAddr::new(Transport::Udp, "127.0.0.1:5060".try_into().must());
+    let home = SipAddr::new(Transport::Udp, "192.0.2.44:5070".try_into().must());
     let (_incoming, incoming_rx) = mpsc::unbounded_channel();
     let (outgoing, mut outgoing_rx) = mpsc::unbounded_channel();
     let channel = ChannelConnection::create_connection(incoming_rx, outgoing, local, None)
         .await
-        .unwrap();
+        .must();
     endpoint.transport_layer.add_transport(channel.into());
 
-    let agent: rsipstack::sip::Uri = "sip:agent@example.test".parse().unwrap();
+    let agent: rsipstack::sip::Uri = "sip:agent@example.test".parse().must();
     let mut headers = vec![crate::call::uui::build_uui_header(
         ROOT, Some("support"), None, None, None,
     )];
@@ -1605,7 +1605,7 @@ async fn split_trunk_dispatch_keeps_internal_id_off_the_handset_session_id() {
     origin
         .initiate_sip_leg(&leg_id, target, Some(LegPurpose::Agent), None)
         .await
-        .unwrap();
+        .must();
     let invite = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
             match outgoing_rx.recv().await {
@@ -1617,7 +1617,7 @@ async fn split_trunk_dispatch_keeps_internal_id_off_the_handset_session_id() {
         }
     })
     .await
-    .expect("dispatch INVITE");
+    .must();
     assert!(
         invite
             .headers
@@ -1625,7 +1625,7 @@ async fn split_trunk_dispatch_keeps_internal_id_off_the_handset_session_id() {
             .all(|h| !h.name().eq_ignore_ascii_case("Session-ID")),
         "the peer's legacy header passthrough must not see an internal Session-ID"
     );
-    let uui = crate::call::uui::extract_cc_uui(&invite.headers).expect("dispatch UUI");
+    let uui = crate::call::uui::extract_cc_uui(&invite.headers).must();
     assert_eq!(uui.session_id, DISPATCH);
     assert_eq!(uui.queue_id.as_deref(), Some("support"));
     assert_eq!(uui.leg.as_deref(), Some("agent"));
@@ -1633,7 +1633,7 @@ async fn split_trunk_dispatch_keeps_internal_id_off_the_handset_session_id() {
         .headers
         .iter()
         .find(|h| h.name().eq_ignore_ascii_case(crate::call::uui::UUI_HEADER_NAME))
-        .expect("CC UUI header on the dispatch INVITE")
+        .must()
         .value()
         .to_string();
     assert_eq!(
@@ -1658,11 +1658,11 @@ async fn split_trunk_dispatch_keeps_internal_id_off_the_handset_session_id() {
     let (handset, ..) = relay
         .build_target_invite_option(&target, None, None)
         .await
-        .unwrap();
+        .must();
     assert_eq!(header_count_of(&handset, "Session-ID"), 1);
     assert_eq!(
         header_value_of(&handset, "Session-ID")
-            .unwrap()
+            .must()
             .split(';')
             .next(),
         Some(ROOT)
@@ -1696,7 +1696,7 @@ impl crate::callrecord::CallRecordHook for NodeProbe {
                 .await?;
             }
             // Marked once the node is completely done with the record.
-            self.completed.lock().unwrap().push(record.call_id.clone());
+            self.completed.lock().must().push(record.call_id.clone());
         }
         Ok(())
     }
@@ -1730,14 +1730,14 @@ async fn bye_reaches_both_nodes_at_once_and_leaves_one_row_with_both_facts() {
     let _settings_serial = lock_settings_serial();
 
     async fn hangup_on_both_nodes(root: &'static str, minter_delay: Duration, leg_delay: Duration) {
-        let dir = tempfile::TempDir::new().unwrap();
+        let dir = tempfile::TempDir::new().must();
         let db =
             crate::models::connect_db(&format!("sqlite://{}/cdr.db", dir.path().display()), None)
                 .await
-                .unwrap();
+                .must();
         create_call_record_table(&db, "rustpbx_call_records")
             .await
-            .unwrap();
+            .must();
 
         // One manager per node, as in production; both save into the shared
         // database.
@@ -1752,7 +1752,7 @@ async fn bye_reaches_both_nodes_at_once_and_leaves_one_row_with_both_facts() {
             }))
             .build()
             .await
-            .unwrap();
+            .must();
         let leg_manager = CallRecordManagerBuilder::new()
             .with_main_db(db.clone())
             .with_batch_size(1)
@@ -1762,7 +1762,7 @@ async fn bye_reaches_both_nodes_at_once_and_leaves_one_row_with_both_facts() {
             }))
             .build()
             .await
-            .unwrap();
+            .must();
         let minter_sender = minter_manager.sender.clone();
         let leg_sender = leg_manager.sender.clone();
         let minter_task = tokio::spawn({
@@ -1803,12 +1803,12 @@ async fn bye_reaches_both_nodes_at_once_and_leaves_one_row_with_both_facts() {
         );
 
         tokio::time::timeout(Duration::from_secs(5), async {
-            while minter_done.lock().unwrap().is_empty() || leg_done.lock().unwrap().is_empty() {
+            while minter_done.lock().must().is_empty() || leg_done.lock().must().is_empty() {
                 tokio::task::yield_now().await;
             }
         })
         .await
-        .expect("both nodes should finish their record");
+        .must();
         minter_task.abort();
         leg_task.abort();
 
@@ -1816,7 +1816,7 @@ async fn bye_reaches_both_nodes_at_once_and_leaves_one_row_with_both_facts() {
             .filter(Column::CallId.eq(root))
             .all(&db)
             .await
-            .unwrap();
+            .must();
         assert_eq!(rows.len(), 1, "one row per logical call");
         assert_eq!(
             rows[0].callee_uri.as_deref(),

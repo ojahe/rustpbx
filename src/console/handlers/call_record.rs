@@ -3946,6 +3946,30 @@ fn parse_recording_stream_selector(stream: Option<&str>) -> Result<Option<i32>, 
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use crate::console::handlers::test_helpers::{superuser, unprivileged_user};
     use crate::media::wav_reader::SampleFormat;
@@ -3978,15 +4002,15 @@ mod tests {
     async fn setup_db() -> DatabaseConnection {
         let db = Database::connect("sqlite::memory:")
             .await
-            .expect("connect in-memory sqlite");
-        Migrator::up(&db, None).await.expect("migrations succeed");
+            .must();
+        Migrator::up(&db, None).await.must();
         db
     }
 
     async fn create_console_state(db: DatabaseConnection) -> Arc<ConsoleState> {
         ConsoleState::initialize(db, ConsoleConfig::default(), None)
             .await
-            .unwrap()
+            .must()
     }
 
     #[tokio::test]
@@ -4009,7 +4033,7 @@ mod tests {
             }
             .insert(&db)
             .await
-            .unwrap();
+            .must();
         }
         let router = urls()
             .with_state(create_console_state(db).await)
@@ -4022,14 +4046,14 @@ mod tests {
         ] {
             let response = router
                 .clone()
-                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).must())
                 .await
-                .unwrap();
+                .must();
             assert_eq!(response.status(), StatusCode::OK, "{uri}");
             let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
                 .await
-                .unwrap();
-            let html = std::str::from_utf8(&body).unwrap().replace("&#x2f;", "/");
+                .must();
+            let html = std::str::from_utf8(&body).must().replace("&#x2f;", "/");
             assert!(
                 html.contains(&format!("/call-records/{expected_row}/sip-flow")),
                 "expected detail page for row {expected_row} at {uri}"
@@ -4040,10 +4064,10 @@ mod tests {
                 Request::builder()
                     .uri("/call-records/18?by=call_id")
                     .body(Body::empty())
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
@@ -4055,7 +4079,7 @@ mod tests {
         let db = setup_db().await;
         let state = create_console_state(db.clone()).await;
         let start = chrono::DateTime::parse_from_rfc3339("2026-10-05T06:29:14.674280865Z")
-            .unwrap()
+            .must()
             .with_timezone(&Utc);
         for (mode, code, reason, wire_reason, answered) in [
             ("answer", 200, CallRecordHangupReason::ByCaller, "byCaller", true),
@@ -4090,11 +4114,11 @@ mod tests {
                 }
                 .save(std::slice::from_ref(&record))
                 .await
-                .unwrap();
+                .must();
             } else {
                 crate::callrecord::database::persist_call_records(&db, std::slice::from_ref(&record))
                     .await
-                    .unwrap();
+                    .must();
             }
             // SQLite retains fractions; reproduce the observed TIMESTAMP(0) storage boundary.
             db.execute_raw(Statement::from_sql_and_values(
@@ -4107,7 +4131,7 @@ mod tests {
                 ],
             ))
             .await
-            .unwrap();
+            .must();
             let response = download_call_record_cdr_json(
                 AxumPath(record.call_id.clone()),
                 State(state.clone()),
@@ -4115,8 +4139,8 @@ mod tests {
             )
             .await;
             assert_eq!(response.status(), StatusCode::OK);
-            let body = axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap();
-            let json: Value = serde_json::from_slice(&body).unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 1_000_000).await.must();
+            let json: Value = serde_json::from_slice(&body).must();
             assert_eq!(json["startTime"], json!(record.start_time), "{mode}");
             assert_eq!(json["endTime"], json!(record.end_time), "{mode}");
             assert_eq!(json["sessionId"], json!(record.session_id), "{mode}");
@@ -4146,13 +4170,13 @@ mod tests {
             )
             .await;
             assert_eq!(response.status(), StatusCode::OK);
-            let body = axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap();
-            let list: Value = serde_json::from_slice(&body).unwrap();
-            let item = list["items"].as_array().unwrap().iter()
+            let body = axum::body::to_bytes(response.into_body(), 1_000_000).await.must();
+            let list: Value = serde_json::from_slice(&body).must();
+            let item = list["items"].as_array().must().iter()
                 .find(|item| item["call_id"] == record.call_id)
-                .expect("requested leg appears in public list");
+                .must();
             let time = |value: &Value| {
-                chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap()).unwrap()
+                chrono::DateTime::parse_from_rfc3339(value.as_str().must()).must()
             };
             assert_eq!(time(&item["started_at"]), time(&json["startTime"]), "{mode}");
             assert_eq!(time(&item["ended_at"]), time(&json["endTime"]), "{mode}");
@@ -4167,10 +4191,10 @@ mod tests {
 
     #[tokio::test]
     async fn private_artifacts_are_retrieved_using_signed_urls() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().must();
         let wav_path = temp.path().join("fixture.wav");
-        create_test_stereo_wav(wav_path.to_str().unwrap());
-        let wav = tokio::fs::read(&wav_path).await.unwrap();
+        create_test_stereo_wav(wav_path.to_str().must());
+        let wav = tokio::fs::read(&wav_path).await.must();
         let served_wav = wav.clone();
         let mock = Router::new().route("/{*key}", get(move |headers: HeaderMap, uri: http::Uri| {
             let wav = served_wav.clone();
@@ -4187,9 +4211,9 @@ mod tests {
                 }
             }
         }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let mock_task = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let endpoint = format!("http://{}", listener.local_addr().must());
+        let mock_task = tokio::spawn(async move { axum::serve(listener, mock).await.must() });
         let config = crate::config::Config {
             database_url: "sqlite::memory:".into(),
             storage: Some(crate::storage::StorageConfig::Local {
@@ -4211,7 +4235,7 @@ mod tests {
             .with_skip_sip_bind()
             .build()
             .await
-            .unwrap();
+            .must();
         let state = create_console_state(app.db().clone()).await;
         state.set_app_state(Some(Arc::downgrade(&app)));
         let record = call_record::ActiveModel {
@@ -4232,26 +4256,26 @@ mod tests {
         }
         .insert(app.db())
         .await
-        .unwrap();
+        .must();
         let payload = build_recording_payload(&state, &record, None)
             .await
-            .unwrap();
-        let signed = payload["url"].as_str().unwrap();
+            .must();
+        let signed = payload["url"].as_str().must();
         assert!(signed.starts_with(&format!("{endpoint}/recordings/call.wav?")));
         assert_eq!(payload["supports_streams"], false);
-        let response = state.http_client().get(signed).send().await.unwrap();
+        let response = state.http_client().get(signed).send().await.must();
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.bytes().await.unwrap().as_ref(), wav.as_slice());
+        assert_eq!(response.bytes().await.must().as_ref(), wav.as_slice());
         let location = format!("{endpoint}/sipflow/call.jsonl");
-        let signed = presign_artifact_url(&state, &location).await.unwrap();
+        let signed = presign_artifact_url(&state, &location).await.must();
         let response =
             serve_archived_jsonl_flow(&record, &signed, true, state.http_client(), "").await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
-        let json: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["flow"].as_array().unwrap().len(), 1);
+            .must();
+        let json: Value = serde_json::from_slice(&body).must();
+        assert_eq!(json["flow"].as_array().must().len(), 1);
         app.token().cancel();
         mock_task.abort();
     }
@@ -4259,31 +4283,31 @@ mod tests {
     #[tokio::test]
     async fn load_filters_returns_defaults() {
         let db = setup_db().await;
-        let filters = load_filters(&db, 1).await.expect("filters");
+        let filters = load_filters(&db, 1).await.must();
         assert!(filters.get("status").is_some());
         assert!(filters.get("direction").is_some());
     }
 
     #[test]
     fn parse_recording_stream_selector_defaults_to_a_leg() {
-        assert_eq!(parse_recording_stream_selector(None).unwrap(), Some(0));
-        assert_eq!(parse_recording_stream_selector(Some(" ")).unwrap(), Some(0));
+        assert_eq!(parse_recording_stream_selector(None).must(), Some(0));
+        assert_eq!(parse_recording_stream_selector(Some(" ")).must(), Some(0));
     }
 
     #[test]
     fn parse_recording_stream_selector_accepts_aliases() {
-        assert_eq!(parse_recording_stream_selector(Some("A")).unwrap(), Some(0));
+        assert_eq!(parse_recording_stream_selector(Some("A")).must(), Some(0));
         assert_eq!(
-            parse_recording_stream_selector(Some("caller")).unwrap(),
+            parse_recording_stream_selector(Some("caller")).must(),
             Some(0)
         );
-        assert_eq!(parse_recording_stream_selector(Some("B")).unwrap(), Some(1));
+        assert_eq!(parse_recording_stream_selector(Some("B")).must(), Some(1));
         assert_eq!(
-            parse_recording_stream_selector(Some("callee")).unwrap(),
+            parse_recording_stream_selector(Some("callee")).must(),
             Some(1)
         );
         assert_eq!(
-            parse_recording_stream_selector(Some("mixed")).unwrap(),
+            parse_recording_stream_selector(Some("mixed")).must(),
             None
         );
     }
@@ -4309,14 +4333,14 @@ mod tests {
             }
             .insert(db)
             .await
-            .expect("insert call record");
+            .must();
         }
     }
 
     async fn assert_summary_aggregates(db: &DatabaseConnection) {
         let summary = build_summary(db, Condition::all())
             .await
-            .expect("build summary");
+            .must();
 
         assert_eq!(summary["total"], 2);
         assert_eq!(summary["avg_duration"], 45.0);
@@ -4345,7 +4369,7 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert");
+        .must();
 
         let artifacts = session_leg_artifacts(&model);
         assert_eq!(artifacts["call_id"], "leg-a");
@@ -4354,7 +4378,7 @@ mod tests {
         assert!(
             artifacts["download_recording"]
                 .as_str()
-                .unwrap()
+                .must()
                 .contains(&model.id.to_string())
         );
     }
@@ -4379,9 +4403,9 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert");
+        .must();
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let jsonl = dir.path().join("jsonl-call.jsonl");
         let later_ts = chrono::Utc::now().timestamp_micros() as u64;
         let earlier_ts = later_ts - 5_000;
@@ -4393,15 +4417,15 @@ mod tests {
                  not-json\n"
             ),
         )
-        .expect("write jsonl");
+        .must();
 
-        let client = crate::http_util::build_keepalive_client(None, None).unwrap();
+        let client = crate::http_util::build_keepalive_client(None, None).must();
         let response = serve_archived_jsonl_flow(
             &model,
-            jsonl.to_str().unwrap(),
+            jsonl.to_str().must(),
             true,
             &client,
-            dir.path().to_str().unwrap(),
+            dir.path().to_str().must(),
         )
         .await;
         let (parts, body) = response.into_parts();
@@ -4410,17 +4434,17 @@ mod tests {
             parts
                 .headers
                 .get(http::header::CONTENT_TYPE)
-                .unwrap()
+                .must()
                 .to_str()
-                .unwrap()
+                .must()
                 .starts_with("application/json")
         );
-        let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        let bytes = axum::body::to_bytes(body, usize::MAX).await.must();
+        let value: Value = serde_json::from_slice(&bytes).must();
 
         assert_eq!(value["status"], "success");
         assert_eq!(value["call_id"], "jsonl-call");
-        let flow = value["flow"].as_array().unwrap();
+        let flow = value["flow"].as_array().must();
         assert_eq!(flow.len(), 2);
         // Sorted by timestamp ascending regardless of file line order.
         assert_eq!(flow[0]["seq"], 0);
@@ -4436,16 +4460,16 @@ mod tests {
         assert_eq!(diag["total_rtp_streams"], 0);
         assert_eq!(diag["malformed_lines"], 1);
         assert_eq!(diag["sip_leg_roles_source"], "jsonl_payload");
-        assert!(value["rtp_streams"].as_array().unwrap().is_empty());
+        assert!(value["rtp_streams"].as_array().must().is_empty());
 
         // Missing file yields 404, still JSON.
         let missing = dir.path().join("nope.jsonl");
         let response = serve_archived_jsonl_flow(
             &model,
-            missing.to_str().unwrap(),
+            missing.to_str().must(),
             true,
             &client,
-            dir.path().to_str().unwrap(),
+            dir.path().to_str().must(),
         )
         .await;
         let (parts, _) = response.into_parts();
@@ -4458,7 +4482,7 @@ mod tests {
         struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
         impl std::io::Write for LogWriter {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
+                self.0.lock().must().extend_from_slice(bytes);
                 Ok(bytes.len())
             }
             fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
@@ -4478,13 +4502,13 @@ mod tests {
         let _log_guard = tracing::subscriber::set_default(subscriber);
         let db = setup_db().await;
         let state = create_console_state(db.clone()).await;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let backend = Arc::new(
             crate::sipflow::backend::local::LocalBackend::new(
-                dir.path().to_str().unwrap().to_string(),
+                dir.path().to_str().must().to_string(),
                 crate::config::SipFlowSubdirs::None,
                 1000, 3600, 128, None, 1, false, 16000, false,
-            ).unwrap(),
+            ).must(),
         );
         let (server, _) =
             crate::proxy::tests::common::create_test_server_with_config_and_sipflow_backend(
@@ -4521,9 +4545,9 @@ mod tests {
                 async move { body }
             }))
             .route("/unavailable.jsonl", get(|| async { StatusCode::SERVICE_UNAVAILABLE }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let address = listener.local_addr().must();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.must() });
         let model = call_record::ActiveModel {
             call_id: Set("remote-jsonl-call".into()),
             session_id: Set(Some("remote-jsonl-call".into())),
@@ -4544,7 +4568,7 @@ mod tests {
             created_at: Set(Utc::now()),
             updated_at: Set(Utc::now()),
             ..Default::default()
-        }.insert(&db).await.unwrap();
+        }.insert(&db).await.must();
         for scope in ["session", "leg"] {
             let response = download_call_record_sip_flow(
                 AxumPath(model.id.to_string()),
@@ -4552,29 +4576,29 @@ mod tests {
                 State(state.clone()), AuthRequired(superuser()),
             ).await;
             assert_eq!(response.status(), StatusCode::OK, "{scope}");
-            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-            let value: Value = serde_json::from_slice(&bytes).unwrap();
-            let flow = value["flow"].as_array().unwrap();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.must();
+            let value: Value = serde_json::from_slice(&bytes).must();
+            let flow = value["flow"].as_array().must();
             assert_eq!(flow.len(), 6, "{scope}: archived signaling must survive an empty instance store");
             for (call_id, role) in [("caller-dialog", "caller"), ("callee-dialog", "callee")] {
                 let messages: Vec<_> = flow.iter().filter(|item| item["call_id"] == call_id).collect();
                 assert_eq!(messages.len(), 3, "{scope}: {call_id}");
                 assert!(messages.iter().all(|item| item["role"] == role), "{scope}: {call_id}");
-                assert!(messages.iter().any(|item| item["raw_message"].as_str().unwrap().starts_with("SIP/2.0 200")));
+                assert!(messages.iter().any(|item| item["raw_message"].as_str().must().starts_with("SIP/2.0 200")));
             }
         }
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let refused = closed.local_addr().unwrap();
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let refused = closed.local_addr().must();
         drop(closed);
-        let truncated = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let truncated_address = truncated.local_addr().unwrap();
+        let truncated = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let truncated_address = truncated.local_addr().must();
         let truncated_task = tokio::spawn(async move {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let (mut stream, _) = truncated.accept().await.unwrap();
+            let (mut stream, _) = truncated.accept().await.must();
             let mut request = [0u8; 4096];
-            stream.read(&mut request).await.unwrap();
-            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\npartial").await.unwrap();
-            stream.shutdown().await.unwrap();
+            stream.read(&mut request).await.must();
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\npartial").await.must();
+            stream.shutdown().await.must();
         });
         for (location, expected, phase) in [
             (format!("http://{address}/missing.jsonl"), StatusCode::NOT_FOUND, "http-status"),
@@ -4582,44 +4606,44 @@ mod tests {
             (format!("http://{refused}/flow.jsonl"), StatusCode::BAD_GATEWAY, "request"),
             (format!("http://{truncated_address}/flow.jsonl?X-Amz-Signature=fixture"), StatusCode::BAD_GATEWAY, "body"),
         ] {
-            let mut broken = model.metadata.clone().unwrap();
+            let mut broken = model.metadata.clone().must();
             broken["sipflow_fragments"]["failure"] = json!(location);
             let mut updated: call_record::ActiveModel = model.clone().into();
             updated.metadata = Set(Some(broken));
-            let updated = updated.update(&db).await.unwrap();
+            let updated = updated.update(&db).await.must();
             let response = download_call_record_sip_flow(
                 AxumPath(updated.id.to_string()),
                 Query(SipFlowRequestQuery { detail: true, scope: Some("session".into()), ..Default::default() }),
                 State(state.clone()), AuthRequired(superuser()),
             ).await;
             assert_eq!(response.status(), expected);
-            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-            let value: Value = serde_json::from_slice(&body).unwrap();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.must();
+            let value: Value = serde_json::from_slice(&body).must();
             assert_eq!(value["phase"], phase);
             assert!(!String::from_utf8_lossy(&body).contains(&location),
                 "archive failures must not expose the download URL");
         }
-        truncated_task.await.unwrap();
+        truncated_task.await.must();
         // This fixture never sends response headers. Its explicit test-client
         // deadline exercises timeout classification without changing production budgets.
-        let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let stalled_address = stalled.local_addr().unwrap();
+        let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let stalled_address = stalled.local_addr().must();
         let stalled_task = tokio::spawn(async move {
-            let (_stream, _) = stalled.accept().await.unwrap();
+            let (_stream, _) = stalled.accept().await.must();
             futures::future::pending::<()>().await;
         });
         let bounded = crate::http_util::build_keepalive_client(
             Some(std::time::Duration::from_millis(20)), None,
-        ).unwrap();
+        ).must();
         let response = serve_archived_jsonl_flow(&model,
             &format!("http://{stalled_address}/flow.jsonl?X-Amz-Signature=fixture"), true, &bounded, "/tmp").await;
         assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let value: Value = serde_json::from_slice(&body).unwrap();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.must();
+        let value: Value = serde_json::from_slice(&body).must();
         assert_eq!(value["phase"], "request");
         assert!(!String::from_utf8_lossy(&body).contains("X-Amz-Signature"));
         stalled_task.abort();
-        let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        let log = String::from_utf8(log.lock().must().clone()).must();
         for phase in ["http-status", "request", "body"] {
             assert!(log.lines().any(|line| line.contains("call_id=remote-jsonl-call")
                 && line.contains(&format!("phase=\"{phase}\""))), "{log}");
@@ -4650,7 +4674,7 @@ mod tests {
             }
             .insert(&db)
             .await
-            .expect("insert");
+            .must();
         }
 
         let response = list_session_artifacts(
@@ -4661,10 +4685,10 @@ mod tests {
         .await;
         let (parts, body) = response.into_parts();
         assert_eq!(parts.status, StatusCode::OK);
-        let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        let bytes = axum::body::to_bytes(body, usize::MAX).await.must();
+        let value: Value = serde_json::from_slice(&bytes).must();
         assert_eq!(value["session_id"], "leg-1");
-        assert_eq!(value["legs"].as_array().unwrap().len(), 1);
+        assert_eq!(value["legs"].as_array().must().len(), 1);
         assert_eq!(value["legs"][0]["call_id"], "leg-1");
     }
 
@@ -4689,15 +4713,15 @@ mod tests {
 
         let db = Database::connect(url.trim())
             .await
-            .expect("connect mysql 5.7");
+            .must();
         Migrator::up(&db, None)
             .await
-            .expect("mysql 5.7 migrations succeed");
+            .must();
         call_record::Entity::delete_many()
             .filter(CallRecordColumn::CallId.is_in(["summary-call-1", "summary-call-2"]))
             .exec(&db)
             .await
-            .expect("cleanup previous mysql fixture");
+            .must();
         insert_summary_fixture(&db).await;
         assert_summary_aggregates(&db).await;
     }
@@ -4727,11 +4751,11 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert call record");
+        .must();
 
         let related = load_related_context(&db, &[record.clone()], 1)
             .await
-            .expect("related context");
+            .must();
         let payload = build_record_payload(&record, &related, &state, None).await;
         assert_eq!(payload["id"], 1);
         assert_eq!(payload["ring_time"], ring_time.to_rfc3339());
@@ -4761,11 +4785,11 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert call record");
+        .must();
 
         let related = load_related_context(&db, &[record.clone()], 1)
             .await
-            .expect("related context");
+            .must();
         let payload = build_record_payload(&record, &related, &state, None).await;
         assert_eq!(payload["outbound_trunk"], "carrier-a");
         assert_eq!(
@@ -4792,10 +4816,10 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert call record");
+        .must();
         let related = load_related_context(&db, &[record.clone()], 1)
             .await
-            .expect("related context");
+            .must();
         let payload = build_record_payload(&record, &related, &state, None).await;
         assert!(payload["error"].is_null());
         assert!(payload["ring_time"].is_null());
@@ -4822,7 +4846,7 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert route");
+        .must();
 
         let record = call_record::ActiveModel {
             call_id: Set("call-route-1".into()),
@@ -4842,11 +4866,11 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert call record");
+        .must();
 
         let related = load_related_context(&db, &[record.clone()], 1)
             .await
-            .expect("related context");
+            .must();
         let payload = build_record_payload(&record, &related, &state, None).await;
         assert_eq!(payload["route_id"], route.id);
         assert_eq!(payload["route_name"], "us-outbound");
@@ -4880,10 +4904,10 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert call record");
+        .must();
 
         let trace = build_trace_payload(record.metadata.as_ref());
-        let arr = trace.as_array().expect("trace is an array");
+        let arr = trace.as_array().must();
         assert_eq!(arr.len(), 4);
         assert_eq!(arr[0]["kind"], "ring");
         assert_eq!(arr[3]["kind"], "end");
@@ -4911,7 +4935,7 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert call record");
+        .must();
 
         let user = unprivileged_user();
         let resp = delete_call_record(AxumPath(record.id), State(state), AuthRequired(user)).await;
@@ -4936,7 +4960,7 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert call record");
+        .must();
 
         let user = superuser();
         let resp = delete_call_record(AxumPath(record.id), State(state), AuthRequired(user)).await;
@@ -4962,7 +4986,7 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert call record");
+        .must();
 
         let tenant2 = crate::console::handlers::test_helpers::user_in_tenant(21, 2, true);
         let tenant3 = crate::console::handlers::test_helpers::user_in_tenant(31, 3, true);
@@ -4982,9 +5006,9 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
             .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["items"].as_array().unwrap().len(), 1);
+            .must();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).must();
+        assert_eq!(body["items"].as_array().must().len(), 1);
         assert_eq!(body["items"][0]["tenant_id"], 2);
 
         let resp = query_call_records(
@@ -4996,9 +5020,9 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
             .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["items"].as_array().unwrap().len(), 0);
+            .must();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).must();
+        assert_eq!(body["items"].as_array().must().len(), 0);
 
         let resp = update_call_record(
             AxumPath(record.id),
@@ -5038,8 +5062,8 @@ mod tests {
         let reloaded = call_record::Entity::find_by_id(record.id)
             .one(&db)
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         assert_eq!(reloaded.tenant_id, 2);
         assert_eq!(
             reloaded.tags,
@@ -5054,9 +5078,9 @@ mod tests {
                 Vec::new(),
             ))
             .await
-            .unwrap()
-            .unwrap();
-        let count: i64 = row.try_get("", "c").unwrap();
+            .must()
+            .must();
+        let count: i64 = row.try_get("", "c").must();
         assert_eq!(count, 1);
     }
 
@@ -5069,13 +5093,13 @@ mod tests {
             bits_per_sample: 16,
             sample_format: SampleFormat::Int,
         };
-        let mut writer = WavWriter::create(path, spec).unwrap();
+        let mut writer = WavWriter::create(path, spec).must();
         // 10 samples: left = 100, right = 200 for each frame
         for _ in 0..10 {
-            writer.write_sample(100i16).unwrap(); // left
-            writer.write_sample(200i16).unwrap(); // right
+            writer.write_sample(100i16).must(); // left
+            writer.write_sample(200i16).must(); // right
         }
-        writer.finalize().unwrap();
+        writer.finalize().must();
     }
 
     #[test]
@@ -5085,17 +5109,17 @@ mod tests {
         let path_str = path.to_string_lossy().to_string();
         create_test_stereo_wav(&path_str);
 
-        let result = extract_channel_from_wav(&path_str, 0).unwrap();
+        let result = extract_channel_from_wav(&path_str, 0).must();
         assert!(!result.is_empty(), "should return WAV data");
 
         // Read the mono output and verify it contains only left channel values
-        let mut mono_reader = WavReader::new(std::io::Cursor::new(&result)).unwrap();
+        let mut mono_reader = WavReader::new(std::io::Cursor::new(&result)).must();
         assert_eq!(mono_reader.spec().channels, 1, "should be mono");
         assert_eq!(mono_reader.spec().sample_rate, 8000);
         let mono_samples: Vec<i16> = mono_reader
             .samples()
             .collect::<::std::result::Result<Vec<_>, _>>()
-            .unwrap();
+            .must();
         assert_eq!(mono_samples.len(), 10, "should have 10 samples");
         assert!(
             mono_samples.iter().all(|&s| s == 100),
@@ -5112,15 +5136,15 @@ mod tests {
         let path_str = path.to_string_lossy().to_string();
         create_test_stereo_wav(&path_str);
 
-        let result = extract_channel_from_wav(&path_str, 1).unwrap();
+        let result = extract_channel_from_wav(&path_str, 1).must();
         assert!(!result.is_empty(), "should return WAV data");
 
-        let mut mono_reader = WavReader::new(std::io::Cursor::new(&result)).unwrap();
+        let mut mono_reader = WavReader::new(std::io::Cursor::new(&result)).must();
         assert_eq!(mono_reader.spec().channels, 1, "should be mono");
         let mono_samples: Vec<i16> = mono_reader
             .samples()
             .collect::<::std::result::Result<Vec<_>, _>>()
-            .unwrap();
+            .must();
         assert_eq!(mono_samples.len(), 10, "should have 10 samples");
         assert!(
             mono_samples.iter().all(|&s| s == 200),
@@ -5141,9 +5165,9 @@ mod tests {
             bits_per_sample: 16,
             sample_format: SampleFormat::Int,
         };
-        let mut writer = WavWriter::create(&path, spec).unwrap();
-        writer.write_sample(42i16).unwrap();
-        writer.finalize().unwrap();
+        let mut writer = WavWriter::create(&path, spec).must();
+        writer.write_sample(42i16).must();
+        writer.finalize().must();
 
         let result = extract_channel_from_wav(&path_str, 0);
         assert!(result.is_err(), "mono file should be rejected");
@@ -5164,7 +5188,7 @@ mod tests {
         let path_str = path.to_string_lossy().to_string();
         create_test_stereo_wav(&path_str);
 
-        let result = extract_channel_from_wav(&path_str, 0).unwrap();
+        let result = extract_channel_from_wav(&path_str, 0).must();
 
         // Verify WAV header
         assert_eq!(&result[0..4], b"RIFF", "should have RIFF header");
@@ -5205,16 +5229,16 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert call record");
+        .must();
 
         let payload = build_recording_payload(&state, &record, None).await;
-        let payload = payload.expect("should return a recording payload");
+        let payload = payload.must();
         assert_eq!(
             payload["supports_streams"], true,
             "local path should support streams"
         );
         assert!(
-            payload["url"].as_str().unwrap().contains("/call-records/"),
+            payload["url"].as_str().must().contains("/call-records/"),
             "should route through /recording endpoint"
         );
     }
@@ -5240,10 +5264,10 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert call record");
+        .must();
 
         let payload = build_recording_payload(&state, &record, None).await;
-        let payload = payload.expect("should return a recording payload");
+        let payload = payload.must();
         assert_eq!(
             payload["supports_streams"], false,
             "external URL should not support streams"
@@ -5274,11 +5298,11 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert call record");
+        .must();
 
         let inline_url = state.url_for(&format!("/call-records/{}/recording", record.id));
         let payload = build_recording_payload(&state, &record, Some(inline_url.as_str())).await;
-        let payload = payload.expect("should return a recording payload");
+        let payload = payload.must();
         assert_eq!(
             payload["supports_streams"], true,
             "inline recording URL should support streams"
@@ -5305,7 +5329,7 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert call record");
+        .must();
 
         let payload = build_recording_payload(&state, &record, None).await;
         assert!(
@@ -5319,12 +5343,12 @@ mod tests {
     /// must resolve through the dated fallback.
     #[test]
     fn resolve_archived_artifact_path_falls_back_to_dated_layout() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let root = dir.path();
-        std::fs::create_dir_all(root.join("20260821")).expect("mkdir daily");
-        std::fs::write(root.join("20260821").join("sess.jsonl"), b"{}\n").unwrap();
+        std::fs::create_dir_all(root.join("20260821")).must();
+        std::fs::write(root.join("20260821").join("sess.jsonl"), b"{}\n").must();
 
-        let at = Utc.with_ymd_and_hms(2026, 8, 21, 9, 30, 0).unwrap();
+        let at = Utc.with_ymd_and_hms(2026, 8, 21, 9, 30, 0).single().must();
         let stale = root.join("sess.jsonl").to_string_lossy().into_owned();
         assert_eq!(
             resolve_archived_artifact_path(&stale, at),
@@ -5337,7 +5361,7 @@ mod tests {
         // A path that already exists resolves to itself.
         let existing = root.join("20260821").join("sess.jsonl");
         assert_eq!(
-            resolve_archived_artifact_path(existing.to_str().unwrap(), at),
+            resolve_archived_artifact_path(existing.to_str().must(), at),
             existing.to_string_lossy().into_owned()
         );
 
@@ -5348,12 +5372,12 @@ mod tests {
 
     #[test]
     fn resolve_archived_artifact_path_falls_back_to_hourly_layout() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let root = dir.path();
-        std::fs::create_dir_all(root.join("20260821").join("15")).expect("mkdir hourly");
-        std::fs::write(root.join("20260821").join("15").join("sess.wav"), b"wav").unwrap();
+        std::fs::create_dir_all(root.join("20260821").join("15")).must();
+        std::fs::write(root.join("20260821").join("15").join("sess.wav"), b"wav").must();
 
-        let at = Utc.with_ymd_and_hms(2026, 8, 21, 15, 5, 0).unwrap();
+        let at = Utc.with_ymd_and_hms(2026, 8, 21, 15, 5, 0).single().must();
         let stale = root.join("sess.wav").to_string_lossy().into_owned();
         assert_eq!(
             resolve_archived_artifact_path(&stale, at),
@@ -5371,11 +5395,11 @@ mod tests {
     async fn select_recording_path_resolves_archived_wav_from_stale_url() {
         let db = setup_db().await;
 
-        let started = Utc.with_ymd_and_hms(2026, 8, 21, 9, 25, 21).unwrap();
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir_all(dir.path().join("20260821")).expect("mkdir daily");
+        let started = Utc.with_ymd_and_hms(2026, 8, 21, 9, 25, 21).single().must();
+        let dir = tempfile::tempdir().must();
+        std::fs::create_dir_all(dir.path().join("20260821")).must();
         let archived = dir.path().join("20260821").join("sess.wav");
-        std::fs::write(&archived, b"wav").unwrap();
+        std::fs::write(&archived, b"wav").must();
 
         let record = call_record::ActiveModel {
             call_id: Set("stale-rec-path".into()),
@@ -5394,7 +5418,7 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert call record");
+        .must();
 
         let resolved = select_recording_path(&record, None);
         assert_eq!(
@@ -5411,12 +5435,12 @@ mod tests {
     #[tokio::test]
     async fn select_recording_segment_path_matches_unique_id_then_track_id() {
         let db = setup_db().await;
-        let started = Utc.with_ymd_and_hms(2026, 8, 21, 9, 25, 21).unwrap();
-        let dir = tempfile::tempdir().expect("tempdir");
+        let started = Utc.with_ymd_and_hms(2026, 8, 21, 9, 25, 21).single().must();
+        let dir = tempfile::tempdir().must();
         let first = dir.path().join("call_01_ivr.wav");
         let second = dir.path().join("call_02_agent.wav");
-        std::fs::write(&first, b"one").unwrap();
-        std::fs::write(&second, b"two").unwrap();
+        std::fs::write(&first, b"one").must();
+        std::fs::write(&second, b"two").must();
 
         let record = call_record::ActiveModel {
             call_id: Set("segment-playback".into()),
@@ -5432,7 +5456,7 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert call record");
+        .must();
 
         let media = |track_id: &str, unique_id: &str, path: &std::path::Path| {
             crate::callrecord::CallRecordMedia {
@@ -5508,12 +5532,12 @@ mod tests {
     async fn recording_segments_payload_lists_segment_playback_urls() {
         let db = setup_db().await;
         let state = create_console_state(db.clone()).await;
-        let started = Utc.with_ymd_and_hms(2026, 8, 21, 9, 25, 21).unwrap();
-        let dir = tempfile::tempdir().expect("tempdir");
+        let started = Utc.with_ymd_and_hms(2026, 8, 21, 9, 25, 21).single().must();
+        let dir = tempfile::tempdir().must();
         let first = dir.path().join("call_01_ivr.wav");
         let second = dir.path().join("call_02_agent.wav");
-        std::fs::write(&first, b"one").unwrap();
-        std::fs::write(&second, b"two").unwrap();
+        std::fs::write(&first, b"one").must();
+        std::fs::write(&second, b"two").must();
 
         let record = call_record::ActiveModel {
             call_id: Set("segments-payload".into()),
@@ -5529,7 +5553,7 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert call record");
+        .must();
 
         let media = |track_id: &str, unique_id: &str, path: &std::path::Path| {
             crate::callrecord::CallRecordMedia {
@@ -5570,8 +5594,8 @@ mod tests {
 
         let payload = build_recording_segments_payload(&state, &record, Some(&cdr))
             .await
-            .expect("segments payload");
-        let segments = payload.as_array().expect("segments array");
+            .must();
+        let segments = payload.as_array().must();
         assert_eq!(segments.len(), 2);
         assert_eq!(
             segments[0]["unique_id"].as_str(),
@@ -5582,7 +5606,7 @@ mod tests {
             Some("22222222-2222-2222-2222-222222222222")
         );
         assert_eq!(segments[1]["supports_streams"], json!(true));
-        let url = segments[1]["playback_url"].as_str().expect("playback url");
+        let url = segments[1]["playback_url"].as_str().must();
         assert!(
             url.contains(&format!("/call-records/{}/recording", record.id)),
             "segment playback_url must target the console endpoint: {url}"
@@ -5678,7 +5702,7 @@ mod tests {
             }
             .insert(&db)
             .await
-            .expect("insert leg");
+            .must();
         }
 
         // Default: one row per logical call — the primary only.
@@ -5694,8 +5718,8 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
-        let payload: Value = serde_json::from_slice(&body).unwrap();
+            .must();
+        let payload: Value = serde_json::from_slice(&body).must();
         assert_eq!(
             payload["total_items"].as_i64(),
             Some(1),
@@ -5726,8 +5750,8 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
-        let payload: Value = serde_json::from_slice(&body).unwrap();
+            .must();
+        let payload: Value = serde_json::from_slice(&body).must();
         assert_eq!(
             payload["total_items"].as_i64(),
             Some(3),
@@ -5763,7 +5787,7 @@ mod tests {
             }
             .insert(&db)
             .await
-            .expect("insert leg");
+            .must();
         }
 
         let response = list_session_artifacts(
@@ -5775,9 +5799,9 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
-        let payload: Value = serde_json::from_slice(&body).unwrap();
-        let legs = payload["legs"].as_array().expect("legs array");
+            .must();
+        let payload: Value = serde_json::from_slice(&body).must();
+        let legs = payload["legs"].as_array().must();
         assert_eq!(legs.len(), 3, "artifacts must list every leg: {payload}");
         let roles: Vec<&str> = legs
             .iter()
@@ -5795,10 +5819,10 @@ mod tests {
         use crate::sipflow::{SipFlowBackend, SipFlowItem, SipFlowMsgType};
         let db = setup_db().await;
         let state = create_console_state(db.clone()).await;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let backend = Arc::new(
             crate::sipflow::backend::local::LocalBackend::new(
-                dir.path().to_str().unwrap().to_string(),
+                dir.path().to_str().must().to_string(),
                 crate::config::SipFlowSubdirs::None,
                 1000,
                 3600,
@@ -5809,7 +5833,7 @@ mod tests {
                 16000,
                 false,
             )
-            .unwrap(),
+            .must(),
         );
         let (server, _) =
             crate::proxy::tests::common::create_test_server_with_config_and_sipflow_backend(
@@ -5835,7 +5859,7 @@ mod tests {
             }
             .insert(&db)
             .await
-            .unwrap();
+            .must();
             for (offset, sequence) in [(10_000, 10u16), (1_010_000, 11), (1_020_000, 12)] {
                 let mut payload = vec![0x80, 0];
                 payload.extend_from_slice(&sequence.to_be_bytes());
@@ -5854,10 +5878,10 @@ mod tests {
                             payload: bytes::Bytes::from(payload),
                         },
                     )
-                    .unwrap();
+                    .must();
             }
         }
-        backend.flush().await.unwrap();
+        backend.flush().await.must();
         let start = now.with_timezone(&chrono::Local);
         let end = start + chrono::Duration::seconds(3);
         let response = query_call_record_media_quality(
@@ -5875,15 +5899,15 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), 1_000_000)
             .await
-            .unwrap();
-        let payload: Value = serde_json::from_slice(&body).unwrap();
+            .must();
+        let payload: Value = serde_json::from_slice(&body).must();
         assert_eq!(payload["status"], "success");
         assert_eq!(payload["partial"], false);
-        assert_eq!(payload["points"].as_array().unwrap().len(), 4);
+        assert_eq!(payload["points"].as_array().must().len(), 4);
         for call_id in ["quality-root", "quality-child"] {
             let points: Vec<_> = payload["points"]
                 .as_array()
-                .unwrap()
+                .must()
                 .iter()
                 .filter(|point| point["call_id"] == call_id)
                 .collect();
@@ -5892,7 +5916,7 @@ mod tests {
             assert!(points[1]["jitter_ms"].is_number());
         }
         assert_eq!(payload["availability"]["rtt"], "not_captured");
-        assert!(payload["gaps"].as_array().unwrap().is_empty());
+        assert!(payload["gaps"].as_array().must().is_empty());
         let invalid = query_call_record_media_quality(
             AxumPath("quality-root".into()),
             Query(MediaQualityQuery {
@@ -5939,7 +5963,7 @@ mod tests {
     }
 
     fn serde_qs_config_deserialize(query: &str) -> SipFlowRequestQuery {
-        serde_urlencoded::from_str(query).expect("parse sip flow query")
+        serde_urlencoded::from_str(query).must()
     }
 
     /// Session-scope leg loading must return the root row plus every child
@@ -5970,15 +5994,15 @@ mod tests {
             }
             .insert(&db)
             .await
-            .expect("insert leg");
+            .must();
         }
 
         let root = CallRecordEntity::find()
             .filter(CallRecordColumn::CallId.eq("root-ss"))
             .one(&db)
             .await
-            .unwrap()
-            .expect("root record");
+            .must()
+            .must();
         let legs = load_session_leg_records(&db, &root, 1).await;
         let mut call_ids: Vec<&str> = legs.iter().map(|leg| leg.call_id.as_str()).collect();
         call_ids.sort();
@@ -6014,7 +6038,7 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert root");
+        .must();
 
         call_record::ActiveModel {
             call_id: Set("transfer-enrich".into()),
@@ -6042,27 +6066,27 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert transfer leg");
+        .must();
 
         let root = CallRecordEntity::find()
             .filter(CallRecordColumn::CallId.eq("root-enrich"))
             .one(&db)
             .await
-            .unwrap()
-            .expect("root record");
+            .must()
+            .must();
         let related = load_related_context(&db, std::slice::from_ref(&root), 1)
             .await
-            .unwrap();
+            .must();
         let session_key = root.session_id.clone().unwrap_or_else(|| root.call_id.clone());
         let child_legs = CallRecordEntity::find()
             .filter(CallRecordColumn::SessionId.eq(session_key))
             .filter(CallRecordColumn::CallId.ne(root.call_id.clone()))
             .all(&db)
             .await
-            .unwrap();
+            .must();
 
         let payload = build_detail_payload(&root, &related, &state, None, &child_legs).await;
-        let legs = payload["child_legs"].as_array().expect("child_legs array");
+        let legs = payload["child_legs"].as_array().must();
         assert_eq!(legs.len(), 1);
         let leg = &legs[0];
         assert_eq!(leg["call_id"], "transfer-enrich");
@@ -6083,7 +6107,7 @@ mod tests {
             leg["cdr_json_url"].as_str().is_some(),
             "child leg must expose its CDR JSON: {leg}"
         );
-        let quality = leg["media_quality"].as_array().expect("media_quality");
+        let quality = leg["media_quality"].as_array().must();
         assert_eq!(quality.len(), 2);
         assert_eq!(quality[0]["lossPct"].as_f64(), Some(0.4));
         assert_eq!(quality[1]["lossPct"].as_f64(), Some(2.5));
@@ -6145,7 +6169,7 @@ mod cipher_view_tests {
 
     impl CipheredViewFixture {
         async fn new() -> Self {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = tempfile::tempdir().must();
             let mut config = Config::default();
             // Isolated sqlite file per fixture: the default URL is a repo-root
             // file that parallel tests and stale runs would share.
@@ -6166,12 +6190,12 @@ mod cipher_view_tests {
                 .with_cipher(fixture_handles())
                 .build()
                 .await
-                .unwrap();
+                .must();
             let db = app.db().clone();
-            Migrator::up(&db, None).await.unwrap();
+            Migrator::up(&db, None).await.must();
             let state = ConsoleState::initialize(db, ConsoleConfig::default(), None)
                 .await
-                .unwrap();
+                .must();
             state.set_app_state(Some(Arc::downgrade(&app)));
             Self { state, _dir: dir }
         }
@@ -6198,7 +6222,7 @@ mod cipher_view_tests {
         }
         .insert(db)
         .await
-        .expect("insert enveloped row")
+        .must()
     }
 
     #[tokio::test]
@@ -6216,11 +6240,11 @@ mod cipher_view_tests {
         plain_active.rewrite_original_from = Set(Some("1001".into()));
         plain_active.rewrite_original_to = Set(Some("2002".into()));
         plain_active.updated_at = Set(Utc::now());
-        plain = plain_active.update(&db).await.unwrap();
+        plain = plain_active.update(&db).await.must();
 
         let related = load_related_context(&db, &[enveloped.clone(), plain.clone()], 1)
             .await
-            .expect("related context");
+            .must();
 
         // Enveloped row: view fields must surface plaintext.
         let payload = build_record_payload(&enveloped, &related, &fixture.state, None).await;
@@ -6250,7 +6274,7 @@ mod cipher_view_tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
+            .must();
         let csv = String::from_utf8_lossy(&body).to_string();
         assert!(csv.contains("+1234567890"), "csv must surface plaintext: {csv}");
         assert!(!csv.contains("e1.cdr."), "csv must not leak envelopes: {csv}");
@@ -6275,15 +6299,15 @@ mod cipher_view_tests {
         // Write the file exactly as the ciphered saver would.
         let content = crate::callrecord::format_call_record_ciphered(&record, &FixtureCipher)
             .await
-            .unwrap();
+            .must();
         let path = crate::callrecord::format_file_name(
             &fixture._dir.path().to_string_lossy(),
             &record,
         );
         if let Some(parent) = std::path::Path::new(&path).parent() {
-            tokio::fs::create_dir_all(parent).await.unwrap();
+            tokio::fs::create_dir_all(parent).await.must();
         }
-        tokio::fs::write(&path, content).await.unwrap();
+        tokio::fs::write(&path, content).await.must();
 
         // The DB row that points at the file (metadata.cdr_path preferred,
         // reconstructed path as fallback).
@@ -6301,32 +6325,32 @@ mod cipher_view_tests {
         }
         .insert(&db)
         .await
-        .unwrap();
+        .must();
         let model = call_record::Entity::find()
             .filter(call_record::Column::CallId.eq("cv-file-1"))
             .one(&db)
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
 
         let cdr = load_cdr_data(&fixture.state, &model)
             .await
-            .expect("cdr file must load");
+            .must();
         assert_eq!(cdr.record.caller, "sip:+1234567890@pbx");
         assert_eq!(
-            cdr.record.details.metadata.unwrap().get("agent_id").and_then(|v| v.as_str()),
+            cdr.record.details.metadata.must().get("agent_id").and_then(|v| v.as_str()),
             Some("agent-1")
         );
         // Legacy plaintext files keep parsing through the same path.
-        let plain = crate::callrecord::format_call_record(&record).unwrap();
+        let plain = crate::callrecord::format_call_record(&record).must();
         let plain_path = crate::callrecord::format_file_name(
             &fixture._dir.path().to_string_lossy(),
             &record,
         );
-        tokio::fs::write(&plain_path, plain).await.unwrap();
+        tokio::fs::write(&plain_path, plain).await.must();
         let cdr_plain = load_cdr_data(&fixture.state, &model)
             .await
-            .expect("legacy file must load");
+            .must();
         assert_eq!(cdr_plain.record.caller, record.caller);
     }
 
@@ -6350,11 +6374,11 @@ mod cipher_view_tests {
         plain_active.from_number = Set(Some("1001".into()));
         plain_active.to_number = Set(Some("2002".into()));
         plain_active.updated_at = Set(Utc::now());
-        let plain = plain_active.update(&db).await.unwrap();
+        let plain = plain_active.update(&db).await.must();
 
         let related = load_related_context(&db, &[enveloped.clone(), plain.clone()], 1)
             .await
-            .expect("related context");
+            .must();
 
         let payload = build_record_payload(&enveloped, &related, &fixture.state, None).await;
         assert_eq!(payload["from"], "123*****90");
@@ -6373,7 +6397,7 @@ mod cipher_view_tests {
         .await;
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
+            .must();
         let csv = String::from_utf8_lossy(&body).to_string();
         assert!(csv.contains("123*****90"), "csv must be masked: {csv}");
         assert!(!csv.contains("+1234567890"), "csv must not leak: {csv}");
@@ -6411,20 +6435,20 @@ mod cipher_view_tests {
             response
                 .headers()
                 .get(axum::http::header::CACHE_CONTROL)
-                .map(|v| v.to_str().unwrap()),
+                .map(|v| v.to_str().must()),
             Some("no-store, private")
         );
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
-        let value: Value = serde_json::from_slice(&body).unwrap();
+            .must();
+        let value: Value = serde_json::from_slice(&body).must();
         assert_eq!(value["field"], "from_number");
         assert_eq!(value["value"], "+1234567890");
     }
 
     /// Fixture with `[cipher.masking] enabled` and a tiny reveal budget.
     async fn new_masked_fixture_with_limit(limit: u32) -> CipheredViewFixture {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let mut config = Config::default();
         config.database_url =
             format!("sqlite://{}/console.db?mode=rwc", dir.path().to_string_lossy());
@@ -6450,12 +6474,12 @@ mod cipher_view_tests {
             .with_cipher(fixture_handles())
             .build()
             .await
-            .unwrap();
+            .must();
         let db = app.db().clone();
-        Migrator::up(&db, None).await.unwrap();
+        Migrator::up(&db, None).await.must();
         let state = ConsoleState::initialize(db, ConsoleConfig::default(), None)
             .await
-            .unwrap();
+            .must();
         state.set_app_state(Some(Arc::downgrade(&app)));
         CipheredViewFixture { state, _dir: dir }
     }
@@ -6492,7 +6516,7 @@ mod cipher_view_tests {
         struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
         impl std::io::Write for LogWriter {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
+                self.0.lock().must().extend_from_slice(bytes);
                 Ok(bytes.len())
             }
             fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
@@ -6525,7 +6549,7 @@ mod cipher_view_tests {
         .await;
         assert_eq!(response.status(), StatusCode::OK);
 
-        let captured = String::from_utf8_lossy(&log.lock().unwrap().clone()).to_string();
+        let captured = String::from_utf8_lossy(&log.lock().must().clone()).to_string();
         assert!(captured.contains("audit::reveal_phone"), "{captured}");
         assert!(captured.contains("operator_username=admin"), "{captured}");
         assert!(captured.contains("field=\"from_number\""), "{captured}");
@@ -6559,10 +6583,10 @@ mod cipher_view_tests {
                         ])
                         .to_string(),
                     ))
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert!(
             response.status().is_client_error(),
             "batch reveal must be rejected: {}",
@@ -6578,13 +6602,13 @@ mod cipher_view_tests {
         use axum::{Extension, body::Body, http::Request};
         use tower::ServiceExt;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let config_path = dir.path().join("config.toml");
         std::fs::write(
             &config_path,
             "[proxy]\naddr = \"127.0.0.1\"\n\n[console]\nsession_secret = \"e1.cfg.sk-real\"\n",
         )
-        .unwrap();
+        .must();
         let mut config = Config::default();
         config.database_url =
             format!("sqlite://{}/console.db?mode=rwc", dir.path().to_string_lossy());
@@ -6597,12 +6621,12 @@ mod cipher_view_tests {
             )
             .build()
             .await
-            .unwrap();
+            .must();
         let db = app.db().clone();
-        Migrator::up(&db, None).await.unwrap();
+        Migrator::up(&db, None).await.must();
         let state = ConsoleState::initialize(db, ConsoleConfig::default(), None)
             .await
-            .unwrap();
+            .must();
         state.set_app_state(Some(Arc::downgrade(&app)));
 
         let router = urls()
@@ -6617,13 +6641,13 @@ mod cipher_view_tests {
                     .body(Body::from(
                         serde_json::json!({ "enabled": true }).to_string(),
                     ))
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(response.status(), StatusCode::OK);
 
-        let edited = std::fs::read_to_string(&config_path).unwrap();
+        let edited = std::fs::read_to_string(&config_path).must();
         assert!(
             edited.contains("enabled = true"),
             "toggle must persist on disk: {edited}"
@@ -6804,7 +6828,7 @@ async fn get_call_record_masking(
     State(state): State<Arc<ConsoleState>>,
     AuthRequired(user): AuthRequired,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "read").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let (enabled, limit) = state
@@ -6833,7 +6857,7 @@ async fn update_call_record_masking(
     AuthRequired(user): AuthRequired,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let enabled = match body.get("enabled").and_then(Value::as_bool) {

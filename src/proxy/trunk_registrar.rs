@@ -963,6 +963,30 @@ fn set_status_owner(
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
 
     #[tokio::test]
@@ -974,15 +998,15 @@ mod tests {
         let cancel = CancellationToken::new();
         let transports = TransportLayer::new(cancel.clone());
         let connection = UdpConnection::create_connection(
-            "127.0.0.1:0".parse().unwrap(), None, Some(cancel.clone()),
-        ).await.unwrap();
-        let local_port = connection.get_addr().addr.port.unwrap().0;
+            "127.0.0.1:0".parse().must(), None, Some(cancel.clone()),
+        ).await.must();
+        let local_port = connection.get_addr().addr.port.must().0;
         transports.add_transport(connection.into());
         let endpoint = EndpointBuilder::new()
             .with_cancel_token(cancel.clone())
             .with_transport_layer(transports)
             .build();
-        let _incoming = endpoint.incoming_transactions().unwrap();
+        let _incoming = endpoint.incoming_transactions().must();
         let registrar = TrunkRegistrar::new();
         registrar.set_endpoint(endpoint.inner.clone());
         let endpoint_task = tokio::spawn(async move { endpoint.serve().await });
@@ -990,17 +1014,17 @@ mod tests {
         let mut addresses = Vec::new();
         let mut servers = Vec::new();
         for index in 0..2 {
-            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-            addresses.push(socket.local_addr().unwrap());
+            let socket = UdpSocket::bind("127.0.0.1:0").await.must();
+            addresses.push(socket.local_addr().must());
             let sent = sent.clone();
             servers.push(tokio::spawn(async move {
                 let mut buffer = [0u8; 8192];
                 loop {
-                    let (size, peer) = socket.recv_from(&mut buffer).await.unwrap();
-                    let request = String::from_utf8(buffer[..size].to_vec()).unwrap();
+                    let (size, peer) = socket.recv_from(&mut buffer).await.must();
+                    let request = String::from_utf8(buffer[..size].to_vec()).must();
                     if request.contains("X-Challenge: yes") {
                         if let Some(value) = request.lines().find_map(|line| line.strip_prefix("Authorization: ")) {
-                            let auth = rsipstack::sip::typed::Authorization::parse(value).unwrap();
+                            let auth = rsipstack::sip::typed::Authorization::parse(value).must();
                             assert!(rsipstack::dialog::authenticate::verify_digest(
                                 &auth, "ims-test-password", &rsipstack::sip::Method::Register, value,
                             ), "invalid Digest response: {request}");
@@ -1019,9 +1043,9 @@ mod tests {
                             .contains(&name.to_ascii_lowercase().as_str())
                         {
                             if name.eq_ignore_ascii_case("via") && request.contains("X-Challenge: yes") {
-                                let contact = request.lines().find(|line| line.starts_with("Contact:")).unwrap();
-                                let address = contact.split('@').nth(1).unwrap().split([';', '>']).next().unwrap();
-                                let (host, port) = address.rsplit_once(':').unwrap();
+                                let contact = request.lines().find(|line| line.starts_with("Contact:")).must();
+                                let address = contact.split('@').nth(1).must().split([';', '>']).next().must();
+                                let (host, port) = address.rsplit_once(':').must();
                                 response.push_str(&line.replace(";rport", &format!(";received={host};rport={port}")));
                             } else {
                                 response.push_str(line);
@@ -1033,7 +1057,7 @@ mod tests {
                         response.push_str("WWW-Authenticate: Digest realm=\"ims.test\", nonce=\"test-nonce\", algorithm=MD5, qop=\"auth\"\r\n");
                     }
                     response.push_str("Content-Length: 0\r\n\r\n");
-                    socket.send_to(response.as_bytes(), peer).await.unwrap();
+                    socket.send_to(response.as_bytes(), peer).await.must();
                     if sent.send((index, request)).is_err() { break; }
                 }
             }));
@@ -1051,7 +1075,7 @@ mod tests {
             ..Default::default()
         })]);
         registrar.reconcile(&trunks).await;
-        let (server, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+        let (server, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
         assert_eq!(server, 0);
         assert!(request.starts_with(&format!("REGISTER sip:{} ", addresses[0])));
         assert!(request.contains("X-Tenant-Id: tenant-42\r\n"));
@@ -1059,17 +1083,17 @@ mod tests {
         assert_eq!(request.matches("User-Agent:").count(), 1);
         assert!(!request.contains("ignored"));
         // Unrelated call-routing changes must not churn registrations.
-        trunks.get_mut("trunk").unwrap().max_calls = Some(10);
+        trunks.get_mut("trunk").must().max_calls = Some(10);
         registrar.reconcile(&trunks).await;
         assert!(timeout(Duration::from_millis(100), received.recv()).await.is_err());
 
-        trunks.get_mut("trunk").unwrap().dest = addresses[1].to_string();
+        trunks.get_mut("trunk").must().dest = addresses[1].to_string();
         registrar.reconcile(&trunks).await;
-        let (server, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+        let (server, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
         assert_eq!(server, 0);
         assert!(request.contains("Expires: 0\r\n"));
         assert!(request.contains("X-Tenant-Id: tenant-42\r\n"));
-        let (server, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+        let (server, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
         assert_eq!(server, 1);
         assert!(request.starts_with(&format!("REGISTER sip:{} ", addresses[1])));
         timeout(Duration::from_secs(2), async {
@@ -1079,48 +1103,48 @@ mod tests {
                 }) { break; }
                 tokio::task::yield_now().await;
             }
-        }).await.unwrap();
+        }).await.must();
         // Credentials also belong to the registration task's configuration.
-        trunks.get_mut("trunk").unwrap().username = Some("bob".into());
+        trunks.get_mut("trunk").must().username = Some("bob".into());
         registrar.reconcile(&trunks).await;
-        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
         assert!(request.contains("Expires: 0\r\n"));
-        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
         assert!(request.contains("sip:bob@"));
 
         // Reloading only the custom headers must replace the registration too.
-        trunks.get_mut("trunk").unwrap().register_extra_headers = Some(HashMap::from([
+        trunks.get_mut("trunk").must().register_extra_headers = Some(HashMap::from([
             ("X-Tenant-Id".into(), "tenant-43".into()),
         ]));
         registrar.reconcile(&trunks).await;
-        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
         assert!(request.contains("Expires: 0\r\n"));
         assert!(request.contains("X-Tenant-Id: tenant-42\r\n"));
-        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
         assert!(request.contains("X-Tenant-Id: tenant-43\r\n"));
         assert!(!request.contains("User-Agent: Carrier UA\r\n"));
 
         // The first REGISTER must use the selected IMS profile, even though
         // the shared socket and default profile belong to another network.
-        let wan: NetworkProfile = toml::from_str("id = 'wan'\nbind_ip = '192.168.10.252'").unwrap();
-        let mut ims: NetworkProfile = toml::from_str("id = 'ims'\nbind_ip = '10.20.30.10'").unwrap();
+        let wan: NetworkProfile = toml::from_str("id = 'wan'\nbind_ip = '192.168.10.252'").must();
+        let mut ims: NetworkProfile = toml::from_str("id = 'ims'\nbind_ip = '10.20.30.10'").must();
         let proxy = ProxyConfig {
             addr: "192.168.10.252".into(), udp_port: Some(local_port), ..Default::default()
         };
         registrar.set_network_profiles(vec![wan.clone(), ims.clone()], wan.clone(), proxy.clone());
-        trunks.get_mut("trunk").unwrap().profile = Some("ims".into());
-        trunks.get_mut("trunk").unwrap().auth_username = Some("bob@ims.test".into());
-        trunks.get_mut("trunk").unwrap().password = Some("ims-test-password".into());
-        trunks.get_mut("trunk").unwrap().dest = "sip:ims.invalid".into();
-        trunks.get_mut("trunk").unwrap().outbound_proxy = Some(addresses[1].to_string());
-        trunks.get_mut("trunk").unwrap().register_extra_headers = Some(HashMap::from([
+        trunks.get_mut("trunk").must().profile = Some("ims".into());
+        trunks.get_mut("trunk").must().auth_username = Some("bob@ims.test".into());
+        trunks.get_mut("trunk").must().password = Some("ims-test-password".into());
+        trunks.get_mut("trunk").must().dest = "sip:ims.invalid".into();
+        trunks.get_mut("trunk").must().outbound_proxy = Some(addresses[1].to_string());
+        trunks.get_mut("trunk").must().register_extra_headers = Some(HashMap::from([
             ("X-Challenge".into(), "yes".into()),
         ]));
         registrar.reconcile(&trunks).await;
-        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
         assert!(request.contains("Expires: 0\r\n"));
         for authenticated in [false, true] {
-            let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+            let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
             assert!(request.contains(&format!("Contact: <sip:bob@10.20.30.10:{local_port};transport=UDP>")), "{request}");
             assert_eq!(request.contains("Authorization:"), authenticated, "{request}");
             assert!(request.starts_with("REGISTER sip:ims.invalid SIP/2.0"), "{request}");
@@ -1136,12 +1160,12 @@ mod tests {
         // Changing only the Digest identity must restart the task without
         // changing From/To or Contact. Clearing it restores the legacy fallback.
         for auth_username in [Some("private-bob@ims.test"), None] {
-            trunks.get_mut("trunk").unwrap().auth_username = auth_username.map(str::to_string);
+            trunks.get_mut("trunk").must().auth_username = auth_username.map(str::to_string);
             registrar.reconcile(&trunks).await;
-            let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+            let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
             assert!(request.contains("Expires: 0\r\n"));
             for authenticated in [false, true] {
-                let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+                let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
                 assert!(request.contains("From: <sip:bob@ims.invalid>"), "{request}");
                 assert!(request.contains("To: <sip:bob@ims.invalid>"), "{request}");
                 assert!(request.contains(&format!("Contact: <sip:bob@10.20.30.10:{local_port};transport=UDP>")), "{request}");
@@ -1156,26 +1180,26 @@ mod tests {
         ims.contact_lan_use_bind = false;
         registrar.set_network_profiles(vec![wan.clone(), ims], wan, proxy);
         registrar.reconcile(&trunks).await;
-        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
         assert!(request.contains("Expires: 0\r\n"));
         for _ in 0..2 {
-            let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+            let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
             assert!(request.contains(&format!("Contact: <sip:bob@10.20.30.11:{local_port};transport=UDP>")), "{request}");
         }
 
         // Falling back to the default profile must not retain the IMS address.
-        trunks.get_mut("trunk").unwrap().profile = None;
+        trunks.get_mut("trunk").must().profile = None;
         registrar.reconcile(&trunks).await;
-        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
         assert!(request.contains("Expires: 0\r\n"));
         for _ in 0..2 {
-            let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+            let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
             assert!(request.contains(&format!("Contact: <sip:bob@192.168.10.252:{local_port};transport=UDP>")), "{request}");
         }
 
-        trunks.get_mut("trunk").unwrap().disabled = Some(true);
+        trunks.get_mut("trunk").must().disabled = Some(true);
         registrar.reconcile(&trunks).await;
-        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.unwrap().unwrap();
+        let (_, request) = timeout(Duration::from_secs(2), received.recv()).await.must().must();
         assert!(request.contains("Expires: 0\r\n"));
         assert!(registrar.get_status("trunk").is_none());
         assert!(registrar.registrations.is_empty());
@@ -1187,38 +1211,38 @@ mod tests {
 
     #[tokio::test]
     async fn test_resolve_outbound_proxy() {
-        assert_eq!(resolve_outbound_proxy(None).await.unwrap(), None);
-        assert_eq!(resolve_outbound_proxy(Some("  ")).await.unwrap(), None);
+        assert_eq!(resolve_outbound_proxy(None).await.must(), None);
+        assert_eq!(resolve_outbound_proxy(Some("  ")).await.must(), None);
         assert_eq!(
-            resolve_outbound_proxy(Some("10.0.0.1:5080")).await.unwrap(),
-            Some("10.0.0.1:5080".parse().unwrap())
+            resolve_outbound_proxy(Some("10.0.0.1:5080")).await.must(),
+            Some("10.0.0.1:5080".parse().must())
         );
         assert_eq!(
-            resolve_outbound_proxy(Some("sip:10.0.0.1;lr")).await.unwrap(),
-            Some("10.0.0.1:5060".parse().unwrap())
+            resolve_outbound_proxy(Some("sip:10.0.0.1;lr")).await.must(),
+            Some("10.0.0.1:5060".parse().must())
         );
-        let local = resolve_outbound_proxy(Some("localhost:5070")).await.unwrap().unwrap();
+        let local = resolve_outbound_proxy(Some("localhost:5070")).await.must().must();
         assert!(local.ip().is_loopback() && local.port() == 5070);
     }
 
     #[test]
     fn test_parse_trunk_uri() {
-        let uri = parse_trunk_uri("sip:provider.com").unwrap();
+        let uri = parse_trunk_uri("sip:provider.com").must();
         assert_eq!(uri.to_string(), "sip:provider.com");
 
-        let uri = parse_trunk_uri("sip:provider.com:5060").unwrap();
+        let uri = parse_trunk_uri("sip:provider.com:5060").must();
         assert_eq!(uri.to_string(), "sip:provider.com:5060");
 
-        let uri = parse_trunk_uri("sip:user@provider.com").unwrap();
+        let uri = parse_trunk_uri("sip:user@provider.com").must();
         assert_eq!(uri.to_string(), "sip:user@provider.com");
 
-        let uri = parse_trunk_uri("10.0.0.1:5060").unwrap();
+        let uri = parse_trunk_uri("10.0.0.1:5060").must();
         assert_eq!(uri.to_string(), "sip:10.0.0.1:5060");
 
-        let uri = parse_trunk_uri("provider.com").unwrap();
+        let uri = parse_trunk_uri("provider.com").must();
         assert_eq!(uri.to_string(), "sip:provider.com");
 
-        let uri = parse_trunk_uri("<SIPS:user@provider.com:5061>").unwrap();
+        let uri = parse_trunk_uri("<SIPS:user@provider.com:5061>").must();
         assert_eq!(uri.to_string(), "sips:user@provider.com:5061");
     }
 
@@ -1243,7 +1267,7 @@ mod tests {
             Some("sip:1.2.3.4:5060".to_string()),
         );
 
-        let s = statuses.get("trunk1").map(|r| r.value().clone()).unwrap();
+        let s = statuses.get("trunk1").map(|r| r.value().clone()).must();
         assert!(s.registered);
         assert_eq!(s.expires, Some(300));
         assert!(s.error.is_none());
@@ -1264,7 +1288,7 @@ mod tests {
             Some("sip:1.2.3.4:5060".to_string()),
         );
 
-        let s = statuses.get("trunk2").map(|r| r.value().clone()).unwrap();
+        let s = statuses.get("trunk2").map(|r| r.value().clone()).must();
         assert!(!s.registered);
         assert_eq!(s.error.as_deref(), Some("timeout"));
     }
@@ -1465,7 +1489,7 @@ mod tests {
                 task: pending,
             },
         );
-        let wan: NetworkProfile = toml::from_str("id = 'wan'").unwrap();
+        let wan: NetworkProfile = toml::from_str("id = 'wan'").must();
         let proxy = ProxyConfig::default();
         registrar.set_network_profiles(vec![wan.clone()], wan, proxy);
         let trunks = HashMap::from([

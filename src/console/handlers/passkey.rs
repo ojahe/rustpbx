@@ -673,6 +673,28 @@ pub async fn login_verify(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::config::ConsoleConfig;
     use axum::body::Body;
@@ -784,18 +806,18 @@ mod tests {
                 "origin": origin,
                 "crossOrigin": false,
             }))
-            .unwrap(),
+            .must(),
         )
     }
 
     async fn send(app: &Router, request: Request<Body>) -> Response {
-        app.clone().oneshot(request).await.unwrap()
+        app.clone().oneshot(request).await.must()
     }
 
     async fn body_json(response: Response) -> serde_json::Value {
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
+            .must();
         serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
     }
 
@@ -826,24 +848,24 @@ mod tests {
         let user = state
             .create_user("passkey@example.com", "passkeyuser", "password123")
             .await
-            .unwrap();
-        let session_cookie = state.session_cookie_header(&user, false).unwrap();
+            .must();
+        let session_cookie = state.session_cookie_header(&user, false).must();
         let session_value = session_cookie
             .to_str()
-            .unwrap()
+            .must()
             .split(';')
             .next()
-            .unwrap()
+            .must()
             .split_once('=')
-            .unwrap()
+            .must()
             .1
             .to_string();
 
         let rng = SystemRandom::new();
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).must();
         let keypair =
             EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
-                .unwrap();
+                .must();
         let point = keypair.public_key().as_ref().to_vec();
         let cose = cose_es256(&point[1..33], &point[33..65]);
         let cred_id = b"test-passkey-credential-1";
@@ -858,12 +880,12 @@ mod tests {
             .header("authorization", format!("Bearer {session_value}"))
             .header("content-type", "application/json")
             .body(Body::from("{}"))
-            .unwrap();
+            .must();
         let response = send(&app, request).await;
         assert_eq!(response.status(), StatusCode::OK);
-        let challenge_cookie = cookie_value(&response, CHALLENGE_COOKIE_NAME).unwrap();
+        let challenge_cookie = cookie_value(&response, CHALLENGE_COOKIE_NAME).must();
         let options = body_json(response).await;
-        let challenge = options["publicKey"]["challenge"].as_str().unwrap().to_string();
+        let challenge = options["publicKey"]["challenge"].as_str().must().to_string();
         assert_eq!(options["publicKey"]["rp"]["id"], "localhost");
 
         // 2. Complete registration.
@@ -888,11 +910,11 @@ mod tests {
             .header("content-type", "application/json")
             .header("cookie", format!("{CHALLENGE_COOKIE_NAME}={challenge_cookie}"))
             .body(Body::from(credential.to_string()))
-            .unwrap();
+            .must();
         let response = send(&app, request).await;
         assert_eq!(response.status(), StatusCode::OK);
         let registered = body_json(response).await;
-        let passkey_id = registered["passkey"]["id"].as_i64().unwrap();
+        let passkey_id = registered["passkey"]["id"].as_i64().must();
         assert_eq!(registered["passkey"]["name"], "Test security key");
 
         // 3. List passkeys.
@@ -901,11 +923,11 @@ mod tests {
             .header("host", "localhost")
             .header("authorization", format!("Bearer {session_value}"))
             .body(Body::empty())
-            .unwrap();
+            .must();
         let response = send(&app, request).await;
         assert_eq!(response.status(), StatusCode::OK);
         let listed = body_json(response).await;
-        assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["items"].as_array().must().len(), 1);
         assert_eq!(listed["items"][0]["name"], "Test security key");
 
         // 4. Login options + verify.
@@ -915,24 +937,24 @@ mod tests {
             .header("host", "localhost")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"next":"/reports"}"#))
-            .unwrap();
+            .must();
         let response = send(&app, request).await;
         assert_eq!(response.status(), StatusCode::OK);
-        let login_cookie = cookie_value(&response, CHALLENGE_COOKIE_NAME).unwrap();
+        let login_cookie = cookie_value(&response, CHALLENGE_COOKIE_NAME).must();
         let login_options = body_json(response).await;
         let login_challenge = login_options["publicKey"]["challenge"]
             .as_str()
-            .unwrap()
+            .must()
             .to_string();
         let client = client_data("webauthn.get", &login_challenge, origin);
-        let client_raw = URL_SAFE_NO_PAD.decode(&client).unwrap();
+        let client_raw = URL_SAFE_NO_PAD.decode(&client).must();
         let mut auth_data = Vec::new();
         auth_data.extend_from_slice(Sha256::digest(rp_id.as_bytes()).as_slice());
         auth_data.push(0x05);
         auth_data.extend_from_slice(&1u32.to_be_bytes());
         let mut signed = auth_data.clone();
         signed.extend_from_slice(Sha256::digest(&client_raw).as_slice());
-        let signature = keypair.sign(&rng, &signed).unwrap();
+        let signature = keypair.sign(&rng, &signed).must();
         let login_body = json!({
             "credential": {
                 "id": b64url(cred_id),
@@ -952,13 +974,13 @@ mod tests {
             .header("content-type", "application/json")
             .header("cookie", format!("{CHALLENGE_COOKIE_NAME}={login_cookie}"))
             .body(Body::from(login_body.to_string()))
-            .unwrap();
+            .must();
         let response = send(&app, request).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert!(cookie_value(&response, "rustpbx_session").is_some());
         let verified = body_json(response).await;
         assert_eq!(verified["redirect"], "/console/reports");
-        let stored = Entity::find_by_id(passkey_id).one(state.db()).await.unwrap().unwrap();
+        let stored = Entity::find_by_id(passkey_id).one(state.db()).await.must().must();
         assert_eq!(stored.sign_count, 1);
         assert!(stored.last_used_at.is_some());
 
@@ -970,14 +992,14 @@ mod tests {
             .header("authorization", format!("Bearer {session_value}"))
             .header("content-type", "application/json")
             .body(Body::from("{}"))
-            .unwrap();
+            .must();
         let response = send(&app, request).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert!(
             Entity::find_by_id(passkey_id)
                 .one(state.db())
                 .await
-                .unwrap()
+                .must()
                 .is_none()
         );
     }
@@ -995,7 +1017,7 @@ mod tests {
             .header("host", "localhost")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"credential":{"id":"x","response":{"clientDataJSON":"","authenticatorData":"","signature":""}}}"#))
-            .unwrap();
+            .must();
         let response = send(&app, request).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }

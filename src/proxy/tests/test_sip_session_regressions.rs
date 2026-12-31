@@ -1,3 +1,25 @@
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 // Compiled both under cfg(test) (imports used by the test bodies) and as
 // part of the test-support feature surface for downstream crates (cc's
 // #[path] consumers), where some imports go unused.
@@ -248,7 +270,7 @@ impl RecordingInjectRuntime {
     fn injected_names(&self) -> Vec<String> {
         self.injected
             .lock()
-            .unwrap()
+            .must()
             .iter()
             .filter_map(|e| e.get("name").and_then(|v| v.as_str()).map(str::to_string))
             .collect()
@@ -271,7 +293,7 @@ impl AppRuntime for RecordingInjectRuntime {
     }
 
     fn inject_event(&self, event: serde_json::Value) -> crate::call::runtime::AppResult<()> {
-        self.injected.lock().unwrap().push(event);
+        self.injected.lock().must().push(event);
         Ok(())
     }
 
@@ -295,7 +317,7 @@ impl AppRuntime for BridgeReturnRuntime {
         if self.running.swap(true, Ordering::SeqCst) {
             return Err(AppRuntimeError::AlreadyRunning(app_name.to_string()));
         }
-        self.started_params.lock().unwrap().push(params);
+        self.started_params.lock().must().push(params);
         Ok(())
     }
 
@@ -348,19 +370,19 @@ impl RoutePointRuntime {
     }
 
     fn started_apps(&self) -> Vec<(String, Option<serde_json::Value>)> {
-        self.started_apps.lock().unwrap().clone()
+        self.started_apps.lock().must().clone()
     }
 
     fn route_variables(&self) -> Vec<HashMap<String, String>> {
-        self.route_variables.lock().unwrap().clone()
+        self.route_variables.lock().must().clone()
     }
 
     fn route_sip_headers(&self) -> Vec<HashMap<String, String>> {
-        self.route_sip_headers.lock().unwrap().clone()
+        self.route_sip_headers.lock().must().clone()
     }
 
     fn with_current_app(self, app_name: &str) -> Self {
-        *self.current_app.lock().unwrap() = Some(app_name.to_string());
+        *self.current_app.lock().must() = Some(app_name.to_string());
         self
     }
 }
@@ -379,12 +401,12 @@ impl AppRuntime for RoutePointRuntime {
     ) -> crate::call::runtime::AppResult<()> {
         self.started_apps
             .lock()
-            .unwrap()
+            .must()
             .push((app_name.to_string(), params));
         if self.failed_apps.iter().any(|name| name == app_name) {
             return Err(AppRuntimeError::UnknownApp(app_name.to_string()));
         }
-        *self.current_app.lock().unwrap() = Some(app_name.to_string());
+        *self.current_app.lock().must() = Some(app_name.to_string());
         Ok(())
     }
 
@@ -397,11 +419,11 @@ impl AppRuntime for RoutePointRuntime {
     ) -> crate::call::runtime::AppResult<()> {
         self.route_variables
             .lock()
-            .unwrap()
+            .must()
             .push(route_context.variables);
         self.route_sip_headers
             .lock()
-            .unwrap()
+            .must()
             .push(route_context.sip_headers);
         self.start_app(app_name, params, auto_answer).await
     }
@@ -411,7 +433,7 @@ impl AppRuntime for RoutePointRuntime {
     }
 
     async fn stop_app(&self, _reason: Option<String>) -> crate::call::runtime::AppResult<()> {
-        *self.current_app.lock().unwrap() = None;
+        *self.current_app.lock().must() = None;
         Ok(())
     }
 
@@ -420,11 +442,11 @@ impl AppRuntime for RoutePointRuntime {
     }
 
     fn is_running(&self) -> bool {
-        self.current_app.lock().unwrap().is_some()
+        self.current_app.lock().must().is_some()
     }
 
     fn current_app(&self) -> Option<String> {
-        self.current_app.lock().unwrap().clone()
+        self.current_app.lock().must().clone()
     }
 }
 
@@ -436,7 +458,7 @@ impl NameCapturingRuntime {
     }
 
     fn started_apps(&self) -> Vec<String> {
-        self.started_apps.lock().unwrap().clone()
+        self.started_apps.lock().must().clone()
     }
 }
 
@@ -448,7 +470,7 @@ impl AppRuntime for NameCapturingRuntime {
         _params: Option<serde_json::Value>,
         _auto_answer: bool,
     ) -> crate::call::runtime::AppResult<()> {
-        self.started_apps.lock().unwrap().push(app_name.to_string());
+        self.started_apps.lock().must().push(app_name.to_string());
         Ok(())
     }
 
@@ -492,7 +514,7 @@ async fn incoming_call_created_reaches_context_subscribers_before_attach() {
             gw.subscribe(&sid, vec![context.into()], None);
             subscribers.push(rx);
         }
-        other_context = subscribers.pop().unwrap();
+        other_context = subscribers.pop().must();
     }
     let (server, _) =
         create_test_server_with_rwi_gateway(ProxyConfig::default(), gateway.clone()).await;
@@ -527,14 +549,14 @@ async fn incoming_call_created_reaches_context_subscribers_before_attach() {
     for rx in &mut subscribers {
         let event = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             loop {
-                let event = rx.recv().await.expect("subscriber channel open");
+                let event = rx.recv().await.must();
                 if event["event_type"] == "call_created" {
                     break event;
                 }
             }
         })
         .await
-        .expect("incoming event must reach subscribers before attach");
+        .must();
         assert_eq!(event["call_id"], "incoming-fanout");
         assert_eq!(event["context"], "default");
         assert_eq!(event["caller"], "sip:alice@rustpbx.com");
@@ -574,7 +596,7 @@ async fn build_session_on_server(
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "test-session".to_string(),
@@ -610,7 +632,7 @@ pub async fn setup_recording_test_media(session: &mut SipSession) {
     session
         .create_callee_track(false)
         .await
-        .expect("create recording test media");
+        .must();
 }
 
 fn build_dialplan_with_mode(mode: MediaProxyMode) -> Dialplan {
@@ -691,7 +713,7 @@ async fn test_connected_dynamic_leg_ended_hangs_up_caller() {
         .caller_dialog
         .as_ref()
         .map(|d| d.id())
-        .expect("caller dialog present");
+        .must();
     let result = session
         .execute_command(
             CallCommand::LegEnded {
@@ -731,7 +753,7 @@ async fn test_connected_dynamic_leg_ended_hangs_up_caller_even_without_bridge() 
         .caller_dialog
         .as_ref()
         .map(|d| d.id())
-        .expect("caller dialog present");
+        .must();
     let result = session
         .execute_command(
             CallCommand::LegEnded {
@@ -817,7 +839,7 @@ async fn test_agent_leg_remote_bye_carries_complete_attribution() {
     let leg_event = hangups
         .iter()
         .find(|e| e["leg_id"] == "queue-agent")
-        .expect("agent leg remote BYE must emit the leg-scoped call_hangup");
+        .must();
     assert_eq!(leg_event["leg_role"], "agent");
     assert_eq!(leg_event["reason"], "UasBye");
     assert_eq!(
@@ -855,7 +877,7 @@ async fn test_plain_call_leg_remote_bye_downgrades_to_callee() {
     let leg_event = hangups
         .iter()
         .find(|e| e["leg_id"] == "queue-agent")
-        .expect("remote BYE must emit the leg-scoped call_hangup");
+        .must();
     assert_eq!(leg_event["hangup_by"], "callee", "no CC context → no agent attribution");
     assert_eq!(leg_event["leg_role"], "callee", "positional fallback without agent_id");
     assert!(leg_event["duration_secs"].is_u64());
@@ -899,7 +921,7 @@ async fn test_consult_leg_remote_bye_is_not_attributed_to_agent() {
     let leg_event = hangups
         .iter()
         .find(|e| e["leg_id"] == "consult-1")
-        .expect("consult leg remote BYE must emit the leg-scoped call_hangup");
+        .must();
     assert_eq!(leg_event["leg_role"], "consult");
     assert_eq!(
         leg_event["hangup_by"],
@@ -934,7 +956,7 @@ async fn test_local_leg_bye_attributed_to_system() {
     let leg_event = hangups
         .iter()
         .find(|e| e["leg_id"] == "queue-agent")
-        .expect("local BYE must emit the leg-scoped call_hangup");
+        .must();
     assert_eq!(leg_event["hangup_by"], "system");
     assert_eq!(leg_event["leg_role"], "agent");
     assert!(leg_event["duration_secs"].is_u64());
@@ -971,7 +993,7 @@ async fn test_setup_failure_leg_hangup_claims_no_initiator() {
     let leg_event = hangups
         .iter()
         .find(|e| e["leg_id"] == "queue-agent")
-        .expect("setup failure must still emit the leg lifecycle event");
+        .must();
     assert_eq!(leg_event["sip_status"], 486);
     assert!(
         leg_event["hangup_by"].is_null(),
@@ -1034,7 +1056,7 @@ async fn test_ringing_dynamic_leg_failure_does_not_hang_up_caller() {
         .caller_dialog
         .as_ref()
         .map(|d| d.id())
-        .expect("caller dialog present");
+        .must();
     session
         .execute_command(
             CallCommand::LegFailed {
@@ -1100,7 +1122,7 @@ async fn test_connected_dynamic_leg_failure_returns_to_ivr_when_set() {
         .caller_dialog
         .as_ref()
         .map(|d| d.id())
-        .expect("caller dialog present");
+        .must();
     assert!(!session.pending_hangup.contains(&caller_dialog_id));
 }
 
@@ -1126,7 +1148,7 @@ async fn test_connected_dynamic_leg_failure_without_bridge_still_hangs_up_caller
         .caller_dialog
         .as_ref()
         .map(|d| d.id())
-        .expect("caller dialog present");
+        .must();
     session
         .execute_command(
             CallCommand::LegFailed {
@@ -1193,7 +1215,7 @@ async fn test_connected_dynamic_leg_failure_without_bridge_returns_to_ivr_when_s
         .caller_dialog
         .as_ref()
         .map(|d| d.id())
-        .expect("caller dialog present");
+        .must();
     assert!(!session.pending_hangup.contains(&caller_dialog_id));
 }
 
@@ -1216,7 +1238,7 @@ async fn test_hold_b_leg_failure_still_hangs_up_caller() {
         .caller_dialog
         .as_ref()
         .map(|d| d.id())
-        .expect("caller dialog present");
+        .must();
     session
         .execute_command(
             CallCommand::LegFailed {
@@ -1257,7 +1279,7 @@ async fn test_consult_leg_failure_does_not_hang_up_caller() {
         .caller_dialog
         .as_ref()
         .map(|d| d.id())
-        .expect("caller dialog present");
+        .must();
     session
         .execute_command(
             CallCommand::LegFailed {
@@ -1278,7 +1300,7 @@ async fn test_consult_leg_failure_does_not_hang_up_caller() {
     let agent = session
         .legs
         .get(&LegId::from("queue-agent"))
-        .expect("agent leg must survive consult leg failure");
+        .must();
     assert_eq!(agent.state, LegState::Hold);
 }
 
@@ -1309,8 +1331,8 @@ async fn bridge_rtp_dtmf_reaches_return_app_once_without_stale_app_injection() {
             ),
         ])
         .await
-        .unwrap();
-    let caller_leg = session.legs.media_leg(&LegId::from("caller")).unwrap();
+        .must();
+    let caller_leg = session.legs.media_leg(&LegId::from("caller")).must();
     caller_leg.ingress_tap().set_dtmf_payload_types(vec![101]);
     assert!(session.media.bridge.is_none());
 
@@ -1320,14 +1342,14 @@ async fn bridge_rtp_dtmf_reaches_return_app_once_without_stale_app_injection() {
     );
     caller_leg
         .ingress_tap()
-        .on_ingress(&packet, "127.0.0.1:40000".parse().unwrap());
+        .on_ingress(&packet, "127.0.0.1:40000".parse().must());
 
     let bridge_event = tokio::time::timeout(std::time::Duration::from_secs(1), bridge_rx.recv())
         .await
-        .expect("bridge DTMF timeout")
-        .expect("bridge DTMF channel closed");
+        .must()
+        .must();
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&bridge_event).unwrap()["digit"],
+        serde_json::from_str::<serde_json::Value>(&bridge_event).must()["digit"],
         "6"
     );
     assert_eq!(runtime.inject_calls.load(Ordering::SeqCst), 0);
@@ -1338,10 +1360,10 @@ async fn bridge_rtp_dtmf_reaches_return_app_once_without_stale_app_injection() {
         .execute_command(CallCommand::StartReturnApp, None)
         .await;
 
-    let started_params = runtime.started_params.lock().unwrap();
+    let started_params = runtime.started_params.lock().must();
     assert_eq!(started_params.len(), 1);
     assert_eq!(
-        started_params[0].as_ref().unwrap()["ivr_params"]["bridge_dtmf_digits"],
+        started_params[0].as_ref().must()["ivr_params"]["bridge_dtmf_digits"],
         "6"
     );
 }
@@ -1388,12 +1410,12 @@ async fn bridge_close_without_digits_still_carries_step_ctx_to_return_app() {
     // mutex on this thread — holding it across the second execute_command
     // would self-deadlock.
     {
-        let started_params = runtime.started_params.lock().unwrap();
+        let started_params = runtime.started_params.lock().must();
         assert_eq!(started_params.len(), 1);
-        let params = started_params[0].as_ref().unwrap();
+        let params = started_params[0].as_ref().must();
         let step_ctx = params["ivr_params"]["bridge_step_ctx"]
             .as_str()
-            .expect("no-digit bridge return must attach bridge_step_ctx to the return ivr_params");
+            .must();
         assert!(
             step_ctx.contains("1000141102024500020003"),
             "bridge_step_ctx must carry the suspension point, got: {step_ctx}"
@@ -1417,9 +1439,9 @@ async fn bridge_close_without_digits_still_carries_step_ctx_to_return_app() {
     session
         .execute_command(CallCommand::StartReturnApp, None)
         .await;
-    let started_params = runtime.started_params.lock().unwrap();
+    let started_params = runtime.started_params.lock().must();
     assert_eq!(started_params.len(), 2);
-    let second = started_params[1].as_ref().unwrap();
+    let second = started_params[1].as_ref().must();
     assert!(
         second["ivr_params"].get("bridge_step_ctx").is_none(),
         "stale bridge ctx must not leak into an unrelated return, got: {second:?}"
@@ -1439,9 +1461,9 @@ async fn test_media_proxy_auto_keeps_plain_targets_bypass_without_recording() {
 fn recording_disabled_still_arms_capture_and_allows_on_demand_start() {
     let media_runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1).thread_name("recording-log-test-media")
-        .enable_all().build().unwrap();
+        .enable_all().build().must();
     let control_runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all().build().unwrap();
+        .enable_all().build().must();
     control_runtime.block_on(async {
         for filter in [
             "trace",
@@ -1449,7 +1471,7 @@ fn recording_disabled_still_arms_capture_and_allows_on_demand_start() {
             "warn,rustpbx_media::recorder=debug,rustpbx::proxy::proxy_call::sip_session=warn",
         ] {
             let (logs, _log_guard, _interest) = crate::log_capture::LogCapture::start_filtered(filter);
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = tempfile::tempdir().must();
             let dialplan = build_dialplan_with_mode(MediaProxyMode::Auto).with_application(
                 "ivr".to_string(),
                 None,
@@ -1507,11 +1529,11 @@ fn recording_disabled_still_arms_capture_and_allows_on_demand_start() {
                 recording
                     .stop_recording()
                     .await
-                    .expect("stop on-demand recorder");
+                    .must();
             }
             let text = logs.text();
             let created = text.lines().find(|line| line.contains("Creating recorder:"))
-                .expect("asynchronous recorder initialization must emit its diagnostic");
+                .must();
             assert!(created.contains("recording-log-test-media"), "{created}");
             assert!(created.contains("session_id=test-session"), "{filter}: {created}");
             assert!(logs.search("test-session").await.iter()
@@ -1522,7 +1544,7 @@ fn recording_disabled_still_arms_capture_and_allows_on_demand_start() {
 
 #[tokio::test]
 async fn recording_enabled_manual_start_creates_idle_capture_task() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let path = dir.path().join("manual.wav").to_string_lossy().into_owned();
     let recording = crate::call::CallRecordingConfig {
         enabled: true,
@@ -1554,13 +1576,13 @@ async fn recording_enabled_manual_start_creates_idle_capture_task() {
         recording
             .stop_recording()
             .await
-            .expect("stop idle recorder");
+            .must();
     }
 }
 
 #[tokio::test]
 async fn file_recording_default_starts_at_media_setup() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let path = dir.path().join("auto.wav").to_string_lossy().into_owned();
     let recording = crate::call::CallRecordingConfig {
         enabled: true,
@@ -1593,7 +1615,7 @@ async fn file_recording_default_starts_at_media_setup() {
             recording
                 .stop_recording()
                 .await
-                .expect("stop file recorder")
+                .must()
                 .is_some(),
             "active file recorder must return a finalized result"
         );
@@ -1602,7 +1624,7 @@ async fn file_recording_default_starts_at_media_setup() {
 
 #[tokio::test]
 async fn file_recording_answer_timing_waits_after_media_setup() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let path = dir
         .path()
         .join("answer-only.wav")
@@ -1636,7 +1658,7 @@ async fn file_recording_answer_timing_waits_after_media_setup() {
     session
         .set_auto_recorder()
         .await
-        .expect("start recorder at final answer");
+        .must();
     assert!(
         session.media.recording.has_recorder().await,
         "the recording task must report the final-answer implementation"
@@ -1666,7 +1688,7 @@ async fn file_recording_answer_timing_waits_after_media_setup() {
         recording
             .stop_recording()
             .await
-            .expect("stop file recorder");
+            .must();
     }
 }
 
@@ -1678,7 +1700,7 @@ async fn recording_stop_leaves_stopped_trace_event_with_segment_detail() {
     use rustrtc::peer_connection::RtpObserver;
     use rustrtc::rtp::{RtpHeader, RtpPacket};
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let path = dir
         .path()
         .join("stopped-trace.wav")
@@ -1703,13 +1725,13 @@ async fn recording_stop_leaves_stopped_trace_event_with_segment_detail() {
     session
         .set_auto_recorder()
         .await
-        .expect("start recorder at final answer");
+        .must();
 
     // Feed a few RTP packets so the segment carries real media.
-    let peer = session.legs.media_leg(&LegId::from("caller")).unwrap();
+    let peer = session.legs.media_leg(&LegId::from("caller")).must();
     let tap = peer.ingress_tap();
     let mut encoder = audio_codec::create_encoder(audio_codec::CodecType::PCMU);
-    let addr: std::net::SocketAddr = "127.0.0.1:12345".parse().unwrap();
+    let addr: std::net::SocketAddr = "127.0.0.1:12345".parse().must();
     for seq in 0..10u16 {
         let packet = RtpPacket::new(
             RtpHeader::new(0, seq, seq as u32 * 160, 1234),
@@ -1729,7 +1751,7 @@ async fn recording_stop_leaves_stopped_trace_event_with_segment_detail() {
         .trace
         .iter()
         .find(|ev| ev.code.as_deref() == Some("recording.stopped"))
-        .expect("recording.stopped trace event after finalize");
+        .must();
     assert_eq!(stopped.kind, crate::call_errors::TraceKind::Recording);
     assert!(
         stopped.detail.as_ref().is_some_and(|d| {
@@ -1776,9 +1798,9 @@ async fn sipflow_recording_default_starts_at_media_setup() {
     session
         .legs
         .media_leg(&LegId::from("caller"))
-        .expect("caller leg")
+        .must()
         .ingress_tap()
-        .on_ingress(&packet, "127.0.0.1:40000".parse().unwrap());
+        .on_ingress(&packet, "127.0.0.1:40000".parse().must());
 
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         while backend.rtp_records.load(Ordering::SeqCst) == 0 {
@@ -1786,14 +1808,14 @@ async fn sipflow_recording_default_starts_at_media_setup() {
         }
     })
     .await
-    .expect("SipFlow recorder did not receive RTP after media setup");
+    .must();
 
     {
         let recording = &mut session.media.recording;
         recording
             .stop_recording()
             .await
-            .expect("stop SipFlow recorder");
+            .must();
     }
 }
 
@@ -1837,9 +1859,9 @@ async fn sipflow_recording_auto_start_false_keeps_backend_idle() {
     session
         .legs
         .media_leg(&LegId::from("caller"))
-        .expect("caller leg")
+        .must()
         .ingress_tap()
-        .on_ingress(&packet, "127.0.0.1:40000".parse().unwrap());
+        .on_ingress(&packet, "127.0.0.1:40000".parse().must());
     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     assert_eq!(
         backend.rtp_records.load(Ordering::SeqCst),
@@ -1852,14 +1874,14 @@ async fn sipflow_recording_auto_start_false_keeps_backend_idle() {
         recording
             .stop_recording()
             .await
-            .expect("stop idle recorder");
+            .must();
     }
 }
 
 #[tokio::test]
 async fn test_session_captures_rewritten_dialplan_uris_for_call_record() {
-    let caller = rsipstack::sip::Uri::try_from("sip:rewritten-caller@source.example.com").unwrap();
-    let callee = rsipstack::sip::Uri::try_from("sip:001234@carrier.example.com:5060").unwrap();
+    let caller = rsipstack::sip::Uri::try_from("sip:rewritten-caller@source.example.com").must();
+    let callee = rsipstack::sip::Uri::try_from("sip:001234@carrier.example.com:5060").must();
     let dialplan = build_dialplan_with_mode(MediaProxyMode::Auto)
         .with_caller(caller)
         .with_targets(DialStrategy::Sequential(vec![crate::call::Location {
@@ -1900,7 +1922,7 @@ async fn test_record_snapshot_includes_session_user_data() {
         let mut data = serde_json::Map::new();
         data.insert("crm_id".to_string(), serde_json::json!("C-1001"));
         gw.set_user_data(&"test-session".to_string(), data)
-            .expect("user data accepted for live session");
+            .must();
     }
 
     let dialplan = build_dialplan_with_mode(MediaProxyMode::Auto);
@@ -1911,7 +1933,7 @@ async fn test_record_snapshot_includes_session_user_data() {
         .metadata
         .get("user_data")
         .and_then(|v| v.as_object())
-        .expect("user_data object must be present in CDR metadata");
+        .must();
     assert_eq!(
         user_data.get("crm_id").and_then(|v| v.as_str()),
         Some("C-1001")
@@ -1982,7 +2004,7 @@ async fn test_record_snapshot_flags_silent_legs_only_when_answered() {
         .metadata
         .get("trace")
         .and_then(|v| v.as_array())
-        .expect("trace array present");
+        .must();
     assert!(
         trace.iter().any(|ev| ev["kind"] == "media_issue"
             && ev["code"] == "proxy.leg_media_incomplete"
@@ -2012,9 +2034,9 @@ async fn test_record_snapshot_flags_silent_legs_only_when_answered() {
         session
             .legs
             .media_leg(&LegId::from("caller"))
-            .expect("caller leg")
+            .must()
             .ingress_tap()
-            .on_ingress(&packet, "127.0.0.1:40000".parse().unwrap());
+            .on_ingress(&packet, "127.0.0.1:40000".parse().must());
     }
     let snapshot = session.record_snapshot();
     assert_eq!(
@@ -2034,9 +2056,9 @@ async fn test_record_snapshot_flags_silent_legs_only_when_answered() {
         session
             .legs
             .media_leg(&LegId::from("callee"))
-            .expect("callee leg")
+            .must()
             .ingress_tap()
-            .on_ingress(&packet, "127.0.0.1:40001".parse().unwrap());
+            .on_ingress(&packet, "127.0.0.1:40001".parse().must());
     }
     let snapshot = session.record_snapshot();
     assert!(
@@ -2061,7 +2083,7 @@ async fn test_start_ivr_app_restarts_after_already_running() {
     session
         .start_ivr_app("hello", HashMap::new())
         .await
-        .expect("start_ivr_app should recover from AlreadyRunning");
+        .must();
 
     assert_eq!(runtime.start_calls.load(Ordering::SeqCst), 2);
     assert_eq!(runtime.stop_calls.load(Ordering::SeqCst), 1);
@@ -2082,7 +2104,7 @@ async fn test_start_ivr_app_restarts_even_if_stop_reports_not_running() {
     session
         .start_ivr_app("hello", HashMap::new())
         .await
-        .expect("restart should continue when stop_app returns NotRunning");
+        .must();
 
     assert_eq!(runtime.start_calls.load(Ordering::SeqCst), 2);
     assert_eq!(runtime.stop_calls.load(Ordering::SeqCst), 1);
@@ -2154,7 +2176,7 @@ async fn test_execute_dialplan_application_start_failure_sets_error_code_and_tra
             e.kind == crate::call_errors::TraceKind::Ivr
                 && e.severity == Some(crate::call_errors::ErrSeverity::Error)
         })
-        .expect("an Error-level Ivr trace event must be appended on start failure");
+        .must();
     assert_eq!(ivr_err.code.as_deref(), Some("ivr.start_failed"));
 
     assert!(
@@ -2204,7 +2226,7 @@ fn test_queue_fallback_without_prompt_maps_to_hangup() {
         ..RouteQueueConfig::default()
     };
 
-    let plan = queue.to_queue_plan().expect("queue plan should build");
+    let plan = queue.to_queue_plan().must();
     match plan.fallback {
         Some(QueueFallbackAction::Failure(FailureAction::Hangup { .. })) => {}
         other => panic!("expected Hangup fallback, got {:?}", other),
@@ -2227,7 +2249,7 @@ async fn test_queue_transfer_without_return_to_ivr_starts_queue_app() {
     session
         .handle_queue_transfer("support", None, Vec::new(), None)
         .await
-        .expect("queue app should start");
+        .must();
     assert_eq!(runtime.start_calls.load(Ordering::SeqCst), 1);
 }
 
@@ -2256,12 +2278,12 @@ async fn test_queue_transfer_return_to_ivr_starts_queue_app_and_sets_meta() {
             None,
         )
         .await
-        .expect("queue app should start with return_app");
+        .must();
 
     assert_eq!(runtime.start_calls.load(Ordering::SeqCst), 1);
     assert!(session.meta.transfer_return_app.is_some());
     assert_eq!(
-        session.meta.transfer_return_app.as_ref().unwrap().app_name,
+        session.meta.transfer_return_app.as_ref().must().app_name,
         "ivr"
     );
 }
@@ -2277,10 +2299,10 @@ async fn test_accept_call_fires_connected_hook_only_for_callee_answer() {
         }
         let (mut server, _) = create_test_server().await;
         let (hook, _, _, connected) = RingingRecordingHook::new();
-        Arc::get_mut(&mut server).unwrap().session_hooks = Arc::new(vec![Arc::new(hook)]);
+        Arc::get_mut(&mut server).must().session_hooks = Arc::new(vec![Arc::new(hook)]);
         let mut session = build_session_on_server(server, dialplan).await;
-        session.accept_call(None, None).await.unwrap();
-        session.accept_call(None, None).await.unwrap();
+        session.accept_call(None, None).await.must();
+        session.accept_call(None, None).await.must();
         assert_eq!(
             connected.load(Ordering::SeqCst),
             0,
@@ -2289,7 +2311,7 @@ async fn test_accept_call_fires_connected_hook_only_for_callee_answer() {
         session
             .accept_call(Some("sip:agent@rustpbx.com".into()), None)
             .await
-            .unwrap();
+            .must();
         assert_eq!(
             connected.load(Ordering::SeqCst),
             1,
@@ -2310,7 +2332,7 @@ async fn test_accept_call_sets_connected_callee_for_p2p_targets_flow() {
     session
         .accept_call(Some("sip:bob@rustpbx.com".to_string()), None)
         .await
-        .expect("accept_call should succeed for P2P call");
+        .must();
 
     assert_eq!(
         session.meta.connected_callee,
@@ -2332,7 +2354,7 @@ async fn test_accept_call_sets_connected_callee_for_application_ivr_flow() {
     session
         .accept_call(Some("sip:agent@rustpbx.com".to_string()), None)
         .await
-        .expect("accept_call should succeed for IVR flow");
+        .must();
 
     assert_eq!(
         session.meta.connected_callee,
@@ -2352,7 +2374,7 @@ async fn test_accept_call_for_bridge_wholesale_flow_sets_connected_callee() {
     session
         .accept_call(Some("sip:trunk@wholesale.example".to_string()), None)
         .await
-        .expect("accept_call should succeed for bridge-based wholesale call");
+        .must();
 
     assert_eq!(
         session.meta.connected_callee,
@@ -2373,7 +2395,7 @@ async fn test_accept_call_twice_updates_connected_callee() {
     session
         .accept_call(Some("sip:a@example.com".to_string()), None)
         .await
-        .expect("first accept_call should succeed");
+        .must();
     assert_eq!(
         session.meta.connected_callee,
         Some("sip:a@example.com".to_string())
@@ -2383,7 +2405,7 @@ async fn test_accept_call_twice_updates_connected_callee() {
     session
         .accept_call(Some("sip:b@example.com".to_string()), None)
         .await
-        .expect("second accept_call should not panic or fail");
+        .must();
     assert_eq!(
         session.meta.connected_callee,
         Some("sip:b@example.com".to_string())
@@ -2407,11 +2429,11 @@ async fn test_accept_call_duplicate_app_answer_records_single_answer_trace() {
     session
         .accept_call(None, None)
         .await
-        .expect("first app accept_call should succeed");
+        .must();
     session
         .accept_call(None, None)
         .await
-        .expect("duplicate app accept_call should be a no-op");
+        .must();
 
     let answers: Vec<_> = session
         .meta
@@ -2448,18 +2470,18 @@ async fn test_accept_call_agent_answer_trace_carries_agent_detail() {
     session
         .accept_call(Some("sip:1001@rustpbx.com".to_string()), None)
         .await
-        .expect("agent accept_call should succeed");
+        .must();
 
     let answer = session
         .meta
         .trace
         .iter()
         .find(|e| e.kind == crate::call_errors::TraceKind::Answer)
-        .expect("agent answer should record an Answer trace");
+        .must();
     let detail = answer
         .detail
         .as_ref()
-        .expect("agent answer trace should carry detail");
+        .must();
     assert_eq!(detail["agent_id"].as_str(), Some("1001"));
     assert_eq!(detail["callee"].as_str(), Some("sip:1001@rustpbx.com"));
     assert_eq!(detail["queue_name"].as_str(), Some("support"));
@@ -2479,14 +2501,14 @@ async fn test_record_snapshot_end_trace_has_real_timestamp() {
     let trace = snapshot
         .metadata
         .get("trace")
-        .expect("snapshot should carry a trace array")
+        .must()
         .as_array()
-        .expect("trace must be an array");
+        .must();
     let end = trace
         .iter()
         .find(|e| e["kind"] == "end")
-        .expect("trace should contain an End event");
-    let ts = end["ts"].as_i64().expect("End event must have ts");
+        .must();
+    let ts = end["ts"].as_i64().must();
     assert!(ts > 0, "End event ts must be non-zero, got {ts}");
 }
 
@@ -2531,7 +2553,7 @@ async fn test_resolve_final_hangup_reason_flags_queue_abandon_when_already_aband
         .trace
         .iter()
         .find(|e| e.code.as_deref() == Some("queue.abandoned"))
-        .expect("queue.abandoned trace present");
+        .must();
     assert!(
         abandon.message.contains("support"),
         "abandon trace must name the queue, got: {}",
@@ -2604,7 +2626,7 @@ async fn test_resolve_final_hangup_reason_flags_queue_abandon_while_agent_ringin
         .trace
         .iter()
         .find(|e| e.code.as_deref() == Some("queue.abandoned"))
-        .expect("queue.abandoned trace present");
+        .must();
     assert_eq!(
         abandon
             .detail
@@ -2630,7 +2652,7 @@ async fn test_resolve_final_hangup_reason_queue_abandon_not_overridden_by_ivr() 
     let ctx = session
         .app_runtime
         .app_context()
-        .expect("test session uses DefaultAppRuntime")
+        .must()
         .clone();
     ctx.set_var("ivr_end_reason", "user_hangup");
 
@@ -2687,7 +2709,7 @@ async fn test_leg_failed_in_queue_records_agent_rejection_trace() {
         .find(|e| {
             e.kind == crate::call_errors::TraceKind::Queue && e.message.contains("Agent 1001")
         })
-        .expect("agent rejection should be recorded in the trace");
+        .must();
     assert_eq!(
         ev.message, "Agent 1001 rejected (486)",
         "rejection trace must name the agent and the SIP status"
@@ -2695,7 +2717,7 @@ async fn test_leg_failed_in_queue_records_agent_rejection_trace() {
     let detail = ev
         .detail
         .as_ref()
-        .expect("rejection trace should carry detail");
+        .must();
     assert_eq!(detail["agent"].as_str(), Some("1001"));
     assert_eq!(detail["status"].as_str(), Some("486"));
     assert_eq!(detail["queue_name"].as_str(), Some("support"));
@@ -2737,7 +2759,7 @@ async fn test_leg_no_answer_in_queue_records_agent_trace() {
         .find(|e| {
             e.kind == crate::call_errors::TraceKind::Queue && e.message.contains("Agent 1001")
         })
-        .expect("agent no-answer should be recorded in the trace");
+        .must();
     assert_eq!(ev.message, "Agent 1001 no answer");
 }
 
@@ -2789,7 +2811,7 @@ async fn test_resolve_final_hangup_reason_no_stale_ivr_end_trace() {
     let ctx = session
         .app_runtime
         .app_context()
-        .expect("test session uses DefaultAppRuntime")
+        .must()
         .clone();
     ctx.set_var("ivr_end_reason", "cancelled");
 
@@ -2836,7 +2858,7 @@ async fn test_start_queue_app_records_queue_entry_trace_and_app_name() {
     session
         .handle_queue_transfer("support", None, Vec::new(), None)
         .await
-        .expect("queue app should start");
+        .must();
 
     let entered = session
         .meta
@@ -2845,7 +2867,7 @@ async fn test_start_queue_app_records_queue_entry_trace_and_app_name() {
         .find(|e| {
             e.kind == crate::call_errors::TraceKind::Queue && e.message == "Entered queue 'support'"
         })
-        .expect("queue entry must be recorded in the trace");
+        .must();
     assert!(
         entered.code.is_none(),
         "queue entry is informational, not an error"
@@ -2910,7 +2932,7 @@ async fn skill_group_empty_preresolve_still_injects_dial_kick() {
     session
         .handle_queue_transfer("support", None, Vec::new(), None)
         .await
-        .expect("queue app should start");
+        .must();
 
     let names = runtime.injected_names();
     assert!(
@@ -2989,14 +3011,14 @@ async fn queue_hold_music_real_ingress_respects_global_and_explicit_audio() {
                 session
                     .handle_queue_transfer(target, None, Vec::new(), None)
                     .await
-                    .unwrap();
+                    .must();
             }
             let pending = ctx.pending_queue.lock();
-            let plan = &pending.as_ref().unwrap().plan;
+            let plan = &pending.as_ref().must().plan;
             if ingress == "named" {
                 // An explicit per-queue `[queues.<name>.hold]` always wins,
                 // even when its file is the built-in ringback.
-                let hold = plan.hold.as_ref().expect("named queue keeps its hold");
+                let hold = plan.hold.as_ref().must();
                 assert_eq!(
                     hold.audio_file.as_deref(),
                     Some(crate::call::DEFAULT_QUEUE_HOLD_AUDIO)
@@ -3047,7 +3069,7 @@ async fn test_queue_start_populates_meta_for_webhook_hooks() {
     session
         .handle_queue_transfer("support", None, Vec::new(), None)
         .await
-        .expect("queue app should start");
+        .must();
 
     assert_eq!(
         session.meta.queue_name.as_deref(),
@@ -3125,7 +3147,7 @@ fn parse_media_play_side_only_targets_single_leg() {
         panic!("media.play must parse: {cmd:?}");
     };
     assert_eq!(leg_id.as_ref().map(|l| l.as_str()), Some("caller"));
-    let options = options.expect("play options");
+    let options = options.must();
     assert!(options.side_only, "side_only must ride PlayOptions");
 
     let parsed = serde_json::json!({
@@ -3136,7 +3158,7 @@ fn parse_media_play_side_only_targets_single_leg() {
     let Some(CallCommand::Play { options, .. }) = cmd else {
         panic!("media.play must parse: {cmd:?}");
     };
-    assert!(!options.expect("play options").side_only, "default mirrors");
+    assert!(!options.must().side_only, "default mirrors");
 }
 
 #[test]
@@ -3197,10 +3219,10 @@ async fn test_session_drop_releases_all_grouped_concurrent_call_permits() {
     let dialplan = build_dialplan_with_mode(MediaProxyMode::Auto);
     dialplan
         .concurrent_call_lease
-        .push(first.try_acquire().unwrap());
+        .push(first.try_acquire().must());
     dialplan
         .concurrent_call_lease
-        .push(second.try_acquire().unwrap());
+        .push(second.try_acquire().must());
     let session = build_session(dialplan).await;
     assert!(
         session.context.dialplan.concurrent_call_lease.is_empty(),
@@ -3234,23 +3256,23 @@ fn write_silence_wav(
 ) -> std::path::PathBuf {
     use std::io::Write;
     let path = dir.join(name);
-    let mut f = std::fs::File::create(&path).expect("create wav");
+    let mut f = std::fs::File::create(&path).must();
     let data_size = num_samples * 2u32; // 16-bit mono
     let riff_size = 36 + data_size;
-    f.write_all(b"RIFF").unwrap();
-    f.write_all(&riff_size.to_le_bytes()).unwrap();
-    f.write_all(b"WAVE").unwrap();
-    f.write_all(b"fmt ").unwrap();
-    f.write_all(&16u32.to_le_bytes()).unwrap(); // subchunk1 size
-    f.write_all(&1u16.to_le_bytes()).unwrap(); // PCM
-    f.write_all(&1u16.to_le_bytes()).unwrap(); // mono
-    f.write_all(&sample_rate.to_le_bytes()).unwrap();
-    f.write_all(&(sample_rate * 2).to_le_bytes()).unwrap(); // byte rate
-    f.write_all(&2u16.to_le_bytes()).unwrap(); // block align
-    f.write_all(&16u16.to_le_bytes()).unwrap(); // bits per sample
-    f.write_all(b"data").unwrap();
-    f.write_all(&data_size.to_le_bytes()).unwrap();
-    f.write_all(&vec![0u8; data_size as usize]).unwrap();
+    f.write_all(b"RIFF").must();
+    f.write_all(&riff_size.to_le_bytes()).must();
+    f.write_all(b"WAVE").must();
+    f.write_all(b"fmt ").must();
+    f.write_all(&16u32.to_le_bytes()).must(); // subchunk1 size
+    f.write_all(&1u16.to_le_bytes()).must(); // PCM
+    f.write_all(&1u16.to_le_bytes()).must(); // mono
+    f.write_all(&sample_rate.to_le_bytes()).must();
+    f.write_all(&(sample_rate * 2).to_le_bytes()).must(); // byte rate
+    f.write_all(&2u16.to_le_bytes()).must(); // block align
+    f.write_all(&16u16.to_le_bytes()).must(); // bits per sample
+    f.write_all(b"data").must();
+    f.write_all(&data_size.to_le_bytes()).must();
+    f.write_all(&vec![0u8; data_size as usize]).must();
     path
 }
 
@@ -3266,29 +3288,29 @@ async fn playable_bridge_with_peer(
     use crate::media::leg::{LegConfig, LegInner};
     use crate::media::media_bridge::MediaBridge;
     let mut mb = MediaBridge::new(session_id);
-    let a = LegInner::new("caller", &LegConfig::rtp_pcmu(), None).expect("leg a");
-    let b = LegInner::new(peer_id, &LegConfig::rtp_pcmu(), None).expect("leg b");
+    let a = LegInner::new("caller", &LegConfig::rtp_pcmu(), None).must();
+    let b = LegInner::new(peer_id, &LegConfig::rtp_pcmu(), None).must();
     mb.replace_leg(crate::media::media_bridge::LegSide::A, a)
         .await;
     mb.replace_leg(crate::media::media_bridge::LegSide::B, b)
         .await;
     let la = mb
         .leg_for_id(&crate::media::leg_id::LegId::from("caller"))
-        .unwrap();
+        .must();
     let lb = mb
         .leg_for_id(&crate::media::leg_id::LegId::from(peer_id))
-        .unwrap();
-    let offer = la.create_offer().await.expect("offer");
-    let answer = lb.answer(&offer).await.expect("answer");
+        .must();
+    let offer = la.create_offer().await.must();
+    let answer = lb.answer(&offer).await.must();
     la.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("apply answer");
+        .must();
     mb
 }
 
 #[tokio::test]
 async fn handle_play_awaits_completion_when_requested() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     // 300ms of silence @8kHz.
     let wav = write_silence_wav(dir.path(), "prompt.wav", 8000, 8000 * 300 / 1000);
 
@@ -3309,7 +3331,7 @@ async fn handle_play_awaits_completion_when_requested() {
         .handle_play(
             None,
             crate::call::domain::MediaSource::File {
-                path: wav.to_str().unwrap().to_string(),
+                path: wav.to_str().must().to_string(),
             },
             Some(crate::call::domain::PlayOptions {
                 await_completion: true,
@@ -3318,7 +3340,7 @@ async fn handle_play_awaits_completion_when_requested() {
             }),
         )
         .await
-        .expect("play should succeed");
+        .must();
     let elapsed = start.elapsed();
 
     // With the fix, the call blocks until the ~300ms prompt finishes.
@@ -3337,7 +3359,7 @@ async fn handle_play_awaits_completion_when_requested() {
 
 #[tokio::test]
 async fn handle_play_returns_immediately_when_not_awaited() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let wav = write_silence_wav(dir.path(), "prompt.wav", 8000, 8000 * 300 / 1000);
 
     let dialplan = build_dialplan_with_mode(MediaProxyMode::Auto).with_application(
@@ -3357,7 +3379,7 @@ async fn handle_play_returns_immediately_when_not_awaited() {
         .handle_play(
             None,
             crate::call::domain::MediaSource::File {
-                path: wav.to_str().unwrap().to_string(),
+                path: wav.to_str().must().to_string(),
             },
             Some(crate::call::domain::PlayOptions {
                 await_completion: false,
@@ -3366,7 +3388,7 @@ async fn handle_play_returns_immediately_when_not_awaited() {
             }),
         )
         .await
-        .expect("play should succeed");
+        .must();
     let elapsed = start.elapsed();
 
     // Fire-and-forget: returns right away (the pacing task runs in background).
@@ -3421,7 +3443,7 @@ pub async fn build_session_with_cmd_rx_on(
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "test-session".to_string(),
@@ -3457,8 +3479,8 @@ async fn assert_resume_media_restores_route(
 ) {
     let cmd = tokio::time::timeout(std::time::Duration::from_secs(5), cmd_rx.recv())
         .await
-        .expect("completion watcher should fire after playback")
-        .expect("session command channel must stay open");
+        .must()
+        .must();
     assert!(
         matches!(cmd, CallCommand::ResumeMedia),
         "expected ResumeMedia after playback, got {cmd:?}"
@@ -3472,7 +3494,7 @@ async fn assert_resume_media_restores_route(
         result.message
     );
     assert!(
-        session.media.bridge.as_ref().unwrap().is_bridged(),
+        session.media.bridge.as_ref().must().is_bridged(),
         "route must be restored once ResumeMedia is executed"
     );
 }
@@ -3500,7 +3522,7 @@ async fn bridged_session_for_play_test(
         session.legs.set_media_leg(
             &id,
             mb.leg_for_id(&crate::media::leg_id::LegId::from(side))
-                .unwrap(),
+                .must(),
         );
         session.update_leg_state(&id, LegState::Connected);
     }
@@ -3519,7 +3541,7 @@ async fn play_prompt(
         .handle_play(
             leg_id,
             crate::call::domain::MediaSource::File {
-                path: wav.to_str().unwrap().to_string(),
+                path: wav.to_str().must().to_string(),
             },
             Some(crate::call::domain::PlayOptions {
                 await_completion: false,
@@ -3528,16 +3550,16 @@ async fn play_prompt(
             }),
         )
         .await
-        .expect("play should succeed");
+        .must();
     assert!(
-        !session.media.bridge.as_ref().unwrap().is_bridged(),
+        !session.media.bridge.as_ref().must().is_bridged(),
         "route should be inactive while the prompt plays"
     );
 }
 
 #[tokio::test]
 async fn handle_play_both_restores_route_after_completion() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     // 300ms of silence @8kHz.
     let wav = write_silence_wav(dir.path(), "prompt-both.wav", 8000, 8000 * 300 / 1000);
 
@@ -3548,7 +3570,7 @@ async fn handle_play_both_restores_route_after_completion() {
 
 #[tokio::test]
 async fn handle_play_caller_side_restores_route_after_completion() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let wav = write_silence_wav(dir.path(), "prompt-caller.wav", 8000, 8000 * 300 / 1000);
 
     let (mut session, mut cmd_rx) = bridged_session_for_play_test("play-caller-restore").await;
@@ -3558,7 +3580,7 @@ async fn handle_play_caller_side_restores_route_after_completion() {
 
 #[tokio::test]
 async fn handle_play_callee_side_restores_route_after_completion() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let wav = write_silence_wav(dir.path(), "prompt-callee.wav", 8000, 8000 * 300 / 1000);
 
     let (mut session, mut cmd_rx) = bridged_session_for_play_test("play-callee-restore").await;
@@ -3568,7 +3590,7 @@ async fn handle_play_callee_side_restores_route_after_completion() {
 
 #[tokio::test]
 async fn stop_playback_restores_route_after_loop() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let wav = write_silence_wav(dir.path(), "prompt-loop.wav", 8000, 8000 * 100 / 1000);
 
     let (mut session, mut cmd_rx) = bridged_session_for_play_test("play-stop-restore").await;
@@ -3600,7 +3622,7 @@ async fn stop_playback_without_leg_stops_both_legs() {
     // Regression: StopPlayback{leg_id: None} documented "all legs" but only
     // stopped leg A — a both-leg loop left B looping forever with the route
     // torn (no ResumeMedia ever fired because the B handle never resolved).
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let wav = write_silence_wav(dir.path(), "prompt-loop2.wav", 8000, 8000 * 100 / 1000);
 
     let (mut session, mut cmd_rx) = bridged_session_for_play_test("play-stop-all").await;
@@ -3641,26 +3663,26 @@ async fn hold_unhold_flips_recording_capture_routes() {
     // both the bridge and session registry so MediaBridge::unbridge() talks to
     // the same live egress pipelines.
     let mut recording = RecordingSession::default();
-    let sender = recording.setup_recorder_task().unwrap();
+    let sender = recording.setup_recorder_task().must();
     let a = crate::media::leg::LegInner::new(
         "caller",
         &crate::media::leg::LegConfig::rtp_pcmu(),
         Some(sender.clone()),
     )
-    .unwrap();
+    .must();
     let b = crate::media::leg::LegInner::new(
         "callee",
         &crate::media::leg::LegConfig::rtp_pcmu(),
         Some(sender.clone()),
     )
-    .unwrap();
+    .must();
     // Production creation sites start the callee tap fully off.
     b.ingress_tap().set_capture_route(None, None);
-    let offer = a.create_offer().await.expect("offer");
-    let answer = b.answer(&offer).await.expect("answer");
+    let offer = a.create_offer().await.must();
+    let answer = b.answer(&offer).await.must();
     a.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("apply answer");
+        .must();
     let mut mb = crate::media::media_bridge::MediaBridge::new("hold-rec-routes");
     mb.replace_leg(crate::media::media_bridge::LegSide::A, a.clone())
         .await;
@@ -3676,7 +3698,7 @@ async fn hold_unhold_flips_recording_capture_routes() {
         session
             .legs
             .media_leg(&LegId::from(leg))
-            .unwrap()
+            .must()
             .ingress_tap()
             .capture_route()
     };
@@ -3758,7 +3780,7 @@ async fn hold_unhold_commands_tear_and_restore_route() {
         .await;
     assert!(result.success, "Hold must succeed: {:?}", result.message);
     assert!(
-        !session.media.bridge.as_ref().unwrap().is_bridged(),
+        !session.media.bridge.as_ref().must().is_bridged(),
         "hold must tear the media route"
     );
 
@@ -3772,7 +3794,7 @@ async fn hold_unhold_commands_tear_and_restore_route() {
         .await;
     assert!(result.success, "Unhold must succeed: {:?}", result.message);
     assert!(
-        session.media.bridge.as_ref().unwrap().is_bridged(),
+        session.media.bridge.as_ref().must().is_bridged(),
         "unhold must restore the media route"
     );
 }
@@ -3806,7 +3828,7 @@ async fn ivr_exec_app_exit_restores_held_route() {
         (crate::media::media_bridge::LegSide::A, "caller"),
         (crate::media::media_bridge::LegSide::B, "callee"),
     ] {
-        let peer = session.media.bridge.as_ref().unwrap().leg(side).unwrap();
+        let peer = session.media.bridge.as_ref().must().leg(side).must();
         session.legs.set_media_leg(&LegId::from(id), peer);
         session.update_leg_state(&LegId::from(id), LegState::Connected);
     }
@@ -3828,7 +3850,7 @@ async fn ivr_exec_app_exit_restores_held_route() {
         result.message
     );
     assert!(
-        !session.media.bridge.as_ref().unwrap().is_bridged(),
+        !session.media.bridge.as_ref().must().is_bridged(),
         "ivr.exec hold must tear the media route"
     );
 
@@ -3862,7 +3884,7 @@ async fn ivr_exec_app_exit_restores_held_route() {
         result.message
     );
     assert!(
-        session.media.bridge.as_ref().unwrap().is_bridged(),
+        session.media.bridge.as_ref().must().is_bridged(),
         "AppExited must restore the route held by ivr.exec"
     );
 }
@@ -3899,7 +3921,7 @@ async fn ivr_exec_resumable_app_exit_preserves_hold_until_terminal_exit() {
         (crate::media::media_bridge::LegSide::A, "caller"),
         (crate::media::media_bridge::LegSide::B, "callee"),
     ] {
-        let peer = session.media.bridge.as_ref().unwrap().leg(side).unwrap();
+        let peer = session.media.bridge.as_ref().must().leg(side).must();
         session.legs.set_media_leg(&LegId::from(id), peer);
         session.update_leg_state(&LegId::from(id), LegState::Connected);
     }
@@ -3914,7 +3936,7 @@ async fn ivr_exec_resumable_app_exit_preserves_hold_until_terminal_exit() {
         )
         .await;
     assert!(result.success, "Hold must succeed: {:?}", result.message);
-    assert!(!session.media.bridge.as_ref().unwrap().is_bridged());
+    assert!(!session.media.bridge.as_ref().must().is_bridged());
 
     {
         let mut extensions = session.extensions.write();
@@ -3958,7 +3980,7 @@ async fn ivr_exec_resumable_app_exit_preserves_hold_until_terminal_exit() {
         .await;
     assert!(result.success, "AppExited must succeed: {:?}", result.message);
     assert!(
-        !session.media.bridge.as_ref().unwrap().is_bridged(),
+        !session.media.bridge.as_ref().must().is_bridged(),
         "resumable app exit must keep the agent held"
     );
     {
@@ -3966,7 +3988,7 @@ async fn ivr_exec_resumable_app_exit_preserves_hold_until_terminal_exit() {
         assert_eq!(
             extensions
                 .get::<IvrExecState>()
-                .expect("ivr.exec state must survive the hand-off")
+                .must()
                 .app_execution_id,
             None,
             "return app must be able to bind its execution id"
@@ -4007,7 +4029,7 @@ async fn ivr_exec_resumable_app_exit_preserves_hold_until_terminal_exit() {
             .extensions
             .read()
             .get::<IvrExecState>()
-            .expect("return app must reuse the ivr.exec state")
+            .must()
             .app_execution_id,
         Some(2)
     );
@@ -4033,7 +4055,7 @@ async fn ivr_exec_resumable_app_exit_preserves_hold_until_terminal_exit() {
         .await;
     assert!(result.success, "AppExited must succeed: {:?}", result.message);
     assert!(
-        session.media.bridge.as_ref().unwrap().is_bridged(),
+        session.media.bridge.as_ref().must().is_bridged(),
         "terminal app exit must restore the agent route"
     );
     let extensions = session.extensions.read();
@@ -4124,7 +4146,7 @@ async fn suspended_flow_hangup_compensating_trace_carries_suspended_execution_id
     session
         .app_runtime
         .app_context()
-        .expect("session must expose an app context")
+        .must()
         .session_vars
         .insert(IVR_SUSPENDED_EXECUTION_ID_KEY.to_string(), "1".to_string());
     session.meta.ivr_flow_suspended = true;
@@ -4143,7 +4165,7 @@ async fn suspended_flow_hangup_compensating_trace_carries_suspended_execution_id
             break;
         }
     }
-    let ev = compensating.expect("compensating session_end must fan out to the RWI gateway");
+    let ev = compensating.must();
     assert_eq!(ev.event.payload["trigger"]["type"], "session_end");
     assert_eq!(ev.event.payload["end"], true);
     assert_eq!(
@@ -4172,13 +4194,13 @@ async fn queue_agent_connect_activates_media_bridge() {
     });
     let (mut server, _) = create_test_server().await;
     let (hook, _, _, connected) = RingingRecordingHook::new();
-    Arc::get_mut(&mut server).unwrap().session_hooks = Arc::new(vec![Arc::new(hook)]);
+    Arc::get_mut(&mut server).must().session_hooks = Arc::new(vec![Arc::new(hook)]);
     let mut session = build_session_on_server(server, dialplan).await;
 
     // Caller side: a valid PCMU offer as the inbound INVITE body.
     let caller_offer = crate::proxy::tests::test_helpers::pcmu_sdp("127.0.0.1", 10001);
-    let caller_peer = LegInner::new("caller", &LegConfig::rtp_pcmu(), None).unwrap();
-    caller_peer.answer(&caller_offer).await.unwrap();
+    let caller_peer = LegInner::new("caller", &LegConfig::rtp_pcmu(), None).must();
+    caller_peer.answer(&caller_offer).await.must();
     session.media.caller_offer = Some(caller_offer);
     session
         .legs
@@ -4190,16 +4212,16 @@ async fn queue_agent_connect_activates_media_bridge() {
 
     // A queue dial creates an independent peer with the queue leg's identity.
     let agent_leg = LegId::from("queue-agent-1");
-    let peer = LegInner::new(agent_leg.as_str(), &LegConfig::rtp_pcmu(), None).unwrap();
-    let agent_offer = peer.create_offer().await.unwrap();
+    let peer = LegInner::new(agent_leg.as_str(), &LegConfig::rtp_pcmu(), None).must();
+    let agent_offer = peer.create_offer().await.must();
 
     // Simulate the agent answering: build a scratch RTP/PCMU leg to answer the
     // offer, yielding the agent's answer SDP.
-    let agent_scratch = LegInner::new("agent-scratch", &LegConfig::rtp_pcmu(), None).unwrap();
+    let agent_scratch = LegInner::new("agent-scratch", &LegConfig::rtp_pcmu(), None).must();
     let agent_answer = agent_scratch
         .answer(&agent_offer)
         .await
-        .expect("agent answer");
+        .must();
     assert!(
         agent_answer.contains("m=audio"),
         "agent answer must carry audio m-line"
@@ -4230,7 +4252,7 @@ async fn queue_agent_connect_activates_media_bridge() {
     );
 
     // The media bridge must now be active (both legs accepted + relay armed).
-    let mb = session.media.bridge.as_ref().expect("media bridge present");
+    let mb = session.media.bridge.as_ref().must();
     assert!(
         mb.is_bridged(),
         "queue agent connect must activate the caller<->agent media bridge"
@@ -4284,11 +4306,11 @@ async fn queue_agent_leg_after_app_answer_bridges_trunk_caller() {
             codecs,
             ..crate::media::leg::LegConfig::rtp_pcmu()
         };
-        let caller_peer = crate::media::leg::LegInner::new("caller", &cfg, None).unwrap();
+        let caller_peer = crate::media::leg::LegInner::new("caller", &cfg, None).must();
         caller_peer
             .answer(&caller_offer)
             .await
-            .expect("caller leg must negotiate the G729 offer");
+            .must();
         session
             .legs
             .set_media_leg(&LegId::from("caller"), caller_peer.clone());
@@ -4316,10 +4338,10 @@ async fn queue_agent_leg_after_app_answer_bridges_trunk_caller() {
     // registered up-front (as handle_add_leg / initiate_sip_leg do), and the
     // INVITE offer goes out before the answer arrives.
     let agent_leg = LegId::from("queue-agent-1");
-    let peer = LegInner::new(agent_leg.as_str(), &LegConfig::rtp_pcmu(), None).unwrap();
-    let agent_offer = peer.create_offer().await.unwrap();
-    let scratch = LegInner::new("agent-scratch", &LegConfig::rtp_pcmu(), None).unwrap();
-    let agent_answer = scratch.answer(&agent_offer).await.expect("agent answer");
+    let peer = LegInner::new(agent_leg.as_str(), &LegConfig::rtp_pcmu(), None).must();
+    let agent_offer = peer.create_offer().await.must();
+    let scratch = LegInner::new("agent-scratch", &LegConfig::rtp_pcmu(), None).must();
+    let agent_answer = scratch.answer(&agent_offer).await.must();
     session.legs.insert(
         agent_leg.clone(),
         Leg::new(agent_leg.clone()).with_endpoint("sip:1002@127.0.0.1"),
@@ -4343,7 +4365,7 @@ async fn queue_agent_leg_after_app_answer_bridges_trunk_caller() {
         .media
         .bridge
         .as_ref()
-        .expect("media bridge must be established after agent connect");
+        .must();
     assert!(
         mb.is_bridged(),
         "caller<->agent media bridge must be active after agent connect"
@@ -4389,8 +4411,8 @@ async fn voip_bridge_must_not_block_queue_agent_media_bridge() {
             codecs,
             ..crate::media::leg::LegConfig::rtp_pcmu()
         };
-        let caller_peer = crate::media::leg::LegInner::new("caller", &cfg, None).unwrap();
-        caller_peer.answer(&caller_offer).await.unwrap();
+        let caller_peer = crate::media::leg::LegInner::new("caller", &cfg, None).must();
+        caller_peer.answer(&caller_offer).await.must();
         session
             .legs
             .set_media_leg(&LegId::from("caller"), caller_peer.clone());
@@ -4419,10 +4441,10 @@ async fn voip_bridge_must_not_block_queue_agent_media_bridge() {
 
     // Queue dials the dynamic agent leg and it answers.
     let agent_leg = LegId::from("queue-agent-1");
-    let peer = LegInner::new(agent_leg.as_str(), &LegConfig::rtp_pcmu(), None).unwrap();
-    let agent_offer = peer.create_offer().await.unwrap();
-    let scratch = LegInner::new("agent-scratch", &LegConfig::rtp_pcmu(), None).unwrap();
-    let agent_answer = scratch.answer(&agent_offer).await.expect("agent answer");
+    let peer = LegInner::new(agent_leg.as_str(), &LegConfig::rtp_pcmu(), None).must();
+    let agent_offer = peer.create_offer().await.must();
+    let scratch = LegInner::new("agent-scratch", &LegConfig::rtp_pcmu(), None).must();
+    let agent_answer = scratch.answer(&agent_offer).await.must();
     session.legs.insert(
         agent_leg.clone(),
         Leg::new(agent_leg.clone()).with_endpoint("sip:1002@127.0.0.1"),
@@ -4443,7 +4465,7 @@ async fn voip_bridge_must_not_block_queue_agent_media_bridge() {
         .media
         .bridge
         .as_ref()
-        .expect("media bridge must be established after agent connect");
+        .must();
     assert!(
         mb.is_bridged(),
         "a closed TTS bridge must not block the caller<->agent media bridge"
@@ -4497,7 +4519,7 @@ async fn supervisor_takeover_flag_must_not_permanently_block_caller_release() {
         .caller_dialog
         .as_ref()
         .map(|d| d.id())
-        .expect("caller dialog present");
+        .must();
     session
         .execute_command(
             CallCommand::LegFailed {
@@ -4545,8 +4567,8 @@ async fn voip_bridge_connect_without_timeout_ms_must_be_bounded() {
         codecs,
         ..crate::media::leg::LegConfig::rtp_pcmu()
     };
-    let caller_peer = crate::media::leg::LegInner::new("caller", &cfg, None).unwrap();
-    caller_peer.answer(&caller_offer).await.unwrap();
+    let caller_peer = crate::media::leg::LegInner::new("caller", &cfg, None).must();
+    caller_peer.answer(&caller_offer).await.must();
     session
         .legs
         .set_media_leg(&LegId::from("caller"), caller_peer);
@@ -4554,8 +4576,8 @@ async fn voip_bridge_connect_without_timeout_ms_must_be_bounded() {
     // A TCP endpoint that accepts but NEVER speaks: the WebSocket handshake
     // would wait forever without a connect timeout. The accept thread blocks
     // on a read and exits as soon as the peer gives up (EOF on close).
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().unwrap().port();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").must();
+    let port = listener.local_addr().must().port();
     let accept_task = tokio::task::spawn_blocking(move || {
         if let Ok((mut sock, _)) = listener.accept() {
             use std::io::Read;
@@ -4583,9 +4605,7 @@ async fn voip_bridge_connect_without_timeout_ms_must_be_bounded() {
     let result = tokio::time::timeout(std::time::Duration::from_secs(15), connect).await;
     accept_task.abort();
 
-    let result = result.expect(
-        "connect_bridge must return in bounded time without timeout_ms; an unbounded wait freezes the session command loop (cannot hang up)",
-    );
+    let result = result.must();
     assert!(result.is_err(), "the connect itself must fail (endpoint never speaks)");
     assert!(
         started.elapsed() < std::time::Duration::from_secs(15),
@@ -4617,10 +4637,10 @@ async fn voip_bridge_preserves_duration_of_mixed_g729_speech_and_sid() {
     use tokio_tungstenite::tungstenite::Message;
 
     const PCM_20MS_BYTES: usize = 640;
-    let rtp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let rtp = UdpSocket::bind("127.0.0.1:0").await.must();
     let offer = crate::proxy::tests::test_helpers::build_sdp(
         "127.0.0.1",
-        rtp.local_addr().unwrap().port(),
+        rtp.local_addr().must().port(),
         &[(18, "G729/8000")],
     );
     let config = LegConfig {
@@ -4629,9 +4649,9 @@ async fn voip_bridge_preserves_duration_of_mixed_g729_speech_and_sid() {
         enable_latching: false,
         ..LegConfig::rtp_pcmu()
     };
-    let peer = LegInner::new("caller", &config, None).unwrap();
-    peer.answer(&offer).await.unwrap();
-    rtp.connect(peer.advertised_addr().unwrap()).await.unwrap();
+    let peer = LegInner::new("caller", &config, None).must();
+    peer.answer(&offer).await.must();
+    rtp.connect(peer.advertised_addr().must()).await.must();
 
     let mut session = build_session(build_dialplan_with_mode(MediaProxyMode::Auto)).await;
     let caller = LegId::from("caller");
@@ -4640,11 +4660,11 @@ async fn voip_bridge_preserves_duration_of_mixed_g729_speech_and_sid() {
     session.legs.set_media_leg(&caller, peer);
     session.update_leg_state(&caller, LegState::Connected);
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}", listener.local_addr().unwrap());
+    let listener = TcpListener::bind("127.0.0.1:0").await.must();
+    let endpoint = format!("ws://{}", listener.local_addr().must());
     let accept = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        tokio_tungstenite::accept_async(socket).await.unwrap()
+        let (socket, _) = listener.accept().await.must();
+        tokio_tungstenite::accept_async(socket).await.must()
     });
     session
         .connect_bridge(
@@ -4658,8 +4678,8 @@ async fn voip_bridge_preserves_duration_of_mixed_g729_speech_and_sid() {
             None,
         )
         .await
-        .unwrap();
-    let mut ws = accept.await.unwrap();
+        .must();
+    let mut ws = accept.await.must();
 
     let pcm: Vec<i16> = (0..160)
         .map(|i| ((i as f32 * 440.0 * std::f32::consts::TAU / 8000.0).sin() * 12_000.0) as i16)
@@ -4669,7 +4689,7 @@ async fn voip_bridge_preserves_duration_of_mixed_g729_speech_and_sid() {
     let send_rtp = async |seq, data: &[u8]| {
         let header = RtpHeader::new(18, seq, u32::from(seq) * 80, 1234);
         let packet = RtpPacket::new(header, data.to_vec());
-        rtp.send(&packet.marshal().unwrap()).await.unwrap();
+        rtp.send(&packet.marshal().must()).await.must();
     };
 
     // Wait for live audio after the reverse loop drains the startup backlog.
@@ -4679,7 +4699,7 @@ async fn voip_bridge_preserves_duration_of_mixed_g729_speech_and_sid() {
     let first = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             tokio::select! {
-                frame = ws.next() => break frame.unwrap().unwrap(),
+                frame = ws.next() => break frame.must().must(),
                 _ = interval.tick() => {
                     send_rtp(seq, &speech[..10]).await;
                     seq += 1;
@@ -4688,7 +4708,7 @@ async fn voip_bridge_preserves_duration_of_mixed_g729_speech_and_sid() {
         }
     })
     .await
-    .expect("bridge did not forward live G.729 RTP");
+    .must();
     assert!(matches!(first, Message::Binary(pcm) if pcm.len() == PCM_20MS_BYTES / 2));
 
     let mut mixed = speech;
@@ -4696,7 +4716,7 @@ async fn voip_bridge_preserves_duration_of_mixed_g729_speech_and_sid() {
     send_rtp(seq, &mixed).await;
     let mixed_pcm = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let Message::Binary(pcm) = ws.next().await.unwrap().unwrap() else {
+            let Message::Binary(pcm) = ws.next().await.must().must() else {
                 panic!("expected binary PCM");
             };
             if pcm.len() != PCM_20MS_BYTES / 2 {
@@ -4705,7 +4725,7 @@ async fn voip_bridge_preserves_duration_of_mixed_g729_speech_and_sid() {
         }
     })
     .await
-    .expect("bridge did not forward the mixed G.729 packet");
+    .must();
     assert_eq!(mixed_pcm.len(), PCM_20MS_BYTES * 3 / 2);
     let (speech, sid_silence) = mixed_pcm.split_at(PCM_20MS_BYTES);
     assert!(speech.iter().any(|&byte| byte != 0));
@@ -4713,7 +4733,7 @@ async fn voip_bridge_preserves_duration_of_mixed_g729_speech_and_sid() {
 
     let next = tokio::time::timeout(Duration::from_secs(2), ws.next())
         .await
-        .expect("bridge did not send silence after the SID");
+        .must();
     assert!(matches!(
         next,
         Some(Ok(Message::Binary(pcm)))
@@ -4825,7 +4845,7 @@ async fn queue_no_agents_play_then_hangup_starts_queue_app() {
     session
         .handle_queue_transfer("support", None, Vec::new(), None)
         .await
-        .expect("queue app should start");
+        .must();
     assert_eq!(runtime.start_calls.load(Ordering::SeqCst), 1);
 }
 
@@ -4864,7 +4884,7 @@ async fn queue_not_found_with_return_to_ivr_starts_ivr_app() {
             None,
         )
         .await
-        .expect("missing-queue fallback with return_app should start the IVR app");
+        .must();
 
     // The IVR app (not the queue app) must be started.
     assert_eq!(
@@ -4901,7 +4921,7 @@ async fn queue_not_found_without_return_to_ivr_starts_queue_app() {
     session
         .handle_queue_transfer("missing-queue", None, Vec::new(), None)
         .await
-        .expect("missing-queue fallback should start the queue app (announcement + hangup)");
+        .must();
 
     // Without return_to_ivr, the synthesized fallback plan starts the queue app
     // (which plays the service-unavailable announcement then hangs up).
@@ -4940,7 +4960,7 @@ async fn finalize_recording_for_app_shutdown_finalizes_active_recording() {
         true,
     );
     let mut session = build_session(dialplan).await;
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let path = dir
         .path()
         .join("voicemail.wav")
@@ -4949,7 +4969,7 @@ async fn finalize_recording_for_app_shutdown_finalizes_active_recording() {
     session.media_profile.path = MediaPathMode::Anchored;
     setup_recording_test_media(&mut session).await;
     let profile = crate::media::negotiate::MediaNegotiator::extract_leg_profile(
-        session.media.answer.as_deref().expect("caller SDP prepared for recording"),
+        session.media.answer.as_deref().must(),
     );
     session
         .media
@@ -4962,14 +4982,14 @@ async fn finalize_recording_for_app_shutdown_finalizes_active_recording() {
             None,
         )
         .await
-        .unwrap();
+        .must();
     assert!(session.media.bridge.is_none());
 
     session.finalize_recording_for_app_shutdown().await;
 
     assert!(
         std::fs::metadata(dir.path().join("voicemail.wav"))
-            .expect("finalized recording")
+            .must()
             .len()
             >= 44,
         "active recording must be finalized on shutdown"
@@ -4994,7 +5014,7 @@ async fn record_stopped_event_carries_recording_unique_id() {
         .with_application("ivr".into(), None, true);
     let mut session = build_session_on_server(server, dialplan).await;
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let path = dir
         .path()
         .join("unique-id.wav")
@@ -5019,19 +5039,19 @@ async fn record_stopped_event_carries_recording_unique_id() {
 
     let entry = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
-            let entry = events.recv().await.expect("event stream open");
+            let entry = events.recv().await.must();
             if entry.event.event_type == "record_stopped" {
                 break entry;
             }
         }
     })
     .await
-    .expect("record_stopped within timeout");
+    .must();
 
     let call_id = entry.call_id.clone();
     let unique_id = entry.event.payload["unique_id"]
         .as_str()
-        .expect("record_stopped must carry unique_id")
+        .must()
         .to_string();
     assert!(
         !unique_id.is_empty() && unique_id.len() == 36 && unique_id.contains('-'),
@@ -5067,7 +5087,7 @@ async fn screenpop_supplied_recording_ids_distinguish_artifacts_across_nodes() {
         Some("12345678-1234-4123-8123-123456789abd"),
     ] {
         // Separate directories reproduce nodes that cannot see each other's files.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let (server, _) = create_test_server().await;
         server.recording_policy.store(Arc::new(Some(crate::config::RecordingPolicy {
             path: Some(dir.path().to_string_lossy().into_owned()),
@@ -5098,8 +5118,8 @@ async fn screenpop_supplied_recording_ids_distinguish_artifacts_across_nodes() {
             assert_eq!(segment.unique_id.as_deref(), Some(unique_id));
         }
         let path = std::path::Path::new(&segment.path);
-        assert!(std::fs::metadata(path).unwrap().len() >= 44);
-        filenames.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        assert!(std::fs::metadata(path).must().len() >= 44);
+        filenames.push(path.file_name().must().to_string_lossy().into_owned());
     }
     assert_eq!(filenames[0], "shared-recording-call_01_agent-example.wav");
     assert_ne!(filenames[1], filenames[2], "distinct recording IDs must not deduplicate as one artifact");
@@ -5107,7 +5127,7 @@ async fn screenpop_supplied_recording_ids_distinguish_artifacts_across_nodes() {
 
 #[tokio::test]
 async fn record_stopped_event_path_predicts_archived_layout() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let (server, _) = create_test_server().await;
     server
         .recording_policy
@@ -5121,7 +5141,7 @@ async fn record_stopped_event_path_predicts_archived_layout() {
     let session = build_session_on_server(server, dialplan).await;
 
     let start = chrono::DateTime::parse_from_rfc3339(&session.context.created_at)
-        .expect("session created_at is rfc3339");
+        .must();
     let day = start
         .with_timezone(&chrono::Utc)
         .format("%Y%m%d")
@@ -5152,7 +5172,7 @@ async fn record_stopped_event_path_predicts_archived_layout() {
 
 #[tokio::test]
 async fn record_stopped_event_path_unchanged_for_sipflow_media() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let (server, _) = create_test_server().await;
     server
         .recording_policy
@@ -5173,7 +5193,7 @@ async fn record_stopped_event_path_unchanged_for_sipflow_media() {
 
 #[tokio::test]
 async fn record_stopped_event_path_unchanged_without_policy() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let (server, _) = create_test_server().await;
     let dialplan = build_dialplan_with_mode(MediaProxyMode::Auto);
     let session = build_session_on_server(server, dialplan).await;
@@ -5185,7 +5205,7 @@ async fn record_stopped_event_path_unchanged_without_policy() {
 
 #[tokio::test]
 async fn recording_output_dir_merges_partial_route_policy_with_server_policy() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let (server, _) = create_test_server().await;
     server
         .recording_policy
@@ -5206,7 +5226,7 @@ async fn recording_output_dir_merges_partial_route_policy_with_server_policy() {
     let session = build_session_on_server(server, dialplan).await;
 
     let start = chrono::DateTime::parse_from_rfc3339(&session.context.created_at)
-        .expect("session created_at is rfc3339")
+        .must()
         .with_timezone(&chrono::Utc);
     let expected = dir
         .path()
@@ -5268,7 +5288,7 @@ async fn queue_no_agents_hangup_fallback_starts_queue_app() {
     session
         .handle_queue_transfer("support", None, Vec::new(), None)
         .await
-        .expect("queue app should start");
+        .must();
     assert_eq!(runtime.start_calls.load(Ordering::SeqCst), 1);
 }
 
@@ -5312,7 +5332,7 @@ async fn queue_transfer_recovers_from_already_running() {
     session
         .handle_queue_transfer("db-1", None, Vec::new(), None)
         .await
-        .expect("queue transfer should recover from AlreadyRunning");
+        .must();
 
     assert_eq!(
         runtime.start_calls.load(Ordering::SeqCst),
@@ -5340,7 +5360,7 @@ impl FailQueueStartRuntime {
     }
 
     fn started_apps(&self) -> Vec<String> {
-        self.started_apps.lock().unwrap().clone()
+        self.started_apps.lock().must().clone()
     }
 }
 
@@ -5355,7 +5375,7 @@ impl AppRuntime for FailQueueStartRuntime {
         if app_name == "queue" {
             return Err(AppRuntimeError::UnknownApp(app_name.to_string()));
         }
-        self.started_apps.lock().unwrap().push(app_name.to_string());
+        self.started_apps.lock().must().push(app_name.to_string());
         Ok(())
     }
 
@@ -5418,7 +5438,7 @@ async fn queue_transfer_start_failure_with_return_app_returns_to_ivr() {
             None,
         )
         .await
-        .expect("queue start failure with return_app should start the IVR app");
+        .must();
 
     assert_eq!(
         runtime.started_apps(),
@@ -5471,7 +5491,7 @@ impl RingingRecordingHook {
 #[async_trait]
 impl crate::proxy::proxy_call::session_hooks::CallSessionHook for RingingRecordingHook {
     async fn on_call_ringing(&self, ctx: &CallSessionContext, early_media: bool) {
-        self.leg_generations.lock().unwrap().push((false, ctx.leg_generation));
+        self.leg_generations.lock().must().push((false, ctx.leg_generation));
         self.ringing.fetch_add(1, Ordering::SeqCst);
         if early_media {
             self.early_media.fetch_add(1, Ordering::SeqCst);
@@ -5479,7 +5499,7 @@ impl crate::proxy::proxy_call::session_hooks::CallSessionHook for RingingRecordi
     }
 
     async fn on_call_connected(&self, ctx: &CallSessionContext) {
-        self.leg_generations.lock().unwrap().push((true, ctx.leg_generation));
+        self.leg_generations.lock().must().push((true, ctx.leg_generation));
         self.connected.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -5493,7 +5513,7 @@ async fn test_leg_hooks_distinguish_new_offers_in_a_reused_slot() {
     let (mut server, _) = create_test_server().await;
     let (hook, _, _, _) = RingingRecordingHook::new();
     let captured = hook.leg_generations.clone();
-    Arc::get_mut(&mut server).unwrap().session_hooks = Arc::new(vec![Arc::new(hook)]);
+    Arc::get_mut(&mut server).must().session_hooks = Arc::new(vec![Arc::new(hook)]);
     let mut session = build_session_on_server(server, dialplan).await;
     let id = LegId::from("callee");
     for attempt in 0..2 {
@@ -5507,7 +5527,7 @@ async fn test_leg_hooks_distinguish_new_offers_in_a_reused_slot() {
             leg_id: id.clone(), answer_sdp: None, dialog_id: None,
         }, None).await;
     }
-    let captured = captured.lock().unwrap();
+    let captured = captured.lock().must();
     assert_eq!(captured.len(), 4, "each offer must produce ringing and connect");
     assert_eq!(captured[0].0, false);
     assert_eq!(captured[1].0, true);
@@ -5532,7 +5552,7 @@ async fn test_leg_ringing_fires_on_call_ringing_hook() {
     let (mut server, _config) = create_test_server().await;
     let (hook, ringing, _early_media, _connected) = RingingRecordingHook::new();
     Arc::get_mut(&mut server)
-        .expect("server must be uniquely owned for hook registration")
+        .must()
         .session_hooks = Arc::new(vec![Arc::new(hook)]);
     let mut session = build_session_on_server(server, dialplan).await;
 
@@ -5573,7 +5593,7 @@ async fn screenpop_route_metadata_reaches_live_session_hooks() {
         )]));
     let (mut server, _config) = create_test_server().await;
     let (hook, ringing, _, _) = RingingRecordingHook::new();
-    Arc::get_mut(&mut server).unwrap().session_hooks = Arc::new(vec![Arc::new(hook)]);
+    Arc::get_mut(&mut server).must().session_hooks = Arc::new(vec![Arc::new(hook)]);
     let mut session = build_session_on_server(server, dialplan).await;
     let leg_id = LegId::from("queue-agent");
     session
@@ -5615,7 +5635,7 @@ async fn test_pinned_agent_rides_leg_and_session_call_ringing() {
         let (tx, rx) = mpsc::unbounded_channel();
         gw.set_session_event_sender(&sid, tx);
         gw.claim_call_ownership(&sid, "test-session".to_string(), OwnershipMode::Control)
-            .expect("claim the test session's call");
+            .must();
         rx
     };
 
@@ -5684,7 +5704,7 @@ async fn test_pinned_agent_rides_leg_and_session_call_ringing() {
     let leg_event = ringings
         .iter()
         .find(|e| e["leg_id"] == "queue-agent")
-        .expect("leg-level call_ringing expected");
+        .must();
     assert_eq!(
         leg_event["agent_id"].as_str(),
         Some("1001"),
@@ -5704,7 +5724,7 @@ async fn test_pinned_agent_rides_leg_and_session_call_ringing() {
     let session_event = ringings
         .iter()
         .find(|e| e["leg_id"].is_null())
-        .expect("session-level call_ringing expected");
+        .must();
     assert_eq!(
         session_event["agent_id"].as_str(),
         Some("1001"),
@@ -5750,14 +5770,14 @@ async fn test_pinned_agent_survives_slow_session_hooks() {
             let (tx, rx) = mpsc::unbounded_channel();
             gw.set_session_event_sender(&sid, tx);
             gw.claim_call_ownership(&sid, "test-session".to_string(), OwnershipMode::Control)
-                .expect("claim the test session's call");
+                .must();
             rx
         };
 
         let (mut server, _config) =
             create_test_server_with_rwi_gateway(ProxyConfig::default(), gateway.clone()).await;
         Arc::get_mut(&mut server)
-            .expect("unique server ownership for hook registration")
+            .must()
             .session_hooks = Arc::new(vec![Arc::new(SlowHook)]);
         let dialplan = build_dialplan_with_mode(MediaProxyMode::Auto).with_queue(QueuePlan {
             queue_name: "support".to_string(),
@@ -5831,7 +5851,7 @@ async fn test_leg_ringing_without_pin_carries_no_agent() {
         let (tx, rx) = mpsc::unbounded_channel();
         gw.set_session_event_sender(&sid, tx);
         gw.claim_call_ownership(&sid, "test-session".to_string(), OwnershipMode::Control)
-            .expect("claim the test session's call");
+            .must();
         rx
     };
 
@@ -5861,7 +5881,7 @@ async fn test_leg_ringing_without_pin_carries_no_agent() {
         .try_recv()
         .ok()
         .filter(|e| e["event_type"] == "call_ringing" && e["leg_id"] == "queue-agent")
-        .expect("leg-level call_ringing expected");
+        .must();
     assert!(
         leg_event.get("agent_id").is_none(),
         "without a pin the leg-level ringing must NOT invent agent attribution: {leg_event}"
@@ -5881,7 +5901,7 @@ async fn test_originate_fire_helpers_reach_session_hooks() {
     let (hook, ringing, early_media, connected) = RingingRecordingHook::new();
     let captured = hook.leg_generations.clone();
     Arc::get_mut(&mut server)
-        .expect("server must be uniquely owned for hook registration")
+        .must()
         .session_hooks = Arc::new(vec![Arc::new(hook)]);
     let mut session = build_session_on_server(server, dialplan).await;
     let mut generations = Vec::new();
@@ -5895,14 +5915,14 @@ async fn test_originate_fire_helpers_reach_session_hooks() {
             let leg = Leg::new(leg_id.clone());
             let expected = leg.lifecycle_id;
             session.legs.insert(leg_id.clone(), leg);
-            let offset = captured.lock().unwrap().len();
+            let offset = captured.lock().must().len();
 
             session.fire_on_call_ringing_hooks(&leg_id, false).await;
             session.fire_on_call_ringing_hooks(&leg_id, true).await;
             session.fire_on_call_connected_hooks(&leg_id).await;
 
             assert_eq!(
-                &captured.lock().unwrap()[offset..],
+                &captured.lock().must()[offset..],
                 &[(false, Some(expected)), (false, Some(expected)), (true, Some(expected))],
                 "{name}: provisional and answer callbacks must carry the producing leg lifetime"
             );
@@ -5916,7 +5936,7 @@ async fn test_originate_fire_helpers_reach_session_hooks() {
     let removed = LegId::from("removed");
     session.fire_on_call_ringing_hooks(&removed, false).await;
     session.fire_on_call_connected_hooks(&removed).await;
-    assert_eq!(captured.lock().unwrap().len(), 12, "a missing leg must not emit an unidentified callback");
+    assert_eq!(captured.lock().must().len(), 12, "a missing leg must not emit an unidentified callback");
 }
 
 // ── hold-music resolution chain ──────────────────────────────────────────
@@ -6066,7 +6086,7 @@ fn merge_leg_invite_headers_caller_headers_take_precedence() {
     )];
 
     let merged =
-        SipSession::merge_leg_invite_headers(caller.clone(), Some(location)).expect("merged");
+        SipSession::merge_leg_invite_headers(caller.clone(), Some(location)).must();
     // Caller headers win duplicate-name resolution — the same-named location
     // header is DROPPED (dedup), not appended: the INVITE must carry each
     // header name once.
@@ -6109,7 +6129,7 @@ fn merge_leg_invite_headers_filters_protocol_headers_and_dedupes() {
         Header::Other("Content-Type".into(), "application/sdp".into()),
     ];
 
-    let merged = SipSession::merge_leg_invite_headers(caller, Some(location)).expect("merged");
+    let merged = SipSession::merge_leg_invite_headers(caller, Some(location)).must();
 
     let count = |name: &str| {
         merged
@@ -6124,7 +6144,7 @@ fn merge_leg_invite_headers_filters_protocol_headers_and_dedupes() {
         merged
             .iter()
             .find(|h| h.name().eq_ignore_ascii_case("X-Auth-Token"))
-            .unwrap()
+            .must()
             .value(),
         "jwt-from-first-lookup"
     );
@@ -6154,7 +6174,7 @@ fn merge_leg_invite_headers_filters_location_only_set() {
         Header::Other("Contact".into(), "<sip:abc@127.0.0.1>;expires=300".into()),
         Header::Other("User-Agent".into(), "cc-phone/sip.js".into()),
     ];
-    let merged = SipSession::merge_leg_invite_headers(Vec::new(), Some(location)).unwrap();
+    let merged = SipSession::merge_leg_invite_headers(Vec::new(), Some(location)).must();
     assert_eq!(merged.len(), 1);
     assert!(merged[0].name().eq_ignore_ascii_case("X-Route-Tag"));
 }
@@ -6174,7 +6194,7 @@ fn merge_leg_invite_headers_empty_caller_keeps_location_set() {
 fn merge_leg_invite_headers_no_location_headers() {
     use rsipstack::sip::Header;
     let caller = vec![Header::Other("X-Enrich".into(), "1".into())];
-    let merged = SipSession::merge_leg_invite_headers(caller.clone(), None).expect("merged");
+    let merged = SipSession::merge_leg_invite_headers(caller.clone(), None).must();
     assert_eq!(merged, caller);
 }
 
@@ -6199,7 +6219,7 @@ fn route_point_config(action: crate::proxy::routing::RouteAction) -> ProxyConfig
 
 fn route_point_dialplan() -> Dialplan {
     build_dialplan_with_mode(MediaProxyMode::Auto)
-        .with_caller("sip:alice@rustpbx.test".try_into().unwrap())
+        .with_caller("sip:alice@rustpbx.test".try_into().must())
 }
 
 async fn execute_route_point_transfer(
@@ -6282,7 +6302,7 @@ async fn route_point_fallback_matches_current_invocation_context() {
             &HashMap::new(),
         )
         .await
-        .expect("current invocation should select a direct IVR fallback");
+        .must();
 
     let starts = runtime.started_apps();
     assert_eq!(starts.len(), 1);
@@ -6641,7 +6661,7 @@ async fn ivr_exec_toivr_handoff_rebinds_the_successor_generation() {
         assert_eq!(
             extensions
                 .get::<IvrExecState>()
-                .expect("logical ivr.exec invocation must survive")
+                .must()
                 .app_execution_id,
             Some(2),
             "the successor app must own the logical ivr.exec invocation"
@@ -6709,13 +6729,13 @@ async fn toivr_transfer_from_queue_agent_detaches_old_leg_and_redacts_event() {
         &LegId::from("caller"),
         media
             .leg_for_id(&crate::media::leg_id::LegId::from("caller"))
-            .unwrap(),
+            .must(),
     );
     session.legs.set_media_leg(
         &agent,
         media
             .leg_for_id(&crate::media::leg_id::LegId::from(agent.as_str()))
-            .unwrap(),
+            .must(),
     );
     session.bridge = BridgeConfig::bridge(LegId::from("caller"), agent.clone());
     session.media.bridge = Some(media);
@@ -6775,14 +6795,14 @@ async fn toivr_transfer_from_queue_agent_detaches_old_leg_and_redacts_event() {
 
     let entry = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
-            let entry = events.recv().await.expect("event tap must stay open");
+            let entry = events.recv().await.must();
             if entry.event.event_type == "call_transferred" {
                 return entry;
             }
         }
     })
     .await
-    .expect("call_transferred must be emitted");
+    .must();
     assert_eq!(entry.event.payload["transfer_target"], "toivr:39230");
     assert_eq!(entry.event.payload["transfer_target_type"], "route_point");
     assert_eq!(
@@ -6790,7 +6810,7 @@ async fn toivr_transfer_from_queue_agent_detaches_old_leg_and_redacts_event() {
         "queue"
     );
 
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().must();
     let prompt = write_silence_wav(dir.path(), "survey.wav", 8000, 800);
     let (app_event_tx, mut app_event_rx) = mpsc::unbounded_channel();
     session
@@ -6801,7 +6821,7 @@ async fn toivr_transfer_from_queue_agent_detaches_old_leg_and_redacts_event() {
             CallCommand::Play {
                 leg_id: None,
                 source: crate::call::domain::MediaSource::File {
-                    path: prompt.to_str().unwrap().to_string(),
+                    path: prompt.to_str().must().to_string(),
                 },
                 options: Some(crate::call::domain::PlayOptions {
                     track_id: Some("survey-prompt".to_string()),
@@ -6819,7 +6839,7 @@ async fn toivr_transfer_from_queue_agent_detaches_old_leg_and_redacts_event() {
 
     let audio_complete = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
-            match app_event_rx.recv().await.expect("app event channel open") {
+            match app_event_rx.recv().await.must() {
                 crate::call::app::ControllerEvent::AudioComplete {
                     track_id,
                     interrupted,
@@ -6829,7 +6849,7 @@ async fn toivr_transfer_from_queue_agent_detaches_old_leg_and_redacts_event() {
         }
     })
     .await
-    .expect("successor IVR must receive playback completion");
+    .must();
     assert!(!audio_complete, "survey prompt must finish naturally");
 
     let hangup = session
@@ -6879,12 +6899,12 @@ async fn file_output_policy_applies_to_automatic_and_on_demand_recording() {
     use rustrtc::peer_connection::RtpObserver;
     for automatic in [false, true] {
         for override_mode in 0..3 {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = tempfile::tempdir().must();
             let path = dir.path().join("output.wav");
             let (server, _) = create_test_server().await;
             let policy: RecordingPolicy = toml::from_str(
                 "samplerate = 16000\nptime = 20\nstereo_swap = true",
-            ).unwrap();
+            ).must();
             server.recording_policy.store(Arc::new(Some(policy)));
             let mut dialplan = build_dialplan_with_mode(MediaProxyMode::All);
             if override_mode > 0 {
@@ -6908,7 +6928,7 @@ async fn file_output_policy_applies_to_automatic_and_on_demand_recording() {
             session.media_profile.path = MediaPathMode::Anchored;
             setup_recording_test_media(&mut session).await;
             if automatic {
-                session.set_auto_recorder().await.unwrap();
+                session.set_auto_recorder().await.must();
             } else {
                 let result = session.execute_command(CallCommand::StartRecording {
                     config: RecordConfig {
@@ -6918,10 +6938,10 @@ async fn file_output_policy_applies_to_automatic_and_on_demand_recording() {
                 }, None).await;
                 assert!(result.success, "{result:?}");
             }
-            let peer = session.legs.media_leg(&LegId::from("caller")).unwrap();
+            let peer = session.legs.media_leg(&LegId::from("caller")).must();
             let tap = peer.ingress_tap();
             let mut encoder = audio_codec::create_encoder(audio_codec::CodecType::PCMU);
-            let addr = "127.0.0.1:12345".parse().unwrap();
+            let addr = "127.0.0.1:12345".parse().must();
             for seq in 0..10u16 {
                 let ingress = RtpPacket::new(RtpHeader::new(0, seq, seq as u32 * 160, 1234),
                     encoder.encode(&vec![8000; 160]).to_vec());
@@ -6931,10 +6951,10 @@ async fn file_output_policy_applies_to_automatic_and_on_demand_recording() {
                 tap.on_egress(&egress, addr);
             }
             session.finalize_recording_for_app_shutdown().await;
-            let wav = std::fs::read(path).unwrap();
-            assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()),
+            let wav = std::fs::read(path).must();
+            assert_eq!(u32::from_le_bytes(wav[24..28].try_into().must()),
                 [16000, 48000, 8000][override_mode]);
-            assert_eq!(u16::from_le_bytes(wav[20..22].try_into().unwrap()), 1);
+            assert_eq!(u16::from_le_bytes(wav[20..22].try_into().must()), 1);
             let samples: Vec<i16> = wav[44..].chunks_exact(2)
                 .map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
             assert!(!samples.is_empty());
@@ -6956,11 +6976,11 @@ async fn file_output_external_left_swaps_outbound_call_channels() {
     use crate::config::RecordingPolicy;
     use rustrtc::rtp::{RtpHeader, RtpPacket};
     use rustrtc::peer_connection::RtpObserver;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().must();
     let path = dir.path().join("external-left.wav");
     let (server, _) = create_test_server().await;
     let policy: RecordingPolicy =
-        toml::from_str("stereo_mode = \"external_left\"\nsamplerate = 16000").unwrap();
+        toml::from_str("stereo_mode = \"external_left\"\nsamplerate = 16000").must();
     server.recording_policy.store(Arc::new(Some(policy)));
     let mut dialplan = build_dialplan_with_mode(MediaProxyMode::All);
     // Extension-dialed outbound: the external party is the callee (leg B).
@@ -6971,11 +6991,11 @@ async fn file_output_external_left_swaps_outbound_call_channels() {
     let mut session = build_session_on_server(server, dialplan).await;
     session.media_profile.path = MediaPathMode::Anchored;
     setup_recording_test_media(&mut session).await;
-    session.set_auto_recorder().await.unwrap();
-    let peer = session.legs.media_leg(&LegId::from("caller")).unwrap();
+    session.set_auto_recorder().await.must();
+    let peer = session.legs.media_leg(&LegId::from("caller")).must();
     let tap = peer.ingress_tap();
     let mut encoder = audio_codec::create_encoder(audio_codec::CodecType::PCMU);
-    let addr = "127.0.0.1:12345".parse().unwrap();
+    let addr = "127.0.0.1:12345".parse().must();
     for seq in 0..10u16 {
         let ingress = RtpPacket::new(RtpHeader::new(0, seq, seq as u32 * 160, 1234),
             encoder.encode(&vec![8000; 160]).to_vec());
@@ -6985,7 +7005,7 @@ async fn file_output_external_left_swaps_outbound_call_channels() {
         tap.on_egress(&egress, addr);
     }
     session.finalize_recording_for_app_shutdown().await;
-    let wav = std::fs::read(path).unwrap();
+    let wav = std::fs::read(path).must();
     let samples: Vec<i16> = wav[44..].chunks_exact(2)
         .map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
     assert!(!samples.is_empty());
@@ -6999,18 +7019,18 @@ async fn file_output_external_left_swaps_outbound_call_channels() {
 fn recording_option_preserves_legacy_json_and_output_settings() {
     use crate::media::recorder::RecorderOption;
     let old = serde_json::json!({"recorderFile": "call.wav"});
-    let option: RecorderOption = serde_json::from_value(old.clone()).unwrap();
+    let option: RecorderOption = serde_json::from_value(old.clone()).must();
     assert!(option.samplerate.is_none());
     assert!(option.ptime.is_none());
     assert!(option.stereo_swap.is_none());
-    assert_eq!(serde_json::to_value(&option).unwrap(), old);
+    assert_eq!(serde_json::to_value(&option).must(), old);
     let option: RecorderOption = serde_json::from_value(serde_json::json!({
         "recorderFile": "call.wav", "samplerate": 16000, "ptime": 20,
         "stereo_swap": false,
-    })).unwrap();
+    })).must();
     let roundtrip: RecorderOption = serde_json::from_value(
-        serde_json::to_value(option).unwrap(),
-    ).unwrap();
+        serde_json::to_value(option).must(),
+    ).must();
     assert_eq!(roundtrip.samplerate, Some(16000));
     assert_eq!(roundtrip.ptime, Some(20));
     assert_eq!(roundtrip.stereo_swap, Some(false));
@@ -7043,7 +7063,7 @@ async fn stereo_external_left_resolves_swap_per_call_shape() {
         let server_dialog = server
             .dialog_layer
             .get_or_create_server_invite(&tx, state_tx, None, None)
-            .expect("server dialog");
+            .must();
         let mut dialplan = Dialplan::new(
             "test-session".to_string(),
             create_test_request(
@@ -7285,12 +7305,12 @@ async fn media_stalled_fires_when_connected_leg_receives_nothing() {
     use crate::media::media_bridge::{LegSide, MediaBridge};
     let mut mb = MediaBridge::new("media-stalled-test");
     for (side, name) in [(LegSide::A, "caller"), (LegSide::B, "callee")] {
-        let local = LegInner::new(name, &LegConfig::rtp_pcmu(), None).unwrap();
+        let local = LegInner::new(name, &LegConfig::rtp_pcmu(), None).must();
         let remote = LegInner::new(format!("remote-{name}"), &LegConfig::rtp_pcmu(), None)
-            .unwrap();
-        let offer = local.create_offer().await.unwrap();
-        let answer = remote.answer(&offer).await.unwrap();
-        local.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.unwrap();
+            .must();
+        let offer = local.create_offer().await.must();
+        let answer = remote.answer(&offer).await.must();
+        local.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.must();
         remote.stop();
         mb.replace_leg(side, local).await;
     }
@@ -7301,7 +7321,7 @@ async fn media_stalled_fires_when_connected_leg_receives_nothing() {
         let id = LegId::from(id);
         session
             .legs
-            .set_media_leg(&id, mb.leg_for_id(&crate::media::leg_id::LegId::from(side)).unwrap());
+            .set_media_leg(&id, mb.leg_for_id(&crate::media::leg_id::LegId::from(side)).must());
         session.update_leg_state(&id, LegState::Connected);
     }
     session.media.bridge = Some(mb);
@@ -7309,7 +7329,7 @@ async fn media_stalled_fires_when_connected_leg_receives_nothing() {
     // stall_detect_secs = Some(1): the first sampler snapshot (5s tick)
     // already exceeds the window, and no RTP flows in unit context — both
     // legs must be flagged stalled.
-    session.media.bridge.as_ref().unwrap().spawn_health_monitor(
+    session.media.bridge.as_ref().must().spawn_health_monitor(
         Some(1),
         Some(5),
         SipSession::forward_media_health_event(
@@ -7323,8 +7343,8 @@ async fn media_stalled_fires_when_connected_leg_receives_nothing() {
     for _ in 0..8 {
         let cmd = tokio::time::timeout(std::time::Duration::from_secs(15), cmd_rx.recv())
             .await
-            .expect("health monitor should emit commands")
-            .expect("session command channel must stay open");
+            .must()
+            .must();
         match &cmd {
             CallCommand::Trace { event } => {
                 assert_eq!(
@@ -7349,10 +7369,10 @@ async fn media_stalled_fires_when_connected_leg_receives_nothing() {
     }
     let health = session.meta.trace.iter()
         .find(|event| event.kind == crate::call_errors::TraceKind::MediaHealth)
-        .expect("health sample reaches persistent trace metadata");
-    let detail = health.detail.as_ref().unwrap();
+        .must();
+    let detail = health.detail.as_ref().must();
     assert_eq!(detail["relay_mode"], true);
-    let legs = detail["legs"].as_array().unwrap();
+    let legs = detail["legs"].as_array().must();
     assert_eq!(legs.len(), 2);
     for leg in legs {
         assert!(matches!(leg["leg_id"].as_str(), Some("caller" | "callee")));
@@ -7390,14 +7410,14 @@ async fn ingress_stalled_fires_once_per_leg_when_media_stops_after_flowing() {
     let mut leg_cfg = crate::media::leg::LegConfig::rtp_pcmu();
     leg_cfg.ingress_stall_warn_secs = 1;
     leg_cfg.quality_stats.enabled = true;
-    let caller = crate::media::leg::LegInner::new("caller", &leg_cfg, None).unwrap();
-    let phone = crate::media::leg::LegInner::new("phone", &leg_cfg, None).unwrap();
-    let offer = caller.create_offer().await.unwrap();
-    let answer = phone.answer(&offer).await.unwrap();
+    let caller = crate::media::leg::LegInner::new("caller", &leg_cfg, None).must();
+    let phone = crate::media::leg::LegInner::new("phone", &leg_cfg, None).must();
+    let offer = caller.create_offer().await.must();
+    let answer = phone.answer(&offer).await.must();
     caller
         .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
     caller.accept();
     phone.accept();
     session
@@ -7411,12 +7431,12 @@ async fn ingress_stalled_fires_once_per_leg_when_media_stops_after_flowing() {
                     std::time::Duration::from_secs(30),
                     8000,
                 )
-                .unwrap(),
+                .must(),
             ),
             true,
         )
         .await
-        .unwrap();
+        .must();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     while caller.pc().received_rtp_packets() < 20 {
         assert!(
@@ -7441,15 +7461,15 @@ async fn ingress_stalled_fires_once_per_leg_when_media_stops_after_flowing() {
     for _ in 0..3 {
         let cmd = tokio::time::timeout(std::time::Duration::from_secs(10), cmd_rx.recv())
             .await
-            .expect("ingress stall should surface within the threshold + slack")
-            .expect("session command channel must stay open");
+            .must()
+            .must();
         match &cmd {
             CallCommand::ReportCallError { code, detail, .. } => {
                 assert_eq!(code.as_str(), "proxy.ingress_stalled");
-                let detail = detail.as_ref().expect("stall carries the watcher facts");
+                let detail = detail.as_ref().must();
                 assert_eq!(detail["leg_id"], "caller");
                 assert_eq!(detail["kind"], "stalled");
-                let accepted = detail["lifetime_accepted"].as_u64().unwrap();
+                let accepted = detail["lifetime_accepted"].as_u64().must();
                 assert!(accepted >= 20);
                 assert_eq!(
                     detail["tap_ingress"].as_u64(),
@@ -7477,7 +7497,7 @@ async fn ingress_stalled_fires_once_per_leg_when_media_stops_after_flowing() {
         .find(|t| t.kind() == rustrtc::MediaKind::Audio)
         .and_then(|t| t.sender())
         .and_then(|s| s.transport())
-        .expect("audio transport")
+        .must()
         .feed_packet(
             bytes::Bytes::from({
                 let mut b = vec![0x80u8, 0];
@@ -7487,7 +7507,7 @@ async fn ingress_stalled_fires_once_per_leg_when_media_stops_after_flowing() {
                 b.extend_from_slice(&[0u8; 160]);
                 b
             }),
-            "127.0.0.1:5000".parse().unwrap(),
+            "127.0.0.1:5000".parse().must(),
         )
         .await;
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
@@ -7508,12 +7528,12 @@ async fn ingress_stalled_fires_once_per_leg_when_media_stops_after_flowing() {
 fn media_legs_forward_on_the_configured_runtime() {
     const CHILD: &str = "RUSTPBX_RUNTIME_ISOLATION_TEST_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg(std::thread::current().name().unwrap())
+        let result = std::process::Command::new(std::env::current_exe().must())
+            .arg(std::thread::current().name().must())
             .args(["--exact", "--nocapture"])
             .env(CHILD, "1")
             .status()
-            .unwrap();
+            .must();
         assert!(result.success());
         return;
     }
@@ -7524,7 +7544,7 @@ fn media_legs_forward_on_the_configured_runtime() {
             .thread_name(name)
             .enable_all()
             .build()
-            .unwrap()
+            .must()
     };
     let media = runtime("media-wire-test");
     let sip = runtime("sip-wire-test");
@@ -7554,7 +7574,7 @@ fn media_legs_forward_on_the_configured_runtime() {
                     self.tx
                         .send((
                             self.stage,
-                            std::thread::current().name().unwrap().to_owned(),
+                            std::thread::current().name().must().to_owned(),
                         ))
                         .ok();
                 }
@@ -7582,21 +7602,21 @@ fn media_legs_forward_on_the_configured_runtime() {
             let offer = session
                 .prepare_originate_caller_leg(vec![codec.clone()])
                 .await
-                .unwrap();
-            let leg = session.legs.media_leg(&LegId::from("caller")).unwrap();
+                .must();
+            let leg = session.legs.media_leg(&LegId::from("caller")).must();
             let peer = crate::media::RtpTrackBuilder::new(format!("runtime-refer-{side:?}"))
                 .with_codec_info(vec![codec])
                 .build();
             let answer = peer
                 .handshake(offer, rustrtc::SdpType::Answer)
                 .await
-                .unwrap();
+                .must();
             leg.apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
                 .await
-                .unwrap();
-            let pc = peer.get_peer_connection().await.unwrap();
-            pc.wait_for_connected().await.unwrap();
-            leg.pc().wait_for_connected().await.unwrap();
+                .must();
+            let pc = peer.get_peer_connection().await.must();
+            pc.wait_for_connected().await.must();
+            leg.pc().wait_for_connected().await.must();
             leg.pc().add_observer(Arc::new(Observe {
                 stage: if side == LegSide::A {
                     "A socket ingress"
@@ -7621,8 +7641,8 @@ fn media_legs_forward_on_the_configured_runtime() {
         }
         bridge.accept(LegSide::A).await;
         bridge.accept(LegSide::B).await;
-        assert!(bridge.leg(LegSide::A).unwrap().egress_is_relay());
-        let sender = peers[0].1.get_transceivers()[0].sender().unwrap();
+        assert!(bridge.leg(LegSide::A).must().egress_is_relay());
+        let sender = peers[0].1.get_transceivers()[0].sender().must();
         let mut seen = std::collections::BTreeMap::new();
         timeout(Duration::from_secs(3), async {
             let mut seq = 0u16;
@@ -7634,7 +7654,7 @@ fn media_legs_forward_on_the_configured_runtime() {
                         vec![0xa3; 160],
                     ))
                     .await
-                    .unwrap();
+                    .must();
                 seq += 1;
                 tokio::time::sleep(Duration::from_millis(10)).await;
                 while let Ok((which, worker)) = rx.try_recv() {
@@ -7658,11 +7678,11 @@ fn media_legs_forward_on_the_configured_runtime() {
                 vec![0xa4; 160],
             ))
             .await
-            .unwrap();
+            .must();
         assert_eq!(
             stall_rx
                 .recv_timeout(Duration::from_millis(500))
-                .expect("forwarding must continue while the SIP worker is blocked"),
+                .must(),
             0xa4
         );
         // Exercise the paced sender as well as the inline relay. The encoded
@@ -7670,12 +7690,12 @@ fn media_legs_forward_on_the_configured_runtime() {
         let (inject, input) = mpsc::channel(1);
         bridge
             .leg(LegSide::B)
-            .unwrap()
+            .must()
             .set_egress_source(crate::media::egress::EgressSource::Inject {
                 rx: parking_lot::Mutex::new(input),
             })
             .await
-            .unwrap();
+            .must();
         inject
             .try_send(rustrtc::media::MediaSample::Audio(
                 rustrtc::media::AudioFrame {
@@ -7685,11 +7705,11 @@ fn media_legs_forward_on_the_configured_runtime() {
                     ..Default::default()
                 },
             ))
-            .unwrap();
+            .must();
         assert_eq!(
             stall_rx
                 .recv_timeout(Duration::from_millis(500))
-                .expect("paced RTP must continue while the SIP worker is blocked"),
+                .must(),
             0xa5
         );
         bridge.close();
@@ -7697,7 +7717,7 @@ fn media_legs_forward_on_the_configured_runtime() {
             peer.stop().await;
         }
     }))
-    .unwrap();
+    .must();
 }
 
 /// Regression (field 2026-12-09, call u9au4ifmda8ponobmn1l): concurrent
@@ -7770,11 +7790,11 @@ async fn relay_arm_failure_arms_short_media_watchdog() {
     let mut mb = MediaBridge::new("relay-arm-grace-test");
     for (side, name) in [(crate::media::media_bridge::LegSide::A, "caller"),
                          (crate::media::media_bridge::LegSide::B, "callee")] {
-        let local = LegInner::new(name, &LegConfig::rtp_pcmu(), None).unwrap();
-        let remote = LegInner::new(format!("remote-{name}"), &LegConfig::rtp_pcmu(), None).unwrap();
-        let offer = local.create_offer().await.unwrap();
-        let answer = remote.answer(&offer).await.unwrap();
-        local.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.unwrap();
+        let local = LegInner::new(name, &LegConfig::rtp_pcmu(), None).must();
+        let remote = LegInner::new(format!("remote-{name}"), &LegConfig::rtp_pcmu(), None).must();
+        let offer = local.create_offer().await.must();
+        let answer = remote.answer(&offer).await.must();
+        local.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.must();
         remote.stop();
         mb.replace_leg(side, local).await;
     }
@@ -7790,7 +7810,7 @@ async fn relay_arm_failure_arms_short_media_watchdog() {
         };
         session
             .legs
-            .set_media_leg(&id, mb.leg_for_id(&media_leg_id).unwrap());
+            .set_media_leg(&id, mb.leg_for_id(&media_leg_id).must());
         session.update_leg_state(&id, LegState::Connected);
     }
     session.media.bridge = Some(mb);

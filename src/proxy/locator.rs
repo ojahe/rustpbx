@@ -1749,6 +1749,30 @@ pub async fn create_locator_with_migrate(
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use rsipstack::sip::HostWithPort;
     use rsipstack::sip::transport::Transport;
@@ -1799,21 +1823,21 @@ mod tests {
     fn test_invalid_host_fallback_extracts_params() {
         let uri: rsipstack::sip::Uri = "sip:qn27nogk@2kbkhn3beiif.invalid;transport=ws;ob"
             .try_into()
-            .unwrap();
-        let fb = invalid_host_fallback(&uri).expect("should produce fallback");
+            .must();
+        let fb = invalid_host_fallback(&uri).must();
         assert_eq!(fb.user, "qn27nogk");
         assert_eq!(fb.host, "2kbkhn3beiif.invalid");
     }
 
     #[test]
     fn test_invalid_host_fallback_returns_none_for_non_invalid() {
-        let uri: rsipstack::sip::Uri = "sip:alice@pbx.example.com".try_into().unwrap();
+        let uri: rsipstack::sip::Uri = "sip:alice@pbx.example.com".try_into().must();
         assert!(invalid_host_fallback(&uri).is_none());
     }
 
     #[test]
     fn test_invalid_host_fallback_returns_none_for_no_user() {
-        let uri: rsipstack::sip::Uri = "sip:@2kbkhn3beiif.invalid".try_into().unwrap();
+        let uri: rsipstack::sip::Uri = "sip:@2kbkhn3beiif.invalid".try_into().must();
         assert!(invalid_host_fallback(&uri).is_none());
     }
 
@@ -1835,38 +1859,38 @@ mod tests {
         // Same user+host, different params → match
         let aor: rsipstack::sip::Uri = "sip:qn27nogk@2kbkhn3beiif.invalid;transport=ws"
             .try_into()
-            .unwrap();
+            .must();
         assert!(fb.matches_aor(&aor));
 
         // Different user → no match
         let aor2: rsipstack::sip::Uri = "sip:other@2kbkhn3beiif.invalid;transport=ws"
             .try_into()
-            .unwrap();
+            .must();
         assert!(!fb.matches_aor(&aor2));
 
         // Different host → no match
         let aor3: rsipstack::sip::Uri = "sip:qn27nogk@other.invalid;transport=ws"
             .try_into()
-            .unwrap();
+            .must();
         assert!(!fb.matches_aor(&aor3));
     }
 
     #[tokio::test]
     async fn memory_locator_orders_by_last_modified() {
         let locator = MemoryLocator::new();
-        let uri: rsipstack::sip::Uri = "sip:alice@rustpbx.com".try_into().unwrap();
+        let uri: rsipstack::sip::Uri = "sip:alice@rustpbx.com".try_into().must();
 
         let now = Instant::now();
         let older = now - Duration::from_secs(120);
 
         let destination_primary = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("127.0.0.1:5060").unwrap(),
+            addr: HostWithPort::try_from("127.0.0.1:5060").must(),
         };
 
         let destination_secondary = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("127.0.0.1:5070").unwrap(),
+            addr: HostWithPort::try_from("127.0.0.1:5070").must(),
         };
 
         locator
@@ -1883,7 +1907,7 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         locator
             .register(
@@ -1899,9 +1923,9 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
-        let locations = locator.lookup(&uri).await.unwrap();
+        let locations = locator.lookup(&uri).await.must();
         assert_eq!(locations.len(), 2);
         assert_eq!(locations[0].instance_id.as_deref(), Some("primary"));
         assert_eq!(locations[1].instance_id.as_deref(), Some("secondary"));
@@ -1913,7 +1937,7 @@ mod tests {
 
         let addr: SipAddr = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("127.0.0.1:5060").unwrap(),
+            addr: HostWithPort::try_from("127.0.0.1:5060").must(),
         };
         // Two identities share ONE connection (a seat browser + a plain user
         // behind the same NAT address). The seat's 1001 binding is
@@ -1924,7 +1948,7 @@ mod tests {
                 "1001",
                 Some("rustpbx.com"),
                 Location {
-                    aor: "sip:1001@rustpbx.com".try_into().unwrap(),
+                    aor: "sip:1001@rustpbx.com".try_into().must(),
                     expires: 3600,
                     destination: Some(addr.clone()),
                     instance_id: Some("seat".to_string()),
@@ -1932,31 +1956,31 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
         locator
             .register(
                 "1002",
                 Some("rustpbx.com"),
                 Location {
-                    aor: "sip:1002@rustpbx.com".try_into().unwrap(),
+                    aor: "sip:1002@rustpbx.com".try_into().must(),
                     expires: 3600,
                     destination: Some(addr.clone()),
                     ..Default::default()
                 },
             )
             .await
-            .unwrap();
+            .must();
         // The same user also has a binding on a DIFFERENT connection (mobile).
         let other_addr: SipAddr = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("127.0.0.1:6060").unwrap(),
+            addr: HostWithPort::try_from("127.0.0.1:6060").must(),
         };
         locator
             .register(
                 "1001",
                 Some("rustpbx.com"),
                 Location {
-                    aor: "sip:1001@rustpbx.com".try_into().unwrap(),
+                    aor: "sip:1001@rustpbx.com".try_into().must(),
                     expires: 3600,
                     destination: Some(other_addr),
                     instance_id: Some("mobile".to_string()),
@@ -1964,7 +1988,7 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         // Strict goodbye for 1001 on the confirmed-dead connection: exactly
         // one binding goes — the seat's, not the sibling identity's, not the
@@ -1972,41 +1996,41 @@ mod tests {
         let removed = locator
             .unregister_user_with_address_now("1001", &addr)
             .await
-            .unwrap()
-            .expect("the seat binding should be removed");
+            .must()
+            .must();
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0].aor.user().unwrap_or(""), "1001");
 
         // Sibling identity on the same connection survives.
         let sibling = locator
-            .lookup(&"sip:1002@rustpbx.com".try_into().expect("invalid uri"))
+            .lookup(&"sip:1002@rustpbx.com".try_into().must())
             .await
-            .unwrap();
+            .must();
         assert_eq!(sibling.len(), 1);
         // Same user on a different connection survives.
         let mobile = locator
-            .lookup(&"sip:1001@rustpbx.com".try_into().expect("invalid uri"))
+            .lookup(&"sip:1001@rustpbx.com".try_into().must())
             .await
-            .unwrap();
+            .must();
         assert_eq!(mobile.len(), 1);
 
         // Unknown user removes nothing.
         let none = locator
             .unregister_user_with_address_now("nobody", &addr)
             .await
-            .unwrap();
+            .must();
         assert!(none.is_none());
     }
 
     #[tokio::test]
     async fn memory_locator_matches_localhost_alias() {
         let locator = MemoryLocator::new();
-        let registered_uri: rsipstack::sip::Uri = "sip:alice@192.168.3.181".try_into().unwrap();
-        let lookup_uri: rsipstack::sip::Uri = "sip:alice@localhost".try_into().unwrap();
+        let registered_uri: rsipstack::sip::Uri = "sip:alice@192.168.3.181".try_into().must();
+        let lookup_uri: rsipstack::sip::Uri = "sip:alice@localhost".try_into().must();
 
         let destination = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("192.168.3.181:5060").unwrap(),
+            addr: HostWithPort::try_from("192.168.3.181:5060").must(),
         };
 
         locator
@@ -2023,9 +2047,9 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
-        let locations = locator.lookup(&lookup_uri).await.unwrap();
+        let locations = locator.lookup(&lookup_uri).await.must();
         assert_eq!(locations.len(), 1);
         assert_eq!(locations[0].aor.to_string(), registered_uri.to_string());
     }
@@ -2077,8 +2101,8 @@ mod tests {
         }));
 
         let registered_uri: rsipstack::sip::Uri =
-            "sip:alice@my-special-realm.com".try_into().unwrap();
-        let lookup_uri: rsipstack::sip::Uri = "sip:alice@localhost".try_into().unwrap();
+            "sip:alice@my-special-realm.com".try_into().must();
+        let lookup_uri: rsipstack::sip::Uri = "sip:alice@localhost".try_into().must();
 
         locator
             .register(
@@ -2091,9 +2115,9 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
-        let locations = locator.lookup(&lookup_uri).await.unwrap();
+        let locations = locator.lookup(&lookup_uri).await.must();
         assert_eq!(locations.len(), 1);
     }
 
@@ -2101,10 +2125,10 @@ mod tests {
     async fn test_uri_matches_relaxed() {
         let locator = MemoryLocator::new();
         let registered_uri: rsipstack::sip::Uri =
-            "sip:3sf0hatf@eee3se8lru7o.invalid".try_into().unwrap();
+            "sip:3sf0hatf@eee3se8lru7o.invalid".try_into().must();
         let lookup_uri: rsipstack::sip::Uri = "sip:3sf0hatf@eee3se8lru7o.invalid;transport=ws"
             .try_into()
-            .unwrap();
+            .must();
 
         locator
             .register(
@@ -2118,14 +2142,14 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
-        let locations = locator.lookup(&lookup_uri).await.unwrap();
+        let locations = locator.lookup(&lookup_uri).await.must();
         assert_eq!(locations.len(), 1);
 
         let lookup_uri_no_transport: rsipstack::sip::Uri =
-            "sip:3sf0hatf@eee3se8lru7o.invalid".try_into().unwrap();
-        let locations = locator.lookup(&lookup_uri_no_transport).await.unwrap();
+            "sip:3sf0hatf@eee3se8lru7o.invalid".try_into().must();
+        let locations = locator.lookup(&lookup_uri_no_transport).await.must();
         assert_eq!(locations.len(), 1);
     }
 
@@ -2136,14 +2160,14 @@ mod tests {
         // Lookup with .invalid should find the registration by username.
         let locator = MemoryLocator::new();
         let registered_uri: rsipstack::sip::Uri =
-            "sip:test_user@real-domain.com".try_into().unwrap();
+            "sip:test_user@real-domain.com".try_into().must();
         let lookup_uri: rsipstack::sip::Uri = "sip:test_user@abcdef123456.invalid;transport=ws"
             .try_into()
-            .unwrap();
+            .must();
 
         let destination = SipAddr {
             r#type: Some(Transport::Ws),
-            addr: HostWithPort::try_from("192.168.1.100:5060").unwrap(),
+            addr: HostWithPort::try_from("192.168.1.100:5060").must(),
         };
 
         locator
@@ -2159,9 +2183,9 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
-        let locations = locator.lookup(&lookup_uri).await.unwrap();
+        let locations = locator.lookup(&lookup_uri).await.must();
         assert_eq!(
             locations.len(),
             1,
@@ -2178,18 +2202,18 @@ mod tests {
     async fn dialog_target_locator_routes_registered_aor_via_home_proxy() {
         let locator = MemoryLocator::new();
         let registered_aor: rsipstack::sip::Uri =
-            "sip:line@example.com;transport=ws".try_into().unwrap();
+            "sip:line@example.com;transport=ws".try_into().must();
         let target_uri: rsipstack::sip::Uri =
-            "sip:line@example.com:80;transport=ws".try_into().unwrap();
+            "sip:line@example.com:80;transport=ws".try_into().must();
 
         let destination = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("192.168.1.10:5060").unwrap(),
+            addr: HostWithPort::try_from("192.168.1.10:5060").must(),
         };
 
         let home_proxy = SipAddr {
             r#type: Some(Transport::Tcp),
-            addr: HostWithPort::try_from("10.0.0.1:5060").unwrap(),
+            addr: HostWithPort::try_from("10.0.0.1:5060").must(),
         };
 
         locator
@@ -2199,7 +2223,7 @@ mod tests {
                 Location {
                     aor: "sip:browser@random.invalid;transport=ws"
                         .try_into()
-                        .unwrap(),
+                        .must(),
                     expires: 3600,
                     destination: Some(destination.clone()),
                     home_proxy: Some(home_proxy.clone()),
@@ -2209,10 +2233,10 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         let target_locator = DialogTargetLocator::new(Arc::new(Box::new(locator)), vec![], true, None);
-        let result = target_locator.locate(&target_uri).await.unwrap();
+        let result = target_locator.locate(&target_uri).await.must();
         assert_eq!(
             result, home_proxy,
             "DialogTargetLocator should route registered AOR via home_proxy"
@@ -2224,10 +2248,10 @@ mod tests {
         let locator = MemoryLocator::new();
         let gruu_uri: rsipstack::sip::Uri = format!("sip:gruu-user{}{}", "@", "example.test")
             .try_into()
-            .unwrap();
+            .must();
         let destination = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("192.168.1.20:5060").unwrap(),
+            addr: HostWithPort::try_from("192.168.1.20:5060").must(),
         };
 
         locator
@@ -2237,11 +2261,11 @@ mod tests {
                 Location {
                     aor: format!("sip:contact{}{}", "@", "device.test")
                         .try_into()
-                        .unwrap(),
+                        .must(),
                     registered_aor: Some(
                         format!("sip:gruu-user{}{}", "@", "canonical.test")
                             .try_into()
-                            .unwrap(),
+                            .must(),
                     ),
                     destination: Some(destination.clone()),
                     gruu: Some(gruu_uri.to_string()),
@@ -2250,10 +2274,10 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         let target_locator = DialogTargetLocator::new(Arc::new(Box::new(locator)), vec![], false, None);
-        let result = target_locator.locate(&gruu_uri).await.unwrap();
+        let result = target_locator.locate(&gruu_uri).await.must();
 
         assert_eq!(result, destination);
     }
@@ -2268,20 +2292,20 @@ mod tests {
         let locator = MemoryLocator::new();
 
         // Canonical AoR + the .invalid WebRTC contact
-        let registered_aor: rsipstack::sip::Uri = "sip:bob@rustpbx.com".try_into().unwrap();
+        let registered_aor: rsipstack::sip::Uri = "sip:bob@rustpbx.com".try_into().must();
         let contact_uri: rsipstack::sip::Uri =
-            "sip:bob@7s8f2k.invalid;transport=ws".try_into().unwrap();
+            "sip:bob@7s8f2k.invalid;transport=ws".try_into().must();
 
         // WebSocket connection private to Node A (not reachable from Node B)
         let ws_destination = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: HostWithPort::try_from("198.51.100.10:51234").unwrap(),
+            addr: HostWithPort::try_from("198.51.100.10:51234").must(),
         };
 
         // Node A's advertised SIP address (home_proxy, remote)
         let home_proxy = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("10.0.0.5:5060").unwrap(),
+            addr: HostWithPort::try_from("10.0.0.5:5060").must(),
         };
 
         locator
@@ -2301,19 +2325,19 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         // DialogTargetLocator running on Node B (local_addrs = Node B),
         // cluster enabled. Node A's home_proxy is NOT in local_addrs.
         let node_b = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("10.0.0.6:5060").unwrap(),
+            addr: HostWithPort::try_from("10.0.0.6:5060").must(),
         };
         let target_locator =
             DialogTargetLocator::new(Arc::new(Box::new(locator)), vec![node_b], true, None);
 
         // The BYE Request-URI is the .invalid contact
-        let result = target_locator.locate(&contact_uri).await.unwrap();
+        let result = target_locator.locate(&contact_uri).await.must();
         assert_eq!(
             result, home_proxy,
             "DialogTargetLocator must route .invalid contact to remote home_proxy in cluster, \
@@ -2334,16 +2358,16 @@ mod tests {
         // merge marker. With the deterministic cluster identity passed in,
         // the local decision wins and the registered destination is returned.
         let locator = MemoryLocator::new();
-        let registered_aor: rsipstack::sip::Uri = "sip:1002@192.168.3.9".try_into().unwrap();
-        let contact: rsipstack::sip::Uri = "sip:1002@192.168.3.51:42151".try_into().unwrap();
+        let registered_aor: rsipstack::sip::Uri = "sip:1002@192.168.3.9".try_into().must();
+        let contact: rsipstack::sip::Uri = "sip:1002@192.168.3.51:42151".try_into().must();
 
         let destination = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("192.168.3.51:42151").unwrap(),
+            addr: HostWithPort::try_from("192.168.3.51:42151").must(),
         };
         let cluster_self_addr = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("192.168.3.51:35061").unwrap(),
+            addr: HostWithPort::try_from("192.168.3.51:35061").must(),
         };
 
         locator
@@ -2361,13 +2385,13 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         // Wildcard listener — the interface IP (192.168.3.51) is NOT in the
         // list; the cluster identity must decide locality instead.
         let local_addrs = vec![SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("0.0.0.0:35061").unwrap(),
+            addr: HostWithPort::try_from("0.0.0.0:35061").must(),
         }];
         let target_locator = DialogTargetLocator::new(
             Arc::new(Box::new(locator)),
@@ -2377,7 +2401,7 @@ mod tests {
         );
 
         // The relayed UPDATE's Request-URI is the registered contact form.
-        let result = target_locator.locate(&contact).await.unwrap();
+        let result = target_locator.locate(&contact).await.must();
         assert_eq!(
             result, destination,
             "own registration must resolve to the endpoint destination, not loop via home_proxy"
@@ -2390,15 +2414,15 @@ mod tests {
         // must route via home_proxy with NO host requirement. This is the original
         // cluster-forwarding path and must not be broken by the .invalid changes.
         let locator = MemoryLocator::new();
-        let canonical_aor: rsipstack::sip::Uri = "sip:alice@rustpbx.com".try_into().unwrap();
+        let canonical_aor: rsipstack::sip::Uri = "sip:alice@rustpbx.com".try_into().must();
 
         let destination = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: HostWithPort::try_from("198.51.100.10:51234").unwrap(),
+            addr: HostWithPort::try_from("198.51.100.10:51234").must(),
         };
         let home_proxy = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("10.0.0.5:5060").unwrap(),
+            addr: HostWithPort::try_from("10.0.0.5:5060").must(),
         };
 
         locator
@@ -2416,18 +2440,18 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         // Node B (local); home_proxy 10.0.0.5 is remote.
         let node_b = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("10.0.0.6:5060").unwrap(),
+            addr: HostWithPort::try_from("10.0.0.6:5060").must(),
         };
         let target_locator =
             DialogTargetLocator::new(Arc::new(Box::new(locator)), vec![node_b], true, None);
 
         // Lookup by canonical AoR — uri.host (rustpbx.com) != home_proxy.addr.
-        let result = target_locator.locate(&canonical_aor).await.unwrap();
+        let result = target_locator.locate(&canonical_aor).await.must();
         assert_eq!(
             result, home_proxy,
             "canonical AoR exact match must route via home_proxy regardless of uri host"
@@ -2442,15 +2466,15 @@ mod tests {
         // node's private WS destination.
         let locator = MemoryLocator::new();
         let contact_uri: rsipstack::sip::Uri =
-            "sip:bob@9x2k4j.invalid;transport=ws".try_into().unwrap();
+            "sip:bob@9x2k4j.invalid;transport=ws".try_into().must();
 
         let ws_destination = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: HostWithPort::try_from("198.51.100.10:51234").unwrap(),
+            addr: HostWithPort::try_from("198.51.100.10:51234").must(),
         };
         let home_proxy = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("10.0.0.5:5060").unwrap(),
+            addr: HostWithPort::try_from("10.0.0.5:5060").must(),
         };
 
         locator
@@ -2470,16 +2494,16 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         let node_b = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("10.0.0.6:5060").unwrap(),
+            addr: HostWithPort::try_from("10.0.0.6:5060").must(),
         };
         let target_locator =
             DialogTargetLocator::new(Arc::new(Box::new(locator)), vec![node_b], true, None);
 
-        let result = target_locator.locate(&contact_uri).await.unwrap();
+        let result = target_locator.locate(&contact_uri).await.must();
         assert_eq!(
             result, home_proxy,
             "fallback must route to remote home_proxy, never leak the remote WS destination"
@@ -2489,16 +2513,16 @@ mod tests {
     #[tokio::test]
     async fn dialog_target_locator_routes_local_registered_aor_to_destination() {
         let locator = MemoryLocator::new();
-        let uri: rsipstack::sip::Uri = "sip:alice@pbx.rustpbx.com".try_into().unwrap();
+        let uri: rsipstack::sip::Uri = "sip:alice@pbx.rustpbx.com".try_into().must();
 
         let destination = SipAddr {
             r#type: Some(Transport::Ws),
-            addr: HostWithPort::try_from("127.0.0.1:63255").unwrap(),
+            addr: HostWithPort::try_from("127.0.0.1:63255").must(),
         };
 
         let home_proxy = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("10.0.0.1:5060").unwrap(),
+            addr: HostWithPort::try_from("10.0.0.1:5060").must(),
         };
 
         locator
@@ -2506,7 +2530,7 @@ mod tests {
                 "alice",
                 Some("pbx.rustpbx.com"),
                 Location {
-                    aor: "sip:abc@invalid.invalid;transport=ws".try_into().unwrap(),
+                    aor: "sip:abc@invalid.invalid;transport=ws".try_into().must(),
                     expires: 3600,
                     destination: Some(destination.clone()),
                     home_proxy: Some(home_proxy.clone()),
@@ -2516,11 +2540,11 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         let target_locator =
             DialogTargetLocator::new(Arc::new(Box::new(locator)), vec![home_proxy], false, None);
-        let result = target_locator.locate(&uri).await.unwrap();
+        let result = target_locator.locate(&uri).await.must();
         assert_eq!(
             result, destination,
             "local registered AOR should be delivered to the stored device/WS destination"
@@ -2530,17 +2554,17 @@ mod tests {
     #[tokio::test]
     async fn dialog_target_locator_keeps_contact_destination_for_non_registered_aor() {
         let locator = MemoryLocator::new();
-        let uri: rsipstack::sip::Uri = "sip:alice@rustpbx.com".try_into().unwrap();
-        let registered_aor: rsipstack::sip::Uri = "sip:alice@pbx.rustpbx.com".try_into().unwrap();
+        let uri: rsipstack::sip::Uri = "sip:alice@rustpbx.com".try_into().must();
+        let registered_aor: rsipstack::sip::Uri = "sip:alice@pbx.rustpbx.com".try_into().must();
 
         let destination = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("192.168.1.10:5060").unwrap(),
+            addr: HostWithPort::try_from("192.168.1.10:5060").must(),
         };
 
         let home_proxy = SipAddr {
             r#type: Some(Transport::Tcp),
-            addr: HostWithPort::try_from("10.0.0.1:5060").unwrap(),
+            addr: HostWithPort::try_from("10.0.0.1:5060").must(),
         };
 
         locator
@@ -2558,10 +2582,10 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         let target_locator = DialogTargetLocator::new(Arc::new(Box::new(locator)), vec![], false, None);
-        let result = target_locator.locate(&uri).await.unwrap();
+        let result = target_locator.locate(&uri).await.must();
         assert_eq!(
             result, destination,
             "DialogTargetLocator should keep contact destination when URI is not registered AOR"
@@ -2583,14 +2607,14 @@ mod tests {
 
         let contact: rsipstack::sip::Uri = "sip:alice@192.168.1.50:60558;transport=wss"
             .try_into()
-            .unwrap();
+            .must();
         let old_flow = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: "198.51.100.10:21760".try_into().unwrap(),
+            addr: "198.51.100.10:21760".try_into().must(),
         };
         let new_flow = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: "198.51.100.10:31760".try_into().unwrap(),
+            addr: "198.51.100.10:31760".try_into().must(),
         };
         let locator: Arc<Box<dyn Locator>> = Arc::new(Box::new(MemoryLocator::new()));
         // Another terminal for this account must never receive this dialog's BYE.
@@ -2601,11 +2625,11 @@ mod tests {
                 Location {
                     aor: "sip:alice@192.168.1.50:60559;transport=wss"
                         .try_into()
-                        .unwrap(),
-                    registered_aor: Some("sip:alice@example.com".try_into().unwrap()),
+                        .must(),
+                    registered_aor: Some("sip:alice@example.com".try_into().must()),
                     destination: Some(SipAddr {
                         r#type: Some(Transport::Wss),
-                        addr: "198.51.100.10:41760".try_into().unwrap(),
+                        addr: "198.51.100.10:41760".try_into().must(),
                     }),
                     expires: 3600,
                     last_modified: Some(Instant::now()),
@@ -2613,7 +2637,7 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
         let cancel = CancellationToken::new();
         let endpoint = Arc::new(
             rsipstack::EndpointBuilder::new()
@@ -2657,7 +2681,7 @@ mod tests {
                     Some(flow_token.clone()),
                 )
                 .await
-                .unwrap(),
+                .must(),
             );
             endpoint
                 .inner
@@ -2676,7 +2700,7 @@ mod tests {
                         continue;
                     }
                     if request.method == Method::Bye {
-                        bye_tx.send((peer_flow.clone(), request.clone())).unwrap();
+                        bye_tx.send((peer_flow.clone(), request.clone())).must();
                     }
                     let mut headers: Vec<_> = request
                         .headers
@@ -2692,7 +2716,7 @@ mod tests {
                         })
                         .cloned()
                         .collect();
-                    let to = request.to_header().unwrap().value();
+                    let to = request.to_header().must().value();
                     headers.push(Header::To(if request.method == Method::Invite {
                         format!("{to};tag=phone").into()
                     } else {
@@ -2716,7 +2740,7 @@ mod tests {
                             peer_connection.clone(),
                             peer_flow.clone(),
                         ))
-                        .unwrap();
+                        .must();
                 }
             }));
             locator
@@ -2725,7 +2749,7 @@ mod tests {
                     Some("example.com"),
                     Location {
                         aor: contact.clone(),
-                        registered_aor: Some("sip:alice@example.com".try_into().unwrap()),
+                        registered_aor: Some("sip:alice@example.com".try_into().must()),
                         destination: Some(flow.clone()),
                         expires: 3600,
                         last_modified: Some(Instant::now()),
@@ -2733,15 +2757,15 @@ mod tests {
                     },
                 )
                 .await
-                .unwrap();
+                .must();
             if flow == &old_flow {
                 let established = tokio::time::timeout(
                     Duration::from_secs(2),
                     dialogs.do_invite(
                         InviteOption {
-                            caller: "sip:pbx@127.0.0.1:5060".try_into().unwrap(),
-                            callee: "sip:alice@example.com".try_into().unwrap(),
-                            contact: "sip:pbx@127.0.0.1:5060".try_into().unwrap(),
+                            caller: "sip:pbx@127.0.0.1:5060".try_into().must(),
+                            callee: "sip:alice@example.com".try_into().must(),
+                            contact: "sip:pbx@127.0.0.1:5060".try_into().must(),
                             destination: Some(old_flow.clone()),
                             call_id: Some("wss-reconnect-server-bye".into()),
                             ..Default::default()
@@ -2750,14 +2774,14 @@ mod tests {
                     ),
                 )
                 .await
-                .expect("INVITE must finish on the original flow")
-                .unwrap();
-                assert_eq!(established.1.unwrap().status_code, StatusCode::OK);
+                .must()
+                .must();
+                assert_eq!(established.1.must().status_code, StatusCode::OK);
                 dialog = Some(Dialog::Invite(established.0));
                 old_token = Some(flow_token);
             }
         }
-        let result = tokio::time::timeout(Duration::from_secs(2), dialog.unwrap().hangup()).await;
+        let result = tokio::time::timeout(Duration::from_secs(2), dialog.must().hangup()).await;
         let received = bye_rx.try_recv();
         cancel.cancel();
         serving.abort();
@@ -2768,8 +2792,8 @@ mod tests {
             result.is_ok(),
             "BYE must finish over the replacement flow instead of dialing the stale peer address"
         );
-        result.unwrap().unwrap();
-        let (destination, bye) = received.expect("the reconnected phone must receive BYE");
+        result.must().must();
+        let (destination, bye) = received.must();
         assert_eq!(destination, new_flow);
         assert_eq!(
             bye.uri, contact,
@@ -2781,12 +2805,12 @@ mod tests {
     async fn dialog_target_locator_does_not_replace_an_unregistered_explicit_contact() {
         let locator = MemoryLocator::new();
         let registered_contact: rsipstack::sip::Uri =
-            "sip:caller@192.168.2.3:62106".try_into().unwrap();
-        let dialog_contact: rsipstack::sip::Uri = "sip:caller@127.0.0.1:5061".try_into().unwrap();
+            "sip:caller@192.168.2.3:62106".try_into().must();
+        let dialog_contact: rsipstack::sip::Uri = "sip:caller@127.0.0.1:5061".try_into().must();
 
         let registered_destination = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("192.168.2.3:62106").unwrap(),
+            addr: HostWithPort::try_from("192.168.2.3:62106").must(),
         };
 
         locator
@@ -2795,7 +2819,7 @@ mod tests {
                 Some("localhost"),
                 Location {
                     aor: registered_contact,
-                    registered_aor: Some("sip:caller@localhost".try_into().unwrap()),
+                    registered_aor: Some("sip:caller@localhost".try_into().must()),
                     expires: 3600,
                     destination: Some(registered_destination),
                     last_modified: Some(Instant::now()),
@@ -2803,14 +2827,14 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         let target_locator = DialogTargetLocator::new(Arc::new(Box::new(locator)), vec![], false, None);
-        let result = target_locator.locate(&dialog_contact).await.unwrap();
+        let result = target_locator.locate(&dialog_contact).await.must();
 
         assert_eq!(
             result,
-            SipAddr::try_from(&dialog_contact).unwrap(),
+            SipAddr::try_from(&dialog_contact).must(),
             "an explicit Contact must not be replaced by another registration for the same user"
         );
     }
@@ -2820,13 +2844,13 @@ mod tests {
         let locator = MemoryLocator::new();
         let exact_contact: rsipstack::sip::Uri = "sip:Line@192.168.1.10:5060;transport=tcp"
             .try_into()
-            .unwrap();
+            .must();
         let other_contact: rsipstack::sip::Uri = "sip:line@192.168.1.10:5060;transport=tcp"
             .try_into()
-            .unwrap();
+            .must();
         let exact_destination = SipAddr {
             r#type: Some(Transport::Tcp),
-            addr: HostWithPort::try_from("192.168.1.11:5060").unwrap(),
+            addr: HostWithPort::try_from("192.168.1.11:5060").must(),
         };
 
         locator
@@ -2842,7 +2866,7 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
         locator
             .register(
                 "line",
@@ -2852,17 +2876,17 @@ mod tests {
                     expires: 3600,
                     destination: Some(SipAddr {
                         r#type: Some(Transport::Tcp),
-                        addr: HostWithPort::try_from("192.168.1.12:5060").unwrap(),
+                        addr: HostWithPort::try_from("192.168.1.12:5060").must(),
                     }),
                     last_modified: Some(Instant::now()),
                     ..Default::default()
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         let target_locator = DialogTargetLocator::new(Arc::new(Box::new(locator)), vec![], false, None);
-        let result = target_locator.locate(&exact_contact).await.unwrap();
+        let result = target_locator.locate(&exact_contact).await.must();
 
         assert_eq!(
             result, exact_destination,
@@ -2873,16 +2897,16 @@ mod tests {
     #[test]
     fn sort_locations_prefers_home_proxy_binding() {
         let now = Instant::now();
-        let aor: rsipstack::sip::Uri = "sip:alice@rustpbx.com".try_into().unwrap();
+        let aor: rsipstack::sip::Uri = "sip:alice@rustpbx.com".try_into().must();
 
         let destination = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("192.168.1.10:5060").unwrap(),
+            addr: HostWithPort::try_from("192.168.1.10:5060").must(),
         };
 
         let home_proxy = SipAddr {
             r#type: Some(Transport::Tcp),
-            addr: HostWithPort::try_from("10.0.0.1:5060").unwrap(),
+            addr: HostWithPort::try_from("10.0.0.1:5060").must(),
         };
 
         let with_home_proxy = Location {
@@ -2911,11 +2935,11 @@ mod tests {
     #[tokio::test]
     async fn dialog_target_locator_fallback_to_destination() {
         let locator = MemoryLocator::new();
-        let uri: rsipstack::sip::Uri = "sip:bob@rustpbx.com".try_into().unwrap();
+        let uri: rsipstack::sip::Uri = "sip:bob@rustpbx.com".try_into().must();
 
         let destination = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: HostWithPort::try_from("192.168.1.20:5060").unwrap(),
+            addr: HostWithPort::try_from("192.168.1.20:5060").must(),
         };
 
         locator
@@ -2932,10 +2956,10 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         let target_locator = DialogTargetLocator::new(Arc::new(Box::new(locator)), vec![], false, None);
-        let result = target_locator.locate(&uri).await.unwrap();
+        let result = target_locator.locate(&uri).await.must();
         assert_eq!(
             result, destination,
             "DialogTargetLocator should fallback to destination when home_proxy is absent"
@@ -2950,10 +2974,10 @@ mod tests {
         // First registration: old AoR + old destination
         let old_aor: rsipstack::sip::Uri = "sip:olduser@oldhost.invalid;transport=ws"
             .try_into()
-            .unwrap();
+            .must();
         let old_dest = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: HostWithPort::try_from("192.168.1.100:443").unwrap(),
+            addr: HostWithPort::try_from("192.168.1.100:443").must(),
         };
         locator
             .register(
@@ -2970,15 +2994,15 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         // Second registration: new AoR (different user@host) but same instance_id
         let new_aor: rsipstack::sip::Uri = "sip:newuser@newhost.invalid;transport=ws"
             .try_into()
-            .unwrap();
+            .must();
         let new_dest = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: HostWithPort::try_from("10.0.0.1:8443").unwrap(),
+            addr: HostWithPort::try_from("10.0.0.1:8443").must(),
         };
         locator
             .register(
@@ -2995,10 +3019,10 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         // Lookup with old AoR must find the old location with updated destination
-        let locations = locator.lookup(&old_aor).await.unwrap();
+        let locations = locator.lookup(&old_aor).await.must();
         assert_eq!(locations.len(), 1, "old AoR must still resolve");
         assert_eq!(
             locations[0]
@@ -3010,7 +3034,7 @@ mod tests {
         );
 
         // Lookup with new AoR must also succeed
-        let locations_new = locator.lookup(&new_aor).await.unwrap();
+        let locations_new = locator.lookup(&new_aor).await.must();
         assert_eq!(locations_new.len(), 1, "new AoR must resolve");
         assert_eq!(
             locations_new[0]
@@ -3032,8 +3056,8 @@ mod tests {
         let instance_id = "urn:uuid:grandstream-shared".to_string();
         let realm = Some("pbx.example.com");
 
-        let aor_103: rsipstack::sip::Uri = "sip:103@lan.invalid".try_into().unwrap();
-        let aor_104: rsipstack::sip::Uri = "sip:104@lan.invalid".try_into().unwrap();
+        let aor_103: rsipstack::sip::Uri = "sip:103@lan.invalid".try_into().must();
+        let aor_104: rsipstack::sip::Uri = "sip:104@lan.invalid".try_into().must();
 
         locator
             .register(
@@ -3044,14 +3068,14 @@ mod tests {
                     expires: 120,
                     destination: Some(SipAddr {
                         r#type: Some(Transport::Udp),
-                        addr: HostWithPort::try_from("192.168.10.50:6060").unwrap(),
+                        addr: HostWithPort::try_from("192.168.10.50:6060").must(),
                     }),
                     instance_id: Some(instance_id.clone()),
                     ..Default::default()
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         locator
             .register(
@@ -3062,16 +3086,16 @@ mod tests {
                     expires: 120,
                     destination: Some(SipAddr {
                         r#type: Some(Transport::Udp),
-                        addr: HostWithPort::try_from("192.168.10.50:6062").unwrap(),
+                        addr: HostWithPort::try_from("192.168.10.50:6062").must(),
                     }),
                     instance_id: Some(instance_id.clone()),
                     ..Default::default()
                 },
             )
             .await
-            .unwrap();
+            .must();
 
-        let loc_103 = locator.lookup(&aor_103).await.unwrap();
+        let loc_103 = locator.lookup(&aor_103).await.must();
         assert_eq!(loc_103.len(), 1);
         assert_eq!(
             loc_103[0].destination.as_ref().map(|d| d.addr.to_string()),
@@ -3079,7 +3103,7 @@ mod tests {
             "103 must keep its own destination (no cross-clobber)"
         );
 
-        let loc_104 = locator.lookup(&aor_104).await.unwrap();
+        let loc_104 = locator.lookup(&aor_104).await.must();
         assert_eq!(loc_104.len(), 1);
         assert_eq!(
             loc_104[0].destination.as_ref().map(|d| d.addr.to_string()),
@@ -3095,10 +3119,10 @@ mod tests {
 
         let old_aor: rsipstack::sip::Uri = "sip:olduser@oldhost.invalid;transport=ws"
             .try_into()
-            .unwrap();
+            .must();
         let old_dest = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: HostWithPort::try_from("192.168.1.100:443").unwrap(),
+            addr: HostWithPort::try_from("192.168.1.100:443").must(),
         };
         locator
             .register(
@@ -3115,14 +3139,14 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         let new_aor: rsipstack::sip::Uri = "sip:newuser@newhost.invalid;transport=ws"
             .try_into()
-            .unwrap();
+            .must();
         let new_dest = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: HostWithPort::try_from("10.0.0.1:8443").unwrap(),
+            addr: HostWithPort::try_from("10.0.0.1:8443").must(),
         };
         locator
             .register(
@@ -3139,10 +3163,10 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         // Old entry should have been removed (expired or overwritten) — no match
-        let locations = locator.lookup(&old_aor).await.unwrap();
+        let locations = locator.lookup(&old_aor).await.must();
         assert!(locations.is_empty(), "expired old AoR should not be found");
     }
 
@@ -3152,7 +3176,7 @@ mod tests {
         SipAddr {
             r#type: Some(Transport::Ws),
             addr: HostWithPort {
-                host: "192.0.2.10".try_into().unwrap(),
+                host: "192.0.2.10".try_into().must(),
                 port: Some(port.into()),
             },
         }
@@ -3162,7 +3186,7 @@ mod tests {
         SipAddr {
             r#type: Some(Transport::Udp),
             addr: HostWithPort {
-                host: "198.51.100.1".try_into().unwrap(),
+                host: "198.51.100.1".try_into().must(),
                 port: Some(5060.into()),
             },
         }
@@ -3170,14 +3194,14 @@ mod tests {
 
     fn alice_binding(dest_port: u16, home: Option<SipAddr>) -> Location {
         Location {
-            aor: "sip:alice@pbx.example.com".parse().unwrap(),
+            aor: "sip:alice@pbx.example.com".parse().must(),
             expires: 3600,
             destination: Some(ws_dest(dest_port)),
             transport: Some(Transport::Ws),
             last_modified: Some(Instant::now()),
             registered_username: Some("alice".to_string()),
             registered_realm: Some("pbx.example.com".to_string()),
-            registered_aor: Some("sip:alice@pbx.example.com".parse().unwrap()),
+            registered_aor: Some("sip:alice@pbx.example.com".parse().must()),
             home_proxy: home,
             ..Default::default()
         }
@@ -3206,11 +3230,11 @@ mod tests {
         locator
             .register("alice", realm(), logged_out.clone())
             .await
-            .unwrap();
+            .must();
         locator
             .register("alice", realm(), stale_sibling.clone())
             .await
-            .unwrap();
+            .must();
 
         let offline = locations_without_active_bindings_with_stream_liveness(
             &locator,
@@ -3230,7 +3254,7 @@ mod tests {
             locator
                 .has_active_bindings("alice", realm())
                 .await
-                .unwrap()
+                .must()
         );
     }
 
@@ -3245,11 +3269,11 @@ mod tests {
         locator
             .register("alice", realm(), logged_out.clone())
             .await
-            .unwrap();
+            .must();
         locator
             .register("alice", realm(), live_sibling)
             .await
-            .unwrap();
+            .must();
 
         let offline = locations_without_active_bindings_with_stream_liveness(
             &locator,
@@ -3271,11 +3295,11 @@ mod tests {
         locator
             .register("alice", realm(), logged_out.clone())
             .await
-            .unwrap();
+            .must();
         locator
             .register("alice", realm(), peer_homed)
             .await
-            .unwrap();
+            .must();
 
         let offline = locations_without_active_bindings_with_stream_liveness(
             &locator,
@@ -3297,16 +3321,16 @@ mod tests {
         udp_sibling.transport = Some(Transport::Udp);
         udp_sibling.destination = Some(SipAddr {
             r#type: Some(Transport::Udp),
-            addr: udp_sibling.destination.unwrap().addr,
+            addr: udp_sibling.destination.must().addr,
         });
         locator
             .register("alice", realm(), logged_out.clone())
             .await
-            .unwrap();
+            .must();
         locator
             .register("alice", realm(), udp_sibling)
             .await
-            .unwrap();
+            .must();
 
         let offline = locations_without_active_bindings_with_stream_liveness(
             &locator,
@@ -3336,14 +3360,14 @@ mod tests {
         expired.instance_id = Some("urn:uuid:expired".into());
         expired.expires = 1;
         expired.last_modified = Some(Instant::now() - Duration::from_secs(3600));
-        locator.register("alice", realm(), older).await.unwrap();
-        locator.register("alice", realm(), newer).await.unwrap();
-        locator.register("alice", realm(), expired).await.unwrap();
+        locator.register("alice", realm(), older).await.must();
+        locator.register("alice", realm(), newer).await.must();
+        locator.register("alice", realm(), expired).await.must();
 
         let snapshot = locator
             .lock_active_registrations("alice", realm(), &lock)
             .await
-            .unwrap();
+            .must();
         assert_eq!(snapshot.bindings.len(), 2, "only the live bindings");
         assert!(lock.try_lock().is_err(), "held while the snapshot lives");
         drop(snapshot);
@@ -3357,23 +3381,23 @@ mod tests {
     async fn strict_close_removes_a_fresh_binding_the_grace_keeps() {
         let locator = MemoryLocator::new();
         let fresh = alice_binding(50679, Some(self_home_addr()));
-        locator.register("alice", realm(), fresh).await.unwrap();
+        locator.register("alice", realm(), fresh).await.must();
         let dest = ws_dest(50679);
 
         // Grace-protected: the row was just touched, nothing removed.
-        let kept = locator.unregister_with_address(&dest).await.unwrap();
+        let kept = locator.unregister_with_address(&dest).await.must();
         assert!(kept.is_none(), "the grace spares the fresh row");
-        assert!(locator.lookup(&"sip:alice@pbx.example.com".parse().unwrap()).await.unwrap().len() == 1);
+        assert!(locator.lookup(&"sip:alice@pbx.example.com".parse().must()).await.must().len() == 1);
 
         // Strict: the address has no live connection — freshness cannot
         // belong to a reconnect.
-        let removed = locator.unregister_with_address_now(&dest).await.unwrap();
+        let removed = locator.unregister_with_address_now(&dest).await.must();
         assert_eq!(removed.map(|r| r.len()), Some(1));
         assert!(
             locator
-                .lookup(&"sip:alice@pbx.example.com".parse().unwrap())
+                .lookup(&"sip:alice@pbx.example.com".parse().must())
                 .await
-                .unwrap()
+                .must()
                 .is_empty()
         );
     }

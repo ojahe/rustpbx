@@ -234,6 +234,28 @@ impl Drop for MemorySessionRegistry {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn reg(ttl: Duration) -> Arc<MemorySessionRegistry> {
@@ -252,7 +274,7 @@ mod tests {
         registry
             .register(&SessionInfo::new(call, node))
             .await
-            .unwrap();
+            .must();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -273,7 +295,7 @@ mod tests {
     async fn unregister_removes() {
         let r = reg(Duration::from_secs(3600));
         seed(&r, "a", "node-1").await;
-        r.unregister(&SessionInfo::new("a", "node-1")).await.unwrap();
+        r.unregister(&SessionInfo::new("a", "node-1")).await.must();
         assert_eq!(r.active_count().await, 0);
     }
 
@@ -287,7 +309,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await; // age node-1 rows
         r.heartbeat_node("node-1", &["own1".to_string(), "own2".to_string()])
             .await
-            .unwrap();
+            .must();
 
         assert_eq!(
             r.last_heartbeat_within("node-1", Duration::from_millis(5))
@@ -315,7 +337,7 @@ mod tests {
 
         r.heartbeat_node("node-1", &["live".to_string()])
             .await
-            .unwrap();
+            .must();
 
         assert!(
             r.touched_within("live", Duration::from_millis(50)).await,
@@ -329,7 +351,7 @@ mod tests {
         // Empty live list → nothing refreshed at all.
         r.backdate_for_test("live", Duration::from_millis(200))
             .await;
-        r.heartbeat_node("node-1", &[]).await.unwrap();
+        r.heartbeat_node("node-1", &[]).await.must();
         assert!(!r.touched_within("live", Duration::from_millis(50)).await);
     }
 

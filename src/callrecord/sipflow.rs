@@ -314,6 +314,28 @@ impl Default for SipFlowBuilder {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::config::SipFlowSubdirs;
     use crate::sipflow::backend::local::LocalBackend;
@@ -331,7 +353,7 @@ mod tests {
              Max-Forwards: 70\r\n\
              Content-Length: 0\r\n\r\n"
         );
-        rsipstack::sip::SipMessage::try_from(raw).expect("valid SIP request")
+        rsipstack::sip::SipMessage::try_from(raw).must()
     }
 
     /// flush_count / flush_interval are set high so nothing is persisted
@@ -350,7 +372,7 @@ mod tests {
                 16000,
                 false,
             )
-            .expect("local backend"),
+            .must(),
         )
     }
 
@@ -363,7 +385,7 @@ mod tests {
                 now + chrono::Duration::hours(1),
             )
             .await
-            .expect("query flow")
+            .must()
             .len()
     }
 
@@ -371,7 +393,7 @@ mod tests {
     /// must make every message accepted by the backend visible to readers.
     #[tokio::test]
     async fn sipflow_flush_makes_backend_records_visible() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let backend = test_backend(dir.path());
         let sipflow = SipFlow::new(Some(backend.clone()), Vec::new());
 
@@ -394,8 +416,8 @@ mod tests {
     /// subsequent records directly to the new backend.
     #[tokio::test]
     async fn flush_after_swap_backend_targets_new_backend() {
-        let dir1 = tempfile::tempdir().unwrap();
-        let dir2 = tempfile::tempdir().unwrap();
+        let dir1 = tempfile::tempdir().must();
+        let dir2 = tempfile::tempdir().must();
         let b1 = test_backend(dir1.path());
         let sipflow = SipFlow::new(Some(b1.clone()), Vec::new());
 
@@ -408,7 +430,7 @@ mod tests {
         }
 
         sipflow.flush().await;
-        b1.flush().await.unwrap();
+        b1.flush().await.must();
 
         assert_eq!(query_count(&b1, CALL_ID).await, 1);
         assert_eq!(
@@ -435,7 +457,7 @@ mod tests {
              CSeq: 2631 BYE\r\n\
              Content-Length: 0\r\n\r\n",
         )
-        .expect("valid BYE");
+        .must();
 
         // No transport address (legacy affinity path): dst stays empty
         // instead of degenerating into a wildcard default.
@@ -470,7 +492,7 @@ mod tests {
         let flow_addr = rsipstack::transport::SipAddr {
             r#type: Some(rsipstack::sip::transport::Transport::Wss),
             addr: rsipstack::sip::HostWithPort {
-                host: rsipstack::sip::Host::IpAddr("203.0.113.138".parse().unwrap()),
+                host: rsipstack::sip::Host::IpAddr("203.0.113.138".parse().must()),
                 port: Some(7318.into()),
             },
         };

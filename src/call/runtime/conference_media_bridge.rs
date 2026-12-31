@@ -746,6 +746,28 @@ impl Default for SessionConferenceBridge {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::call::domain::LegId;
     use crate::call::runtime::test_utils::{MockAudioReceiver, MockAudioSender};
@@ -784,7 +806,7 @@ mod tests {
             timestamp: 0,
         })
         .await
-        .unwrap();
+        .must();
 
         // Give it time to process
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
@@ -842,7 +864,7 @@ mod tests {
             timestamp: 0,
         })
         .await
-        .unwrap();
+        .must();
 
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
         cancel.cancel();
@@ -884,7 +906,7 @@ mod tests {
                 timestamp: 0,
             })
             .await
-            .unwrap();
+            .must();
         }
 
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
@@ -896,11 +918,11 @@ mod tests {
 
         // Verify sequence numbers increment
         let seq1 = match &sent[0] {
-            MediaSample::Audio(f) => f.sequence_number.unwrap(),
+            MediaSample::Audio(f) => f.sequence_number.must(),
             _ => panic!("Expected Audio"),
         };
         let seq2 = match &sent[1] {
-            MediaSample::Audio(f) => f.sequence_number.unwrap(),
+            MediaSample::Audio(f) => f.sequence_number.must(),
             _ => panic!("Expected Audio"),
         };
         assert_eq!(
@@ -960,7 +982,7 @@ mod tests {
         conf_mgr
             .create_conference("conf-1".into(), None)
             .await
-            .unwrap();
+            .must();
 
         let leg_id = LegId::new("test-leg");
         let sender = MockAudioSender::new();
@@ -981,7 +1003,7 @@ mod tests {
             "Full-duplex bridge should start successfully"
         );
 
-        let handle = handle.unwrap();
+        let handle = handle.must();
         handle.stop();
     }
 
@@ -1053,7 +1075,7 @@ mod tests {
         // Verify the frame was resampled to 8kHz
         let frame = input_rx
             .try_recv()
-            .expect("Should receive resampled frame from reverse loop");
+            .must();
         assert_eq!(
             frame.sample_rate, 8000,
             "Opus 48kHz PCM should be resampled to mixer rate 8000"
@@ -1093,7 +1115,7 @@ mod tests {
 
         let frame = input_rx
             .try_recv()
-            .expect("Should receive passthrough frame");
+            .must();
         assert_eq!(frame.sample_rate, 8000);
         assert_eq!(frame.samples.len(), 160);
         // Samples should be unchanged
@@ -1134,7 +1156,7 @@ mod tests {
             timestamp: 0,
         })
         .await
-        .unwrap();
+        .must();
 
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
         cancel.cancel();
@@ -1190,7 +1212,7 @@ mod tests {
             timestamp: 0,
         })
         .await
-        .unwrap();
+        .must();
 
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
         cancel.cancel();
@@ -1351,7 +1373,7 @@ mod tests {
         for chunk in tone.chunks(samples_per_frame) {
             tx.send(AudioFrame::new(chunk.to_vec(), MIX_RATE))
                 .await
-                .unwrap();
+                .must();
         }
         tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
         cancel.cancel();
@@ -1421,7 +1443,7 @@ mod tests {
                     timestamp: 0,
                 })
                 .await
-                .unwrap();
+                .must();
             }
         };
 

@@ -303,11 +303,33 @@ pub fn history_info_header(chain: &[DiversionEntry], final_target: Option<&Uri>)
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use rsipstack::sip::{Headers, Method, Version};
 
     fn invite_with(headers: &[(&str, &str)]) -> Request {
-        let uri = rsipstack::sip::uri::parse_uri("sip:bob@example.com").unwrap();
+        let uri = rsipstack::sip::uri::parse_uri("sip:bob@example.com").must();
         let mut req = Request {
             method: Method::Invite,
             uri,
@@ -394,12 +416,12 @@ mod tests {
                 e
             },
         ];
-        let header = diversion_header(&chain).expect("header");
+        let header = diversion_header(&chain).must();
         let value = header.value().to_string();
         assert!(value.contains("<sip:first@example.com>;reason=unconditional;counter=1"));
         assert!(value.contains("<sip:second@example.com>;reason=no-answer;counter=2;privacy=full"));
         // Rendered value parses back into typed entries.
-        let typed = rsipstack::sip::typed::Diversion::parse(&value).unwrap();
+        let typed = rsipstack::sip::typed::Diversion::parse(&value).must();
         assert_eq!(typed.entries.len(), 2);
     }
 
@@ -409,8 +431,8 @@ mod tests {
             "sip:first@example.com",
             Some(DiversionReason::UserBusy),
         )];
-        let target = rsipstack::sip::uri::parse_uri("sip:final@example.com").unwrap();
-        let header = history_info_header(&chain, Some(&target)).expect("header");
+        let target = rsipstack::sip::uri::parse_uri("sip:final@example.com").must();
+        let header = history_info_header(&chain, Some(&target)).must();
         let value = header.value().to_string();
         assert!(value.contains(
             "<sip:first@example.com?Reason=SIP%3Bcause%3D486%3Btext%3D%22Busy%20Here%22>;index=1"
@@ -418,10 +440,10 @@ mod tests {
         assert!(value.contains("<sip:final@example.com>;index=1.1"));
         // Parsed back through the rsipstack typed header.
         let parsed = history_info_header(&chain, Some(&target))
-            .unwrap()
+            .must()
             .value()
             .to_string();
-        let typed = rsipstack::sip::typed::HistoryInfo::parse(&parsed).unwrap();
+        let typed = rsipstack::sip::typed::HistoryInfo::parse(&parsed).must();
         assert_eq!(typed.entries.len(), 2);
         assert_eq!(typed.entries[0].index, "1");
         assert_eq!(typed.entries[1].index, "1.1");
@@ -436,8 +458,8 @@ mod tests {
     #[test]
     fn final_target_deduplicated() {
         let chain = vec![DiversionEntry::new("sip:final@example.com", None)];
-        let target = rsipstack::sip::uri::parse_uri("sip:final@example.com").unwrap();
-        let header = history_info_header(&chain, Some(&target)).expect("header");
+        let target = rsipstack::sip::uri::parse_uri("sip:final@example.com").must();
+        let header = history_info_header(&chain, Some(&target)).must();
         assert!(!header.value().contains("index=1.1"));
     }
 }

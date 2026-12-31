@@ -97,17 +97,39 @@ impl MessageInspector for CapabilityHeadersInspector {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::CapabilityHeadersInspector;
     use rsipstack::sip::SipMessage;
     use rsipstack::transaction::endpoint::MessageInspector;
     use std::sync::{Arc, OnceLock};
 
     fn parse_request(raw: &str) -> SipMessage {
-        SipMessage::try_from(raw).expect("request should parse")
+        SipMessage::try_from(raw).must()
     }
 
     fn parse_response(raw: &str) -> SipMessage {
-        SipMessage::try_from(raw).expect("response should parse")
+        SipMessage::try_from(raw).must()
     }
 
     fn allow_methods(
@@ -116,7 +138,7 @@ mod tests {
         let store = Arc::new(OnceLock::new());
         store
             .set(methods)
-            .expect("allow methods should only be initialized once");
+            .must();
         store
     }
 

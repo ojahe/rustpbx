@@ -12,7 +12,7 @@
 | 运行期资源 | 仓库目录 | `static/`、`templates/`、`locales/`、`config/sounds/`，以及社区 addon 的 `src/addons/{acme,archive,queue,transcript}/{static,templates,locales}` |
 | Docker 镜像 | `Dockerfile` | 见 §4 |
 
-当前 `Cargo.toml`：包名 `rustpbx`、版本 `0.5.2`、edition 2024、默认二进制 `rustpbx`。`build.rs` 在 release 构建时把 Git commit/branch/dirty 与版本写入二进制（`-community` 或启用 `commerce` feature 时 `-commerce`），非 release 构建标记为 `development`。
+当前 `Cargo.toml`：包名 `rustpbx`、版本 `1.0.0`（增强发行版，fork 基点上游 RustPBX `0.5.2`）、edition 2024、默认二进制 `rustpbx`。`build.rs` 在 release 构建时把 Git commit/branch/dirty 与版本写入二进制（`-community` 或启用 `commerce` feature 时 `-commerce`），非 release 构建标记为 `development`。
 
 ## 2. 本机构建与打包
 

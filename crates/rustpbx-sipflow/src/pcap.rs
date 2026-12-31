@@ -121,6 +121,29 @@ pub fn build_pcap(items: &[SipFlowItem]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use bytes::Bytes;
 
@@ -160,7 +183,7 @@ mod tests {
         let mut records = 0;
         while offset + 16 <= pcap.len() {
             let incl_len =
-                u32::from_le_bytes(pcap[offset + 8..offset + 12].try_into().unwrap()) as usize;
+                u32::from_le_bytes(pcap[offset + 8..offset + 12].try_into().must()) as usize;
             let packet = &pcap[offset + 16..offset + 16 + incl_len];
             assert_eq!(packet[0] & 0xf0, 0x40, "IPv4 version");
             assert_eq!(packet[9], 17, "UDP protocol");

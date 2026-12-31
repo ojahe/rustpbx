@@ -24,6 +24,7 @@ pub fn server_config_from_pem(
         anyhow::bail!("TLS certificate PEM contains no certificates");
     }
     let key = PrivateKeyDer::from_pem_slice(key_pem).context("invalid TLS private key PEM")?;
+    #[allow(deprecated)] // ring is the pinned provider for this build
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

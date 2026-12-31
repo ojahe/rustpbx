@@ -356,6 +356,28 @@ impl MessageInspector for NatInspector {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::NatInspector;
     use crate::proxy::routing::TrunkConfig;
     use std::collections::HashMap;
@@ -396,9 +418,9 @@ mod tests {
             "a=rtpmap:101 telephone-event/8000\r\n",
             "a=fmtp:101 0-16\r\n"
         );
-        let msg = SipMessage::try_from(raw).unwrap();
+        let msg = SipMessage::try_from(raw).must();
         let from: SipAddr = rsipstack::sip::HostWithPort::try_from("198.51.100.24:15060")
-            .unwrap()
+            .must()
             .into();
 
         let rewritten = NatInspector::default().after_received(msg, Some(&from));
@@ -406,7 +428,7 @@ mod tests {
         let contact_line = text
             .lines()
             .find(|line| line.starts_with("Contact:"))
-            .expect("Contact header should exist");
+            .must();
 
         assert_eq!(
             contact_line, "Contact: <sip:41111112222@198.51.100.24:15060>",
@@ -429,9 +451,9 @@ mod tests {
             "Content-Length: 0\r\n",
             "\r\n"
         );
-        let msg = SipMessage::try_from(raw).unwrap();
+        let msg = SipMessage::try_from(raw).must();
         let from: SipAddr = rsipstack::sip::HostWithPort::try_from("203.0.113.52:5060")
-            .unwrap()
+            .must()
             .into();
 
         let text = NatInspector::default()
@@ -464,7 +486,7 @@ mod tests {
     fn fixed_invite_contact(inspector: &NatInspector, source: &str) -> String {
         let msg = SipMessage::Request(nated_invite());
         let from: SipAddr = rsipstack::sip::HostWithPort::try_from(source)
-            .unwrap()
+            .must()
             .into();
         let SipMessage::Request(req) = inspector.after_received(msg, Some(&from)) else {
             panic!("expected request")
@@ -516,9 +538,9 @@ mod tests {
             "\r\n"
         );
         let from: SipAddr = rsipstack::sip::HostWithPort::try_from("203.0.113.52:5060")
-            .unwrap()
+            .must()
             .into();
-        let msg = SipMessage::try_from(raw).unwrap();
+        let msg = SipMessage::try_from(raw).must();
         let text = inspector.after_received(msg, Some(&from)).to_string();
         assert!(
             text.contains("Contact: <sip:bob@10.20.30.40:5060>"),
@@ -540,7 +562,7 @@ mod tests {
         use crate::config::ProxyConfig;
         use crate::proxy::data::ProxyDataContext;
 
-        let generated_dir = tempfile::tempdir().unwrap();
+        let generated_dir = tempfile::tempdir().must();
         let mut config = ProxyConfig::default();
         config.nat_fix = false;
         config.acl_rules = None;
@@ -548,7 +570,7 @@ mod tests {
         config.trunks = carrier_trunks(Some(true));
         let dc = ProxyDataContext::new(Arc::new(config.clone()), None, None)
             .await
-            .unwrap();
+            .must();
 
         let inspector = dc.nat_inspector().clone();
         assert_eq!(
@@ -559,7 +581,7 @@ mod tests {
         config.trunks = carrier_trunks(None);
         dc.reload_trunks(false, Some(Arc::new(config)))
             .await
-            .unwrap();
+            .must();
         assert_eq!(
             fixed_invite_contact(&inspector, "198.51.100.24:15060"),
             "Contact: <sip:41111112222@10.10.10.10:15060>"
@@ -570,7 +592,7 @@ mod tests {
         let text = rsipstack::sip::SipMessage::Request(req.clone()).to_string();
         text.lines()
             .find(|line| line.starts_with("Contact:"))
-            .expect("Contact header should exist")
+            .must()
             .to_string()
     }
 
@@ -587,7 +609,7 @@ mod tests {
             "\r\n"
         );
         let rsipstack::sip::SipMessage::Request(req) =
-            rsipstack::sip::SipMessage::try_from(raw).unwrap()
+            rsipstack::sip::SipMessage::try_from(raw).must()
         else {
             panic!("expected request")
         };
@@ -606,14 +628,14 @@ mod tests {
         ] {
             let from = SipAddr {
                 r#type: Some(transport),
-                addr: "198.51.100.24:15060".try_into().unwrap(),
+                addr: "198.51.100.24:15060".try_into().must(),
             };
             let mut request = nated_invite();
             // The actual transport determines whether a Contact is rewritten;
             // a peer-supplied transport parameter must not select this policy.
-            *request.contact_header_mut().unwrap() =
+            *request.contact_header_mut().must() =
                 "<sip:41111112222@10.10.10.10:15060;transport=wss>".into();
-            let original = request.contact_header().unwrap().value().to_owned();
+            let original = request.contact_header().must().value().to_owned();
             let response = Response {
                 version: Version::V2,
                 status_code: StatusCode::OK,
@@ -624,8 +646,8 @@ mod tests {
             for message in [SipMessage::Request(request), SipMessage::Response(response)] {
                 let inspected = NatInspector::new(true).after_received(message, Some(&from));
                 let contact = match &inspected {
-                    SipMessage::Request(request) => request.contact_header().unwrap(),
-                    SipMessage::Response(response) => response.contact_header().unwrap(),
+                    SipMessage::Request(request) => request.contact_header().must(),
+                    SipMessage::Response(response) => response.contact_header().must(),
                 };
                 let expected = if matches!(transport, Transport::Ws | Transport::Wss) {
                     original.as_str()
@@ -665,7 +687,7 @@ mod tests {
             "\r\n"
         );
         let rsipstack::sip::SipMessage::Request(mut req) =
-            rsipstack::sip::SipMessage::try_from(raw).unwrap()
+            rsipstack::sip::SipMessage::try_from(raw).must()
         else {
             panic!("expected request")
         };
@@ -680,7 +702,7 @@ mod tests {
     fn test_fix_nated_contact_no_received_param_leaves_unchanged() {
         let mut req = nated_invite();
         // remove received/rport so no NAT signal
-        let mut via = req.via_header().unwrap().clone();
+        let mut via = req.via_header().must().clone();
         via.update_first_value(|v| {
             let mut typed = v.typed()?;
             typed.params.retain(|p| {
@@ -691,8 +713,8 @@ mod tests {
             });
             Ok(typed.into())
         })
-        .unwrap();
-        *req.via_header_mut().unwrap() = via;
+        .must();
+        *req.via_header_mut().must() = via;
 
         assert!(!super::fix_nated_contact_in_request(&mut req, None));
         assert_eq!(
@@ -705,7 +727,7 @@ mod tests {
     fn test_fix_nated_contact_port_only_nat_rewrites_port() {
         let mut req = nated_invite();
         // source host equals contact host but the port changed (port-only NAT)
-        let mut via = req.via_header().unwrap().clone();
+        let mut via = req.via_header().must().clone();
         via.update_first_value(|v| {
             let mut typed = v.typed()?;
             typed.params.retain(|p| {
@@ -720,8 +742,8 @@ mod tests {
             typed.params.push(rsipstack::sip::Param::Rport(Some(16060)));
             Ok(typed.into())
         })
-        .unwrap();
-        *req.via_header_mut().unwrap() = via;
+        .must();
+        *req.via_header_mut().must() = via;
 
         assert!(super::fix_nated_contact_in_request(&mut req, None));
         assert_eq!(
@@ -744,7 +766,7 @@ mod tests {
             "\r\n"
         );
         let rsipstack::sip::SipMessage::Request(mut req) =
-            rsipstack::sip::SipMessage::try_from(raw).unwrap()
+            rsipstack::sip::SipMessage::try_from(raw).must()
         else {
             panic!("expected request")
         };
@@ -770,7 +792,7 @@ mod tests {
             "\r\n"
         );
         let rsipstack::sip::SipMessage::Request(mut req) =
-            rsipstack::sip::SipMessage::try_from(raw).unwrap()
+            rsipstack::sip::SipMessage::try_from(raw).must()
         else {
             panic!("expected request")
         };
@@ -817,7 +839,7 @@ mod tests {
                 extra
             );
             let rsipstack::sip::SipMessage::Request(mut req) =
-                rsipstack::sip::SipMessage::try_from(raw).unwrap()
+                rsipstack::sip::SipMessage::try_from(raw).must()
             else {
                 panic!("expected request")
             };
@@ -848,9 +870,9 @@ mod tests {
             "Content-Length: 0\r\n",
             "\r\n"
         );
-        let msg = SipMessage::try_from(raw).unwrap();
+        let msg = SipMessage::try_from(raw).must();
         let from: SipAddr = rsipstack::sip::HostWithPort::try_from("198.51.100.24:15060")
-            .unwrap()
+            .must()
             .into();
 
         let text = NatInspector::default()

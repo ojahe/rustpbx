@@ -277,6 +277,29 @@ fn recording_reference(
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
 
     #[test]
@@ -299,7 +322,7 @@ mod tests {
         assert!(
             command["action_id"]
                 .as_str()
-                .unwrap()
+                .must()
                 .starts_with("campaign-ingest-")
         );
     }
@@ -309,7 +332,7 @@ mod tests {
         let (event_type, call_id, payload) = parse_rwi_event(
             r#"{"event_type":"call_answered","call_id":"campaign-call-1","direction":"inbound"}"#,
         )
-        .unwrap();
+        .must();
         assert_eq!(event_type, "call_answered");
         assert_eq!(call_id, "campaign-call-1");
         assert_eq!(payload["direction"], "inbound");
@@ -327,7 +350,7 @@ mod tests {
             "record_end",
             &json!({"url": "https://cdn.example/r1.wav", "duration_secs": 42, "file_size": 2048}),
         )
-        .expect("record_end reference");
+        .must();
         assert_eq!(url, "https://cdn.example/r1.wav");
         assert_eq!(duration, Some(42));
         assert_eq!(size, Some(2048));
@@ -336,7 +359,7 @@ mod tests {
             "record_stopped",
             &json!({"filename": "local.wav", "download_url": "https://cdn.example/r2.wav"}),
         )
-        .expect("record_stopped reference");
+        .must();
         assert_eq!(url, "https://cdn.example/r2.wav");
 
         assert!(recording_reference("call_answered", &json!({"url": "x"})).is_none());

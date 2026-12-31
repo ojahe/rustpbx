@@ -414,6 +414,28 @@ impl CallSessionHook for IvrExecHook {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::call::domain::LegId;
     use crate::proxy::proxy_call::session_hooks::{CallSessionContext, SessionExtensions};
@@ -497,20 +519,20 @@ mod tests {
 
         let result = hook.on_app_exited(&ctx, Some(1)).await;
         assert!(result.is_some(), "hook should return completion");
-        let completion = result.unwrap();
+        let completion = result.must();
 
         // Should request unhold of callee.
         assert!(completion.unhold_leg.is_some());
-        assert_eq!(completion.unhold_leg.unwrap().as_str(), "callee");
+        assert_eq!(completion.unhold_leg.must().as_str(), "callee");
 
         // Should request result INFO with correct content-type.
         assert!(completion.result_info.is_some());
-        let info = completion.result_info.unwrap();
+        let info = completion.result_info.must();
         assert_eq!(info.content_type, "application/vnd.rustpbx.result+json");
         assert!(!info.body.is_empty(), "result body should not be empty");
 
         // Verify JSON body content.
-        let payload: serde_json::Value = serde_json::from_slice(&info.body).expect("valid JSON");
+        let payload: serde_json::Value = serde_json::from_slice(&info.body).must();
         assert_eq!(payload["event"], "ivr_exec_completed");
         assert_eq!(payload["request_id"], "test-req");
         assert_eq!(payload["status"], "transferred");
@@ -527,12 +549,12 @@ mod tests {
         let completion = hook
             .on_app_exited(&ctx, Some(1))
             .await
-            .expect("matching app exit must produce a terminal completion");
+            .must();
         let info = completion
             .result_info
-            .expect("terminal completion must include result INFO");
+            .must();
         let payload: serde_json::Value =
-            serde_json::from_slice(&info.body).expect("valid result payload");
+            serde_json::from_slice(&info.body).must();
 
         assert_eq!(payload["status"], "failed");
         assert_eq!(payload["reason"], "app_exit_without_result");
@@ -589,12 +611,12 @@ mod tests {
         );
         let completion = completion_task
             .await
-            .expect("completion task must finish")
-            .expect("matching app exit must complete");
+            .must()
+            .must();
         let payload: serde_json::Value = serde_json::from_slice(
-            &completion.result_info.expect("result INFO").body,
+            &completion.result_info.must().body,
         )
-        .expect("valid result payload");
+        .must();
         assert_eq!(payload["status"], "completed");
         assert_eq!(payload["collected"]["previous"], "saved");
         assert_eq!(payload["collected"]["successor"], "done");
@@ -644,7 +666,7 @@ mod tests {
         );
         let permit = limiter
             .try_acquire()
-            .expect("route capacity should be available");
+            .must();
         let lease = crate::call::concurrent_call_limiter::ConcurrentCallLease::default();
         lease.push(permit);
         ext.write()
@@ -657,7 +679,7 @@ mod tests {
         let completion = hook
             .on_app_exited(&ctx, Some(1))
             .await
-            .expect("matching app exit should own invocation cleanup");
+            .must();
 
         assert_eq!(
             limiter.current(),

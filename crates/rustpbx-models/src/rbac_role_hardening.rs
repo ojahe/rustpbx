@@ -23,6 +23,7 @@ impl MigrationTrait for Migration {
 
         for (name, description) in SYSTEM_ROLES {
             let existing = rbac::Entity::find()
+                .filter(rbac::Column::TenantId.eq(crate::tenant_management::PLATFORM_TENANT_ID))
                 .filter(rbac::Column::Name.eq(*name))
                 .one(conn)
                 .await?;
@@ -33,6 +34,7 @@ impl MigrationTrait for Migration {
                         name: Set((*name).to_string()),
                         description: Set(Some((*description).to_string())),
                         is_system: Set(true),
+                        tenant_id: Set(crate::tenant_management::PLATFORM_TENANT_ID),
                         created_at: Set(now),
                         updated_at: Set(now),
                         ..Default::default()
@@ -86,6 +88,7 @@ impl MigrationTrait for Migration {
         let conn = manager.get_connection();
         for name in ["platform_operator", "organisation_admin"] {
             if let Some(role) = rbac::Entity::find()
+                .filter(rbac::Column::TenantId.eq(crate::tenant_management::PLATFORM_TENANT_ID))
                 .filter(rbac::Column::Name.eq(name))
                 .one(conn)
                 .await?
@@ -105,6 +108,7 @@ impl MigrationTrait for Migration {
             }
         }
         if let Some(role) = rbac::Entity::find()
+            .filter(rbac::Column::TenantId.eq(crate::tenant_management::PLATFORM_TENANT_ID))
             .filter(rbac::Column::Name.eq("operator"))
             .one(conn)
             .await?

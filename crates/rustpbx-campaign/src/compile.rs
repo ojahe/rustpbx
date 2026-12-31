@@ -1123,6 +1123,29 @@ fn render_str(input: &str, vars: &Map<String, Value>) -> ApiResult<String> {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
 
     fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
@@ -1170,11 +1193,11 @@ mod tests {
     #[test]
     fn schedule_node_validates_compiles_and_routes_by_simulated_clock() {
         let flow = schedule_flow();
-        crate::models::validate_flow_content(&flow).unwrap();
+        crate::models::validate_flow_content(&flow).must();
         let script = json!({ "schema": "script.v1", "sections": {} });
         let vars = json!({ "mode": "正常" });
-        let compiled = compile(&script.to_string(), &flow.to_string(), &vars).unwrap();
-        let instructions = compiled["instructions"].as_str().unwrap();
+        let compiled = compile(&script.to_string(), &flow.to_string(), &vars).must();
+        let instructions = compiled["instructions"].as_str().must();
         assert!(instructions.contains("节点 `hours`（时间/节假日路由）"));
         assert!(instructions.contains("`open_stage`"));
         assert!(instructions.contains("`closed_stage`"));
@@ -1185,25 +1208,25 @@ mod tests {
         // Thursday 2026-12-17 10:00 UTC+8 is inside 09:00-18:00.
         let open_ms = utc_ms(2026, 12, 17, 2, 0);
         assert_eq!(
-            simulate_flow_at(&flow.to_string(), &vars, &intents, Some(open_ms)).unwrap(),
+            simulate_flow_at(&flow.to_string(), &vars, &intents, Some(open_ms)).must(),
             vec!["hours", "open_stage"]
         );
         // Same weekday at 20:00 local is closed.
         let closed_ms = utc_ms(2026, 12, 17, 12, 0);
         assert_eq!(
-            simulate_flow_at(&flow.to_string(), &vars, &intents, Some(closed_ms)).unwrap(),
+            simulate_flow_at(&flow.to_string(), &vars, &intents, Some(closed_ms)).must(),
             vec!["hours", "closed_stage"]
         );
         // Holiday (Friday 2026-12-25 10:00 local) is closed.
         let holiday_ms = utc_ms(2026, 12, 25, 2, 0);
         assert_eq!(
-            simulate_flow_at(&flow.to_string(), &vars, &intents, Some(holiday_ms)).unwrap(),
+            simulate_flow_at(&flow.to_string(), &vars, &intents, Some(holiday_ms)).must(),
             vec!["hours", "closed_stage"]
         );
         // Weekend (Saturday 2026-12-19 10:00 local) is closed.
         let weekend_ms = utc_ms(2026, 12, 19, 2, 0);
         assert_eq!(
-            simulate_flow_at(&flow.to_string(), &vars, &intents, Some(weekend_ms)).unwrap(),
+            simulate_flow_at(&flow.to_string(), &vars, &intents, Some(weekend_ms)).must(),
             vec!["hours", "closed_stage"]
         );
         // Missing template variable in the schedule message is rejected.
@@ -1225,7 +1248,7 @@ mod tests {
         bad["nodes"][0]["closed_next"] = json!("missing");
         assert!(crate::models::validate_flow_content(&bad).is_err());
         let mut bad = flow.clone();
-        bad["nodes"][0].as_object_mut().unwrap().remove("open_next");
+        bad["nodes"][0].as_object_mut().must().remove("open_next");
         assert!(crate::models::validate_flow_content(&bad).is_err());
     }
 
@@ -1319,12 +1342,12 @@ mod tests {
     #[test]
     fn telephony_nodes_validate_compile_and_simulate() {
         let flow = telephony_flow();
-        crate::models::validate_flow_content(&flow).unwrap();
+        crate::models::validate_flow_content(&flow).must();
 
         let script = json!({ "schema": "script.v1", "sections": {} });
         let vars = json!({ "name": "张三", "order": "A-1" });
-        let compiled = compile(&script.to_string(), &flow.to_string(), &vars).unwrap();
-        let instructions = compiled["instructions"].as_str().unwrap();
+        let compiled = compile(&script.to_string(), &flow.to_string(), &vars).must();
+        let instructions = compiled["instructions"].as_str().must();
         assert!(instructions.contains("节点 `menu`（IVR 按键菜单）"));
         assert!(instructions.contains("欢迎张三，按1销售，按2售后"));
         assert!(instructions.contains("按键 `1` 进入节点 `sales_queue`"));
@@ -1353,41 +1376,41 @@ mod tests {
             .map(str::to_string)
             .collect();
         assert_eq!(
-            simulate_flow_at(&flow.to_string(), &vars, &intents, None).unwrap(),
+            simulate_flow_at(&flow.to_string(), &vars, &intents, None).must(),
             vec!["menu", "sales_queue", "ring", "pick", "rec", "hook", "vm"]
         );
 
         // Invalid DTMF falls back to invalid_next; timeout/`*` routes to operator.
         let intents = vec!["9".to_string(), "*".to_string(), "bye".to_string()];
         assert_eq!(
-            simulate_flow_at(&flow.to_string(), &vars, &intents, None).unwrap(),
+            simulate_flow_at(&flow.to_string(), &vars, &intents, None).must(),
             vec!["menu", "menu", "operator"]
         );
 
         // goto is resolved immediately when entered and on the start node.
         let mut goto_start = flow.clone();
         goto_start["start"] = json!("support");
-        crate::models::validate_flow_content(&goto_start).unwrap();
+        crate::models::validate_flow_content(&goto_start).must();
         let intents = vec!["auto".to_string(), "auto".to_string()];
         assert_eq!(
-            simulate_flow_at(&goto_start.to_string(), &vars, &intents, None).unwrap(),
+            simulate_flow_at(&goto_start.to_string(), &vars, &intents, None).must(),
             vec!["support", "jump", "vm"]
         );
         let empty: Vec<String> = Vec::new();
         assert_eq!(
-            simulate_flow_at(&flow.to_string(), &vars, &empty, None).unwrap(),
+            simulate_flow_at(&flow.to_string(), &vars, &empty, None).must(),
             vec!["menu"]
         );
         let mut goto_first = flow.clone();
         goto_first["nodes"]
             .as_array_mut()
-            .unwrap()
+            .must()
             .insert(0, json!({ "id": "boot", "type": "goto", "target": "operator" }));
         goto_first["start"] = json!("boot");
-        crate::models::validate_flow_content(&goto_first).unwrap();
+        crate::models::validate_flow_content(&goto_first).must();
         let intents = vec!["go".to_string()];
         assert_eq!(
-            simulate_flow_at(&goto_first.to_string(), &vars, &intents, None).unwrap(),
+            simulate_flow_at(&goto_first.to_string(), &vars, &intents, None).must(),
             vec!["boot", "operator"]
         );
     }
@@ -1398,20 +1421,20 @@ mod tests {
         let node = |id: &str| {
             flow["nodes"]
                 .as_array()
-                .unwrap()
+                .must()
                 .iter()
                 .find(|node| node["id"] == id)
-                .unwrap()
+                .must()
                 .clone()
         };
         let replace = |id: &str, value: Value| {
             let mut flow = flow.clone();
             let index = flow["nodes"]
                 .as_array()
-                .unwrap()
+                .must()
                 .iter()
                 .position(|node| node["id"] == id)
-                .unwrap();
+                .must();
             flow["nodes"][index] = value;
             flow
         };
@@ -1442,7 +1465,7 @@ mod tests {
 
         // queue: next required, priority/wait bounds, unknown next.
         let mut queue = node("sales_queue");
-        queue.as_object_mut().unwrap().remove("next");
+        queue.as_object_mut().must().remove("next");
         assert!(bad(&replace("sales_queue", queue)));
         let mut queue = node("sales_queue");
         queue["queue"]["priority"] = json!(0);
@@ -1509,7 +1532,7 @@ mod tests {
         hook["webhook"]["url"] = json!("https://example.invalid/hook");
         assert!(bad(&replace("hook", hook)));
         let mut hook = node("hook");
-        hook.as_object_mut().unwrap().remove("webhook");
+        hook.as_object_mut().must().remove("webhook");
         hook["webhook"] = json!({ "integration": "crm-sync" });
         assert!(bad(&replace("hook", hook)));
         let mut hook = node("hook");
@@ -1527,7 +1550,7 @@ mod tests {
 
         // goto: missing/unknown target and cycles (direct and transitive).
         let mut jump = node("jump");
-        jump.as_object_mut().unwrap().remove("target");
+        jump.as_object_mut().must().remove("target");
         assert!(bad(&replace("jump", jump)));
         let mut jump = node("jump");
         jump["target"] = json!("ghost");
@@ -1536,21 +1559,21 @@ mod tests {
         jump["target"] = json!("jump");
         assert!(bad(&replace("jump", jump)));
         let mut cycle = replace("jump", json!({ "id": "jump", "type": "goto", "target": "cycle_b" }));
-        cycle["nodes"].as_array_mut().unwrap().push(json!({
+        cycle["nodes"].as_array_mut().must().push(json!({
             "id": "cycle_b", "type": "goto", "target": "support"
         }));
         // support -> jump -> cycle_b -> support would need a goto; make support a goto too.
         let index = cycle["nodes"]
             .as_array()
-            .unwrap()
+            .must()
             .iter()
             .position(|node| node["id"] == "support")
-            .unwrap();
+            .must();
         cycle["nodes"][index] = json!({ "id": "support", "type": "goto", "target": "jump" });
         assert!(bad(&cycle));
         // A goto chain without cycles is valid.
         let mut chain = replace("jump", json!({ "id": "jump", "type": "goto", "target": "chain_b" }));
-        chain["nodes"].as_array_mut().unwrap().push(json!({
+        chain["nodes"].as_array_mut().must().push(json!({
             "id": "chain_b", "type": "goto", "target": "vm"
         }));
         assert!(!bad(&chain));
@@ -1632,14 +1655,14 @@ mod tests {
     #[test]
     fn runtime_compiles_telephony_flow_into_inline_ivr_definition() {
         let flow = runtime_telephony_flow();
-        crate::models::validate_flow_content(&flow).unwrap();
+        crate::models::validate_flow_content(&flow).must();
         let script = json!({ "schema": "script.v1", "sections": {} });
         let vars = json!({ "name": "张三", "team": "VIP" });
 
         // Thursday 2026-12-17 10:00 UTC+8 is inside business hours.
         let open_ms = utc_ms(2026, 12, 17, 2, 0);
         let runtime =
-            compile_runtime(&script.to_string(), &flow.to_string(), &vars, open_ms).unwrap();
+            compile_runtime(&script.to_string(), &flow.to_string(), &vars, open_ms).must();
         assert_eq!(runtime.app_name, "ivr");
         let definition = &runtime.app_params["definition"];
         assert_eq!(definition["name"], "客服流程");
@@ -1647,7 +1670,7 @@ mod tests {
         assert_eq!(root["greeting_text"], "欢迎张三，按1销售，按2留言");
         assert_eq!(root["timeout_ms"], 6000);
         assert_eq!(root["max_retries"], 2);
-        let entries = root["entries"].as_array().unwrap();
+        let entries = root["entries"].as_array().must();
         assert_eq!(entries[0]["key"], "1");
         assert_eq!(entries[0]["action"], json!({ "type": "menu", "menu": "sales" }));
         assert_eq!(entries[1]["key"], "2");
@@ -1661,7 +1684,7 @@ mod tests {
             root["max_retries_action"],
             json!({ "type": "menu", "menu": "root" })
         );
-        let menus = definition["menus"].as_object().unwrap();
+        let menus = definition["menus"].as_object().must();
         assert!(menus.contains_key("sales"));
         assert!(menus.contains_key("vm"));
         assert!(menus.contains_key("ops"));
@@ -1693,7 +1716,7 @@ mod tests {
         // the closed stage announcement.
         let closed_ms = utc_ms(2026, 12, 19, 2, 0);
         let runtime =
-            compile_runtime(&script.to_string(), &flow.to_string(), &vars, closed_ms).unwrap();
+            compile_runtime(&script.to_string(), &flow.to_string(), &vars, closed_ms).must();
         assert_eq!(runtime.app_name, "ivr");
         let root = &runtime.app_params["definition"]["root"];
         assert_eq!(root["greeting_text"], "非营业时间，谢谢");
@@ -1719,11 +1742,11 @@ mod tests {
         let schedule = schedule_flow();
         let vars = json!({ "mode": "正常" });
         let runtime =
-            compile_runtime(&script.to_string(), &schedule.to_string(), &vars, 0).unwrap();
+            compile_runtime(&script.to_string(), &schedule.to_string(), &vars, 0).must();
         assert_eq!(runtime.app_name, "realtime");
         assert!(runtime.app_params["instructions"]
             .as_str()
-            .unwrap()
+            .must()
             .contains("节点 `hours`"));
 
         // Telephony flow containing nodes the tree runtime cannot execute
@@ -1731,11 +1754,11 @@ mod tests {
         let telephony = telephony_flow();
         let vars = json!({ "name": "张三", "order": "A-1" });
         let runtime =
-            compile_runtime(&script.to_string(), &telephony.to_string(), &vars, 0).unwrap();
+            compile_runtime(&script.to_string(), &telephony.to_string(), &vars, 0).must();
         assert_eq!(runtime.app_name, "realtime");
         assert!(runtime.app_params["instructions"]
             .as_str()
-            .unwrap()
+            .must()
             .contains("节点 `menu`（IVR 按键菜单）"));
 
         // A stage with LLM intent transitions mixed with telephony nodes is
@@ -1747,18 +1770,18 @@ mod tests {
             "prompt": "非营业时间",
             "transitions": { "leave_message": "vm" }
         });
-        crate::models::validate_flow_content(&mixed).unwrap();
+        crate::models::validate_flow_content(&mixed).must();
         let vars = json!({ "name": "张三", "team": "VIP" });
         let runtime =
-            compile_runtime(&script.to_string(), &mixed.to_string(), &vars, 0).unwrap();
+            compile_runtime(&script.to_string(), &mixed.to_string(), &vars, 0).must();
         assert_eq!(runtime.app_name, "realtime");
 
         // A global_exit rule also forces the realtime path.
         let mut with_exit = runtime_telephony_flow();
         with_exit["global_exit"] = json!({ "prompt": "客户要求挂断", "on_intent": { "bye": "挂断" } });
-        crate::models::validate_flow_content(&with_exit).unwrap();
+        crate::models::validate_flow_content(&with_exit).must();
         let runtime =
-            compile_runtime(&script.to_string(), &with_exit.to_string(), &vars, 0).unwrap();
+            compile_runtime(&script.to_string(), &with_exit.to_string(), &vars, 0).must();
         assert_eq!(runtime.app_name, "realtime");
     }
 }

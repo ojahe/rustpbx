@@ -24,7 +24,7 @@ async fn scoped_transfer_review_keeps_selected_agent_identity() {
             1,
         )
         .await
-        .unwrap();
+        .must();
     registry
         .register(
             "agent-b".into(),
@@ -34,7 +34,7 @@ async fn scoped_transfer_review_keeps_selected_agent_identity() {
             1,
         )
         .await
-        .unwrap();
+        .must();
     let gateway = crate::rwi::gateway::RwiGateway::new();
     let mut events = gateway.subscribe_events();
     let (mut server, _) = create_test_server_with_rwi_gateway(
@@ -45,7 +45,7 @@ async fn scoped_transfer_review_keeps_selected_agent_identity() {
         Arc::new(parking_lot::RwLock::new(gateway)),
     )
     .await;
-    Arc::get_mut(&mut server).unwrap().agent_registry = Some(registry);
+    Arc::get_mut(&mut server).must().agent_registry = Some(registry);
     let request = create_test_request(
         rsipstack::sip::Method::Invite,
         "alice",
@@ -54,7 +54,7 @@ async fn scoped_transfer_review_keeps_selected_agent_identity() {
         None,
     );
     let dialplan = Dialplan::new("selected-agent".into(), request, DialDirection::Inbound)
-        .with_caller("sip:alice@rustpbx.com".parse().unwrap());
+        .with_caller("sip:alice@rustpbx.com".parse().must());
     let (mut session, _, _commands) = build_session_with_cmd_rx_on(server, dialplan).await;
     session.extensions.set_agent_attribution("agent-a");
     let leg_id = LegId::from("selected-agent");
@@ -90,7 +90,7 @@ async fn scoped_transfer_review_rejected_route_keeps_concurrency_available() {
     let limiter = InMemoryFrequencyLimiter::new();
     let mut config = super::test_forward_route_config();
     config.route_originated_calls = false;
-    config.routes.as_mut().unwrap()[0].policy = Some(PolicySpec {
+    config.routes.as_mut().must()[0].policy = Some(PolicySpec {
         concurrency: Some(ConcurrencyLimit {
             max_total: 1,
             max_per_account: HashMap::new(),
@@ -104,7 +104,7 @@ async fn scoped_transfer_review_rejected_route_keeps_concurrency_available() {
         )),
     )
     .await;
-    Arc::get_mut(&mut server).unwrap().frequency_limiter = Some(limiter.clone());
+    Arc::get_mut(&mut server).must().frequency_limiter = Some(limiter.clone());
     let mut routing = crate::call::RoutingState::new();
     routing.policy_guard = Some(Arc::new(PolicyGuard::new(limiter.clone())));
     *server.routing_state.write() = Arc::new(routing);
@@ -116,7 +116,7 @@ async fn scoped_transfer_review_rejected_route_keeps_concurrency_available() {
         None,
     );
     let dialplan = Dialplan::new("rejected-transfer".into(), request, DialDirection::Inbound)
-        .with_caller("sip:alice@rustpbx.com".parse().unwrap());
+        .with_caller("sip:alice@rustpbx.com".parse().must());
     let (mut session, _, _commands) = build_session_with_cmd_rx_on(server, dialplan).await;
     let mut agent = crate::call::domain::Leg::new(LegId::from("callee"));
     agent.agent_id = Some("agent-a".into());
@@ -142,13 +142,13 @@ async fn scoped_transfer_review_rejected_route_keeps_concurrency_available() {
         limiter
             .check_concurrency("outbound-gw", "caller", "alice", 1)
             .await
-            .unwrap(),
+            .must(),
         "a rejected transfer must leave the routing concurrency slot available"
     );
     limiter
         .release_concurrency("outbound-gw", "caller", "alice")
         .await
-        .unwrap();
+        .must();
     session.cleanup().await;
 }
 
@@ -169,8 +169,8 @@ async fn child_first_provisional_event_contains_published_identity() {
     use rsipstack::transport::udp::UdpConnection;
 
     for early_media in [false, true] {
-        let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let address = target.local_addr().unwrap();
+        let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+        let address = target.local_addr().must();
         let mut gateway = crate::rwi::gateway::RwiGateway::new();
         gateway.set_client_ip_lookup(Some(Arc::new(|id| {
             (id == "agent-1").then(|| "192.0.2.10".into())
@@ -185,22 +185,22 @@ async fn child_first_provisional_event_contains_published_identity() {
             Arc::new(parking_lot::RwLock::new(gateway)),
         )
         .await;
-        Arc::get_mut(&mut server).unwrap().session_hooks =
+        Arc::get_mut(&mut server).must().session_hooks =
             Arc::new(vec![Arc::new(RingingIdentity)]);
         let endpoint = server.endpoint.inner.clone();
         for local in endpoint.transport_layer.get_addrs() {
             endpoint.transport_layer.del_transport(&local);
         }
         let transport =
-            UdpConnection::create_connection("127.0.0.1:0".parse().unwrap(), None, None)
+            UdpConnection::create_connection("127.0.0.1:0".parse().must(), None, None)
                 .await
-                .unwrap();
+                .must();
         endpoint.transport_layer.add_transport(transport.into());
         let serving_endpoint = endpoint.clone();
-        let serving = tokio::spawn(async move { serving_endpoint.serve().await.unwrap() });
+        let serving = tokio::spawn(async move { serving_endpoint.serve().await.must() });
         let request = create_test_request(Method::Invite, "customer", None, "example.test", None);
         let dialplan = Dialplan::new("child-first-ring".into(), request, DialDirection::Inbound)
-            .with_caller("sip:customer@example.test".parse().unwrap());
+            .with_caller("sip:customer@example.test".parse().must());
         let (mut session, _handle, _commands) =
             build_session_with_cmd_rx_on(server, dialplan).await;
         setup_recording_test_media(&mut session).await;
@@ -213,10 +213,10 @@ async fn child_first_provisional_event_contains_published_identity() {
             let (size, source) =
                 tokio::time::timeout(Duration::from_secs(3), target.recv_from(&mut buffer))
                     .await
-                    .unwrap()
-                    .unwrap();
+                    .must()
+                    .must();
             let SipMessage::Request(invite) =
-                SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+                SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
             else {
                 panic!("expected INVITE");
             };
@@ -250,12 +250,12 @@ async fn child_first_provisional_event_contains_published_identity() {
                 target
                     .send_to(response.to_string().as_bytes(), source)
                     .await
-                    .unwrap();
+                    .must();
                 if status != StatusCode::BusyHere {
                     // Observe delivery instead of racing a final response against a sleep.
                     tokio::time::timeout(Duration::from_secs(3), async {
                         loop {
-                            let entry = provisional_events.recv().await.unwrap();
+                            let entry = provisional_events.recv().await.must();
                             if entry.event.event_type == "call_ringing"
                                 && entry.event.payload["leg_id"] == "callee"
                             {
@@ -264,7 +264,7 @@ async fn child_first_provisional_event_contains_published_identity() {
                         }
                     })
                     .await
-                    .expect("provisional must deliver a leg event");
+                    .must();
                 }
             }
         });
@@ -272,7 +272,7 @@ async fn child_first_provisional_event_contains_published_identity() {
             Duration::from_secs(5),
             session.try_single_target(
                 &Location {
-                    aor: format!("sip:target@{address}").parse().unwrap(),
+                    aor: format!("sip:target@{address}").parse().must(),
                     ..Default::default()
                 },
                 &mut state_rx,
@@ -283,8 +283,8 @@ async fn child_first_provisional_event_contains_published_identity() {
             ),
         )
         .await
-        .expect("callee must receive the provisional and rejection");
-        responder.await.unwrap();
+        .must();
+        responder.await.must();
         serving.abort();
         assert!(result.is_err());
         let mut ringing = Vec::new();
@@ -358,7 +358,7 @@ async fn child_added_legs_keep_their_own_role_and_registration_owner() {
             )
             .await;
         assert!(added.success, "{added:?}");
-        session.legs.get_mut(&leg_id).unwrap().remote_registered = remote;
+        session.legs.get_mut(&leg_id).must().remote_registered = remote;
         while events.try_recv().is_ok() {}
         session
             .execute_command(
@@ -373,7 +373,7 @@ async fn child_added_legs_keep_their_own_role_and_registration_owner() {
             let sdp = format!(
                 "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 23456 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na={direction}\r\n"
             );
-            let offer = rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, &sdp).unwrap();
+            let offer = rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, &sdp).must();
             session
                 .apply_reinvite_hold_transition(DialogSide::Callee, &leg_id, &offer, &[])
                 .await;
@@ -554,7 +554,7 @@ async fn consult_leg_add_keeps_existing_transfer_source() {
         .meta_store
         .get_sync(&call_id)
         .and_then(|m| m.transfer_source);
-    let stashed = stashed.expect("origin must survive the consult dial");
+    let stashed = stashed.must();
     assert_eq!(stashed.source_type, "queue", "pre-mutation origin wins");
     assert_eq!(stashed.agent_id.as_deref(), Some("agent-7"));
 }
@@ -566,8 +566,8 @@ async fn awaited_transfer_connect_timeout_preserves_caller() {
     use rsipstack::sip::{Header, Method, SipMessage, StatusCode};
     use rsipstack::transport::udp::UdpConnection;
 
-    let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = target.local_addr().unwrap();
+    let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+    let address = target.local_addr().must();
     let gateway = crate::rwi::gateway::RwiGateway::new();
     let mut events = gateway.subscribe_events();
     let (server, _) = create_test_server_with_rwi_gateway(
@@ -579,15 +579,15 @@ async fn awaited_transfer_connect_timeout_preserves_caller() {
     for local in endpoint.transport_layer.get_addrs() {
         endpoint.transport_layer.del_transport(&local);
     }
-    let transport = UdpConnection::create_connection("127.0.0.1:0".parse().unwrap(), None, None)
+    let transport = UdpConnection::create_connection("127.0.0.1:0".parse().must(), None, None)
         .await
-        .unwrap();
+        .must();
     endpoint.transport_layer.add_transport(transport.into());
     let serving_endpoint = endpoint.clone();
-    let serving = tokio::spawn(async move { serving_endpoint.serve().await.unwrap() });
+    let serving = tokio::spawn(async move { serving_endpoint.serve().await.must() });
     let request = create_test_request(Method::Invite, "customer", None, "example.test", None);
     let dialplan = Dialplan::new("timed-transfer".into(), request, DialDirection::Inbound)
-        .with_caller("sip:customer@example.test".parse().unwrap())
+        .with_caller("sip:customer@example.test".parse().must())
         .with_media(crate::call::MediaConfig::new().with_proxy_mode(crate::config::MediaProxyMode::All));
     let (mut session, _handle, _commands) = build_session_with_cmd_rx_on(server, dialplan).await;
     setup_recording_test_media(&mut session).await;
@@ -601,15 +601,15 @@ async fn awaited_transfer_connect_timeout_preserves_caller() {
         "headers": {},
         "timeouts": {"connect_timeout_ms": 3000}
     }))
-    .unwrap();
+    .must();
     let responder = async {
         let mut buffer = [0u8; 65536];
         let (size, source) = tokio::time::timeout(Duration::from_secs(3), target.recv_from(&mut buffer))
             .await
-            .expect("transfer must issue INVITE")
-            .unwrap();
+            .must()
+            .must();
         let SipMessage::Request(invite) =
-            SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+            SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
         else {
             panic!("expected INVITE");
         };
@@ -619,9 +619,9 @@ async fn awaited_transfer_connect_timeout_preserves_caller() {
         ringing.headers.push(Header::To(
             format!("<sip:target@{address}>;tag=timed-target").into(),
         ));
-        target.send_to(ringing.to_string().as_bytes(), source).await.unwrap();
+        target.send_to(ringing.to_string().as_bytes(), source).await.must();
         loop {
-            let event = events.recv().await.unwrap();
+            let event = events.recv().await.must();
             if event.event.event_type == "call_ringing" {
                 break;
             }
@@ -636,19 +636,19 @@ async fn awaited_transfer_connect_timeout_preserves_caller() {
             session.execute_command(command, Some(&mut state_rx)),
         )
         .await
-        .expect("configured connect timeout must finish the dial before the SIP transaction timeout")
+        .must()
     };
     let (result, ()) = tokio::join!(dial, responder);
     tokio::time::resume();
     assert!(!result.success, "unanswered target must fail the transfer");
     assert!(!session.cancel_token.is_cancelled(), "caller must survive the dial timeout");
-    assert!(!session.caller_dialog.as_ref().unwrap().state().is_terminated());
+    assert!(!session.caller_dialog.as_ref().must().state().is_terminated());
     let cancel = tokio::time::timeout(Duration::from_secs(3), async {
         let mut buffer = [0u8; 65536];
         loop {
-            let (size, _) = target.recv_from(&mut buffer).await.unwrap();
+            let (size, _) = target.recv_from(&mut buffer).await.must();
             if let SipMessage::Request(request) =
-                SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+                SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
                 && request.method == Method::Cancel
             {
                 break request;
@@ -656,7 +656,7 @@ async fn awaited_transfer_connect_timeout_preserves_caller() {
         }
     })
     .await
-    .expect("provisional target must receive CANCEL");
+    .must();
     assert!(cancel.uri.to_string().starts_with("sip:target@"));
     session.cleanup().await;
     serving.abort();
@@ -675,8 +675,8 @@ async fn check_transfer_max_duration(bye_transport_fails: bool) {
     use rsipstack::sip::{Header, Method, SipMessage, StatusCode};
     use rsipstack::transport::udp::UdpConnection;
 
-    let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = target.local_addr().unwrap();
+    let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+    let address = target.local_addr().must();
     let gateway = crate::rwi::gateway::RwiGateway::new();
     let (server, _) = create_test_server_with_rwi_gateway(
         Default::default(),
@@ -687,15 +687,15 @@ async fn check_transfer_max_duration(bye_transport_fails: bool) {
     for local in endpoint.transport_layer.get_addrs() {
         endpoint.transport_layer.del_transport(&local);
     }
-    let transport = UdpConnection::create_connection("127.0.0.1:0".parse().unwrap(), None, None)
+    let transport = UdpConnection::create_connection("127.0.0.1:0".parse().must(), None, None)
         .await
-        .unwrap();
+        .must();
     endpoint.transport_layer.add_transport(transport.into());
     let serving_endpoint = endpoint.clone();
-    let serving = tokio::spawn(async move { serving_endpoint.serve().await.unwrap() });
+    let serving = tokio::spawn(async move { serving_endpoint.serve().await.must() });
     let request = create_test_request(Method::Invite, "customer", None, "example.test", None);
     let dialplan = Dialplan::new("timed-transfer".into(), request, DialDirection::Inbound)
-        .with_caller("sip:customer@example.test".parse().unwrap())
+        .with_caller("sip:customer@example.test".parse().must())
         .with_media(crate::call::MediaConfig::new().with_proxy_mode(crate::config::MediaProxyMode::All));
     let (mut session, _handle, commands) = build_session_with_cmd_rx_on(server.clone(), dialplan).await;
     // Keep the UAS transaction alive so answering the caller uses a live response channel.
@@ -705,7 +705,7 @@ async fn check_transfer_max_duration(bye_transport_fails: bool) {
     let (caller_state_tx, _caller_states) = mpsc::unbounded_channel();
     let caller_dialog = server.dialog_layer
         .get_or_create_server_invite(&caller_transaction, caller_state_tx, None, None)
-        .unwrap();
+        .must();
     session.legs.set_dialog(
         LegId::from("caller"),
         rsipstack::dialog::dialog::Dialog::Invite(caller_dialog.clone()),
@@ -724,15 +724,15 @@ async fn check_transfer_max_duration(bye_transport_fails: bool) {
         "headers": {},
         "timeouts": {"max_duration_ms": 3000}
     }))
-    .unwrap();
+    .must();
     let responder = async {
         let mut buffer = [0u8; 65536];
         let (size, source) = tokio::time::timeout(Duration::from_secs(3), target.recv_from(&mut buffer))
             .await
-            .expect("transfer must issue INVITE")
-            .unwrap();
+            .must()
+            .must();
         let SipMessage::Request(invite) =
-            SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+            SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
         else {
             panic!("expected INVITE");
         };
@@ -743,7 +743,7 @@ async fn check_transfer_max_duration(bye_transport_fails: bool) {
         ));
         answer.headers.push(Header::Contact(format!("<sip:target@{address}>").into()));
         answer.headers.push(Header::ContentType("application/sdp".into()));
-        target.send_to(answer.to_string().as_bytes(), source).await.unwrap();
+        target.send_to(answer.to_string().as_bytes(), source).await.must();
     };
     let dial = async {
         tokio::time::timeout(
@@ -751,12 +751,12 @@ async fn check_transfer_max_duration(bye_transport_fails: bool) {
             session.execute_command(command, Some(&mut state_rx)),
         )
         .await
-        .expect("target must answer")
+        .must()
     };
     let (result, ()) = tokio::join!(dial, responder);
     assert!(result.success, "{result:?}");
-    let target_dialog = session.meta.connected_callee_dialog_id.clone().unwrap();
-    let late_states = session.callee_event_tx.clone().unwrap();
+    let target_dialog = session.meta.connected_callee_dialog_id.clone().must();
+    let late_states = session.callee_event_tx.clone().must();
     if bye_transport_fails {
         // Remove the real UDP send path after answer; BYE must fail transport lookup.
         for local in endpoint.transport_layer.get_addrs() {
@@ -764,7 +764,7 @@ async fn check_transfer_max_duration(bye_transport_fails: bool) {
         }
         let destination = rsipstack::transport::SipAddr {
             r#type: Some(rsipstack::sip::Transport::Udp),
-            addr: address.to_string().as_str().try_into().unwrap(),
+            addr: address.to_string().as_str().try_into().must(),
         };
         assert!(endpoint.transport_layer.lookup(&destination, None).await.is_err());
     }
@@ -776,9 +776,9 @@ async fn check_transfer_max_duration(bye_transport_fails: bool) {
             let (bye, source) = tokio::time::timeout(Duration::from_secs(1), async {
                 let mut buffer = [0u8; 65536];
                 loop {
-                    let (size, source) = target.recv_from(&mut buffer).await.unwrap();
+                    let (size, source) = target.recv_from(&mut buffer).await.must();
                     if let SipMessage::Request(request) =
-                        SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+                        SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
                         && request.method == Method::Bye
                     {
                         break (request, source);
@@ -786,32 +786,32 @@ async fn check_transfer_max_duration(bye_transport_fails: bool) {
                 }
             })
             .await
-            .expect("segment deadline must send BYE to the target");
+            .must();
             tokio::time::resume();
             let response = endpoint.make_response(&bye, StatusCode::OK, None);
-            target.send_to(response.to_string().as_bytes(), source).await.unwrap();
+            target.send_to(response.to_string().as_bytes(), source).await.must();
         } else {
             tokio::time::resume();
         }
         let outcome = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                if let crate::call::app::ControllerEvent::TransferResult(outcome) = app_rx.recv().await.unwrap() {
+                if let crate::call::app::ControllerEvent::TransferResult(outcome) = app_rx.recv().await.must() {
                     break outcome;
                 }
             }
         })
         .await
-        .expect("target teardown must return the transfer result");
-        assert_eq!(serde_json::to_value(outcome).unwrap(), "max_duration");
+        .must();
+        assert_eq!(serde_json::to_value(outcome).must(), "max_duration");
         assert!(!cancel.is_cancelled(), "segment expiry must preserve the caller");
         late_states.send(DialogState::Terminated(
             target_dialog.clone(), TerminatedReason::Timeout,
-        )).unwrap();
+        )).must();
         cancel.cancel();
     };
     let (run, ()) = tokio::join!(session.run_main_loop(None, state_rx, commands), observe);
-    run.unwrap();
-    assert!(!session.caller_dialog.as_ref().unwrap().state().is_terminated());
+    run.must();
+    assert!(!session.caller_dialog.as_ref().must().state().is_terminated());
     assert!(session.meta.pending_transfer_outcome.is_none());
     assert!(session.meta.connected_callee_dialog_id.is_none());
     assert!(session.server.dialog_layer.get_dialog(&target_dialog).is_none());
@@ -1007,8 +1007,8 @@ async fn local_three_way_agent_merge_emits_releases_and_main_call_face() {
     assert_eq!(releases[1].payload["direction"], "outbound");
     assert_eq!(releases[1].payload["consult_session_id"], "test-session");
     let order: Vec<&str> = batch.iter().map(|e| e.event_type).collect();
-    let release_at = order.iter().position(|t| *t == "call_consultation_released").unwrap();
-    let created_at = order.iter().position(|t| *t == "conference_created").unwrap();
+    let release_at = order.iter().position(|t| *t == "call_consultation_released").must();
+    let created_at = order.iter().position(|t| *t == "conference_created").must();
     assert!(
         release_at < created_at,
         "releases must precede the room events: {order:?}"
@@ -1035,7 +1035,7 @@ async fn local_three_way_agent_merge_emits_releases_and_main_call_face() {
     let created = batch
         .iter()
         .find(|e| e.event_type == "conference_created")
-        .expect("room creation must be reported");
+        .must();
     assert_eq!(created.payload["call_id"], "root-call", "MAIN call id: {created:?}");
     assert_eq!(created.payload["session_id"], "root-call");
     assert_eq!(created.payload["consult_session_id"], "test-session");
@@ -1066,7 +1066,7 @@ async fn local_three_way_agent_merge_emits_releases_and_main_call_face() {
 
     // 5) removal: one left, attributed to the removed agent, main
     // direction.
-    session.handle_remove_leg(consult, None).await.unwrap();
+    session.handle_remove_leg(consult, None).await.must();
     let mut left = Vec::new();
     while let Ok(entry) = events.try_recv() {
         if entry.event.event_type == "conference_member_left" {
@@ -1200,7 +1200,7 @@ async fn local_three_way_external_merge_releases_only_the_chairman() {
     let created = batch
         .iter()
         .find(|e| e.event_type == "conference_created")
-        .expect("room creation must be reported");
+        .must();
     assert_eq!(created.payload["call_id"], "root-call");
     assert_eq!(created.payload["agent_id"], "1001");
     assert_eq!(created.payload["direction"], "inbound");
@@ -1650,8 +1650,8 @@ async fn local_three_way_parent_watch_hangs_the_consult_up_when_the_main_call_en
 
     let command = tokio::time::timeout(Duration::from_millis(3000), commands.recv())
         .await
-        .expect("the parent-end safety net must hang the consult up")
-        .expect("command channel open");
+        .must()
+        .must();
     match command {
         crate::call::domain::CallCommand::Hangup(hangup) => match hangup.initiator {
             crate::call::domain::HangupInitiator::Local { ref source } => {
@@ -1741,8 +1741,8 @@ async fn local_three_way_talk_edge_after_parent_death_keeps_the_safety_net_armed
 
     let command = tokio::time::timeout(Duration::from_millis(3500), commands.recv())
         .await
-        .expect("the talk edge must not disarm the safety net: the consult is still up")
-        .expect("command channel open");
+        .must()
+        .must();
     match command {
         crate::call::domain::CallCommand::Hangup(hangup) => match hangup.initiator {
             crate::call::domain::HangupInitiator::Local { ref source } => {
@@ -1933,8 +1933,8 @@ async fn local_three_way_merge_update_is_ignored_on_the_cluster_relay_hop() {
         Arc::new(parking_lot::RwLock::new(gateway)),
     )
     .await;
-    let peer_ip: std::net::IpAddr = "192.0.2.44".parse().unwrap();
-    Arc::get_mut(&mut server).unwrap().cluster_peer_ips = vec![peer_ip];
+    let peer_ip: std::net::IpAddr = "192.0.2.44".parse().must();
+    Arc::get_mut(&mut server).must().cluster_peer_ips = vec![peer_ip];
 
     // Relay-hop session: its cookie names a cluster peer as the traffic
     // source — the same classification the production home-node child has.
@@ -1954,7 +1954,7 @@ async fn local_three_way_merge_update_is_ignored_on_the_cluster_relay_hop() {
         .insert(consult.clone(), crate::call::domain::Leg::new(consult.clone()));
     relay_session.update_leg_state(&consult, crate::call::domain::LegState::Connected);
 
-    let dialog = relay_session.caller_dialog.as_ref().unwrap().id();
+    let dialog = relay_session.caller_dialog.as_ref().must().id();
     let mut update = create_test_request(Method::Update, "customer", None, "example.test", None);
     update.headers.push(Header::UserToUser(
         "consult-state=merged;conference-scope=local".into(),
@@ -2019,7 +2019,7 @@ async fn consult_state_marker_confirms_locally_when_no_relay_target_answers() {
     session.legs.insert(trunk.clone(), leg);
     session.update_leg_state(&trunk, LegState::Connected);
 
-    let dialog = session.caller_dialog.as_ref().unwrap().id();
+    let dialog = session.caller_dialog.as_ref().must().id();
     let mut update = create_test_request(Method::Update, "customer", None, "example.test", None);
     update
         .headers
@@ -2033,7 +2033,7 @@ async fn consult_state_marker_confirms_locally_when_no_relay_target_answers() {
     // bound an impossible relay surfaced as an error on this transaction.
     let confirmed = tokio::time::timeout(Duration::from_millis(800), responses.recv())
         .await
-        .expect("the device must get a response without waiting for the relay bound")
+        .must()
         .map(|cmd| {
             matches!(
                 cmd,

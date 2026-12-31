@@ -8,7 +8,9 @@ COPY src/addons/ /build/rustpbx/src/addons/
 COPY static/ /build/rustpbx/static/
 RUN npm run build
 
-FROM debian:trixie-slim
+# Base image may be pinned by digest in CI via --build-arg BASE_IMAGE=debian:trixie-slim@sha256:...
+ARG BASE_IMAGE=debian:trixie-slim
+FROM ${BASE_IMAGE}
 
 ARG TARGETARCH
 
@@ -27,11 +29,15 @@ RUN --mount=type=cache,target=/var/cache/apt,id=apt-cache-${TARGETARCH},sharing=
     rm -f /etc/apt/apt.conf.d/docker-clean && \
     apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    curl \
     tzdata
 
-# Create application directory structure
+# Create an unprivileged runtime user and application directory structure
+RUN groupadd --system --gid 10001 rustpbx && \
+    useradd --system --uid 10001 --gid rustpbx --home /app --shell /usr/sbin/nologin rustpbx
 WORKDIR /app
-RUN mkdir -p /app/config /app/sounds /app/templates
+RUN mkdir -p /app/config /app/sounds /app/templates && \
+    chown -R rustpbx:rustpbx /app
 
 # Copy static resources
 COPY ./static /app/static
@@ -59,7 +65,11 @@ COPY ./src/addons/transcript/locales /app/locales/transcript
 
 # Automatically pick the correct binary based on the architecture being built
 # We expect binaries to be placed in bin/amd64/ and bin/arm64/ by the build script
-COPY --chmod=0755 bin/${TARGETARCH}/rustpbx /app/rustpbx
-COPY --chmod=0755 bin/${TARGETARCH}/sipflow /app/sipflow
+COPY --chown=rustpbx:rustpbx --chmod=0755 bin/${TARGETARCH}/rustpbx /app/rustpbx
+COPY --chown=rustpbx:rustpbx --chmod=0755 bin/${TARGETARCH}/sipflow /app/sipflow
+
+USER rustpbx
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:${RUSTPBX_HTTP_PORT:-8080}/ami/v1/health" || exit 1
 
 ENTRYPOINT ["/app/rustpbx"]

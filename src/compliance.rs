@@ -353,6 +353,28 @@ pub fn spawn_retention_worker(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::models::compliance::{
         ActiveModel as PolicyActiveModel, format_country_list,
@@ -366,8 +388,8 @@ mod tests {
     async fn test_db() -> DatabaseConnection {
         let mut opts = sea_orm::ConnectOptions::new("sqlite::memory:");
         opts.max_connections(1);
-        let db = Database::connect(opts).await.unwrap();
-        Migrator::up(&db, None).await.unwrap();
+        let db = Database::connect(opts).await.must();
+        Migrator::up(&db, None).await.must();
         db
     }
 
@@ -390,7 +412,7 @@ mod tests {
         }
         .insert(db)
         .await
-        .unwrap();
+        .must();
     }
 
     async fn insert_cdr(db: &DatabaseConnection, tenant_id: i64, created_at: DateTime<Utc>) {
@@ -409,7 +431,7 @@ mod tests {
         }
         .insert(db)
         .await
-        .unwrap();
+        .must();
     }
 
     #[tokio::test]
@@ -427,22 +449,22 @@ mod tests {
         insert_cdr(&db, 3, old).await;
         insert_cdr(&db, 4, old).await;
 
-        let summary = purge_expired_call_records(&db, now).await.unwrap();
+        let summary = purge_expired_call_records(&db, now).await.must();
         assert_eq!(summary.held, vec![3]);
         assert_eq!(summary.deleted, vec![(2, 1)]);
 
         let remaining: Vec<(i64,)> = CallRecordEntity::find()
             .all(&db)
             .await
-            .unwrap()
+            .must()
             .into_iter()
             .map(|row| (row.tenant_id,))
             .collect();
         assert_eq!(remaining.len(), 3);
-        assert!(tenant_legal_hold(&db, 3).await.unwrap());
-        assert!(!tenant_legal_hold(&db, 2).await.unwrap());
+        assert!(tenant_legal_hold(&db, 3).await.must());
+        assert!(!tenant_legal_hold(&db, 2).await.must());
         assert_eq!(
-            count_expired_call_records(&db, now).await.unwrap(),
+            count_expired_call_records(&db, now).await.must(),
             vec![(2, 0)]
         );
     }

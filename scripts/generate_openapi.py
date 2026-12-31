@@ -283,7 +283,7 @@ def build_spec(routes: dict[tuple[str, str], str | None]) -> dict:
         "openapi": "3.0.3",
         "info": {
             "title": "RustPBX API",
-            "version": "0.5.2",
+            "version": "1.0.0",
             "description": (
                 "Public HTTP API of RustPBX: console pages and console API "
                 "(default base_path /console, api_prefix /api), control-plane "

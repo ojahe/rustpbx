@@ -965,6 +965,30 @@ pub async fn login_mfa_enroll_post(
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use crate::config::ConsoleConfig;
     use crate::console::handlers::test_helpers::setup_state;
@@ -986,7 +1010,7 @@ mod tests {
         use totp_rs::{Algorithm, Secret, TOTP};
         let bytes = Secret::Encoded(secret.to_string())
             .to_bytes()
-            .expect("valid base32 secret");
+            .must();
         let totp = TOTP::new(
             Algorithm::SHA1,
             6,
@@ -996,18 +1020,18 @@ mod tests {
             Some(crate::config::BRAND_NAME.to_string()),
             email.to_string(),
         )
-        .expect("build totp");
-        totp.generate_current().expect("generate code")
+        .must();
+        totp.generate_current().must()
     }
 
     async fn state_with_config(config: ConsoleConfig) -> Arc<ConsoleState> {
         let db = Database::connect("sqlite::memory:")
             .await
-            .expect("connect sqlite memory");
-        Migrator::up(&db, None).await.expect("run migrations");
+            .must();
+        Migrator::up(&db, None).await.must();
         ConsoleState::initialize(db, config, None)
             .await
-            .expect("initialize console state")
+            .must()
     }
 
     fn cookie_from(response: &Response, name: &str) -> Option<String> {
@@ -1051,9 +1075,9 @@ mod tests {
             builder = builder.header(header::COOKIE, cookie);
         }
         app.clone()
-            .oneshot(builder.body(Body::from(body)).expect("build request"))
+            .oneshot(builder.body(Body::from(body)).must())
             .await
-            .expect("send request")
+            .must()
     }
 
     async fn get_uri(app: &axum::Router, uri: String, cookie: Option<&str>) -> Response {
@@ -1062,9 +1086,9 @@ mod tests {
             builder = builder.header(header::COOKIE, cookie);
         }
         app.clone()
-            .oneshot(builder.body(Body::empty()).expect("build request"))
+            .oneshot(builder.body(Body::empty()).must())
             .await
-            .expect("send request")
+            .must()
     }
 
     /// Like `post_form` / `get_uri`, but attaches a `ConnectInfo` extension
@@ -1081,9 +1105,9 @@ mod tests {
             .extension(axum::extract::ConnectInfo(addr));
         if let Some(body) = body {
             builder = builder.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
-            builder.body(Body::from(body)).expect("build request")
+            builder.body(Body::from(body)).must()
         } else {
-            builder.body(Body::empty()).expect("build request")
+            builder.body(Body::empty()).must()
         }
     }
 
@@ -1091,7 +1115,7 @@ mod tests {
         app.clone()
             .oneshot(request)
             .await
-            .expect("send request")
+            .must()
     }
 
     fn register_form(email: &str, username: &str) -> String {
@@ -1109,8 +1133,8 @@ mod tests {
         .await;
         let app = crate::console::handlers::router(state.clone());
         let base = state.base_path().to_string();
-        let remote: std::net::SocketAddr = "192.168.1.50:41000".parse().unwrap();
-        let local: std::net::SocketAddr = "127.0.0.1:41001".parse().unwrap();
+        let remote: std::net::SocketAddr = "192.168.1.50:41000".parse().must();
+        let local: std::net::SocketAddr = "127.0.0.1:41001".parse().must();
 
         // Both the page and the POST are denied from a non-loopback source,
         // before any form validation runs.
@@ -1146,7 +1170,7 @@ mod tests {
         )
         .await;
         assert!(response.status().is_redirection());
-        let policy = state.registration_policy().await.expect("policy");
+        let policy = state.registration_policy().await.must();
         assert!(!policy.first_user);
         assert!(!policy.allowed);
     }
@@ -1166,7 +1190,7 @@ mod tests {
 
         // No user yet, so the bootstrap rule applies: loopback is no longer
         // implicitly trusted once an explicit list is configured.
-        let local: std::net::SocketAddr = "127.0.0.1:41010".parse().unwrap();
+        let local: std::net::SocketAddr = "127.0.0.1:41010".parse().must();
         let response = send(
             &app,
             request_from(
@@ -1180,7 +1204,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
         // Inside the configured CIDR the bootstrap succeeds.
-        let remote: std::net::SocketAddr = "192.168.1.77:41011".parse().unwrap();
+        let remote: std::net::SocketAddr = "192.168.1.77:41011".parse().must();
         let response = send(
             &app,
             request_from(
@@ -1192,7 +1216,7 @@ mod tests {
         )
         .await;
         assert!(response.status().is_redirection());
-        let policy = state.registration_policy().await.expect("policy");
+        let policy = state.registration_policy().await.must();
         assert!(!policy.first_user);
     }
 
@@ -1211,7 +1235,7 @@ mod tests {
         let base = state.base_path().to_string();
 
         // Bootstrap the superuser from loopback (unset bootstrap = default).
-        let local: std::net::SocketAddr = "127.0.0.1:41020".parse().unwrap();
+        let local: std::net::SocketAddr = "127.0.0.1:41020".parse().must();
         let response = send(
             &app,
             request_from(
@@ -1226,7 +1250,7 @@ mod tests {
 
         // With users present, /register is plain self-registration, gated by
         // [console.acl] registration.
-        let allowed: std::net::SocketAddr = "10.20.30.40:41021".parse().unwrap();
+        let allowed: std::net::SocketAddr = "10.20.30.40:41021".parse().must();
         let response = send(
             &app,
             request_from("GET", format!("{}/register", base), None, allowed),
@@ -1234,7 +1258,7 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::OK);
 
-        let denied: std::net::SocketAddr = "192.168.1.50:41022".parse().unwrap();
+        let denied: std::net::SocketAddr = "192.168.1.50:41022".parse().must();
         let response = send(
             &app,
             request_from("GET", format!("{}/register", base), None, denied),
@@ -1263,8 +1287,8 @@ mod tests {
         .await;
         let app = crate::console::handlers::router(state.clone());
         let base = state.base_path().to_string();
-        let remote: std::net::SocketAddr = "192.168.9.60:41030".parse().unwrap();
-        let local: std::net::SocketAddr = "127.0.0.1:41031".parse().unwrap();
+        let remote: std::net::SocketAddr = "192.168.9.60:41030".parse().must();
+        let local: std::net::SocketAddr = "127.0.0.1:41031".parse().must();
         let register = |addr| {
             request_from(
                 "POST",
@@ -1278,19 +1302,19 @@ mod tests {
         let response = send(&app, register(remote)).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("config.toml");
         std::fs::write(
             &path,
             "[proxy]\naddr = \"0.0.0.0\"\n\n[console.acl]\nbootstrap = [\"192.168.9.0/24\"]\n",
         )
-        .expect("write config");
-        let path_str = path.to_str().expect("utf8 path");
+        .must();
+        let path_str = path.to_str().must();
 
         let applied = state
             .reload_acl_config(path_str)
             .await
-            .expect("reload acl");
+            .must();
         assert_eq!(applied.bootstrap, Some(vec!["192.168.9.0/24".to_string()]));
 
         // Explicit list is authoritative: loopback loses the implicit
@@ -1303,7 +1327,7 @@ mod tests {
         assert!(response.status().is_redirection());
 
         // Malformed file: reload aborts and the running ACL is untouched.
-        std::fs::write(&path, "[console.acl\nbroken").expect("write broken config");
+        std::fs::write(&path, "[console.acl\nbroken").must();
         assert!(state.reload_acl_config(path_str).await.is_err());
         assert_eq!(
             state.acl_config_snapshot().bootstrap,
@@ -1317,14 +1341,14 @@ mod tests {
         let user = state
             .create_user("mfa-e2e@rustpbx.com", "mfae2e", "password123")
             .await
-            .expect("seed user");
+            .must();
         let secret = enrollment_secret();
         let code = current_totp_code(&secret, &user.email);
         assert!(
             state
                 .enable_mfa(&user, &secret, &code)
                 .await
-                .expect("enable mfa")
+                .must()
         );
 
         let app = crate::console::handlers::router(state.clone());
@@ -1346,7 +1370,7 @@ mod tests {
                 .map(|v| v.ends_with("/login/mfa"))
                 .unwrap_or(false)
         );
-        let mfa_cookie = cookie_from(&response, "rustpbx_mfa").expect("mfa cookie issued");
+        let mfa_cookie = cookie_from(&response, "rustpbx_mfa").must();
 
         let wrong = post_form(
             &app,
@@ -1358,7 +1382,7 @@ mod tests {
         assert_eq!(wrong.status(), StatusCode::OK);
         let body = axum::body::to_bytes(wrong.into_body(), usize::MAX)
             .await
-            .expect("read body");
+            .must();
         let html = String::from_utf8_lossy(&body).into_owned();
         assert!(html.contains("Invalid verification code"));
 
@@ -1370,8 +1394,8 @@ mod tests {
         )
         .await;
         assert!(good.status().is_redirection());
-        let session_cookie = cookie_from(&good, "rustpbx_session").expect("session cookie issued");
-        let cleared = set_cookie_header(&good, "rustpbx_mfa").expect("mfa cookie cleared");
+        let session_cookie = cookie_from(&good, "rustpbx_session").must();
+        let cleared = set_cookie_header(&good, "rustpbx_mfa").must();
         assert!(cleared.contains("Max-Age=0"), "mfa cookie should be cleared");
 
         let dashboard = get_uri(&app, format!("{}/", base), Some(&session_cookie)).await;
@@ -1388,7 +1412,7 @@ mod tests {
         let user = state
             .create_user("enroll-e2e@rustpbx.com", "enrolle2e", "password123")
             .await
-            .expect("seed user");
+            .must();
 
         let app = crate::console::handlers::router(state.clone());
         let base = state.base_path().to_string();
@@ -1409,7 +1433,7 @@ mod tests {
                 .map(|v| v.ends_with("/login/mfa?mode=enroll"))
                 .unwrap_or(false)
         );
-        let mfa_cookie = cookie_from(&response, "rustpbx_mfa").expect("mfa cookie issued");
+        let mfa_cookie = cookie_from(&response, "rustpbx_mfa").must();
         assert!(
             cookie_from(&response, "rustpbx_session").is_none(),
             "no session cookie before enrollment"
@@ -1424,7 +1448,7 @@ mod tests {
         assert_eq!(page.status(), StatusCode::OK);
         let body = axum::body::to_bytes(page.into_body(), usize::MAX)
             .await
-            .expect("read body");
+            .must();
         let html = String::from_utf8_lossy(&body).into_owned();
         assert!(html.contains("mfa-qr"));
         assert!(html.contains("mfa-secret-input"));
@@ -1435,9 +1459,9 @@ mod tests {
         assert_eq!(secret_response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(secret_response.into_body(), usize::MAX)
             .await
-            .expect("read body");
-        let payload: serde_json::Value = serde_json::from_slice(&body).expect("parse json");
-        let secret = payload["secret"].as_str().expect("secret").to_string();
+            .must();
+        let payload: serde_json::Value = serde_json::from_slice(&body).must();
+        let secret = payload["secret"].as_str().must().to_string();
         assert!(!secret.is_empty());
         assert!(payload["otpauth_uri"].as_str().unwrap_or_default().starts_with("otpauth://"));
         assert!(!payload["qr_png_base64"].as_str().unwrap_or_default().is_empty());
@@ -1463,15 +1487,15 @@ mod tests {
                 .map(|v| v == format!("{}/", base))
                 .unwrap_or(false)
         );
-        let session_cookie = cookie_from(&enroll, "rustpbx_session").expect("session cookie issued");
-        let cleared = set_cookie_header(&enroll, "rustpbx_mfa").expect("mfa cookie cleared");
+        let session_cookie = cookie_from(&enroll, "rustpbx_session").must();
+        let cleared = set_cookie_header(&enroll, "rustpbx_mfa").must();
         assert!(cleared.contains("Max-Age=0"), "mfa cookie cleared via Max-Age=0");
 
         let reloaded = state
             .find_user_by_email(&user.email)
             .await
-            .expect("reload user")
-            .expect("user exists");
+            .must()
+            .must();
         assert!(reloaded.mfa_enabled);
 
         let dashboard = get_uri(&app, format!("{}/", base), Some(&session_cookie)).await;
@@ -1484,13 +1508,13 @@ mod tests {
         let user = state
             .create_user("locked-e2e@rustpbx.com", "lockede2e", "password123")
             .await
-            .expect("seed user");
+            .must();
         let secret = enrollment_secret();
         let code = current_totp_code(&secret, &user.email);
         state
             .enable_mfa(&user, &secret, &code)
             .await
-            .expect("enable mfa");
+            .must();
 
         let app = crate::console::handlers::router(state.clone());
         let base = state.base_path().to_string();
@@ -1502,7 +1526,7 @@ mod tests {
             "identifier=lockede2e&password=password123".to_string(),
         )
         .await;
-        let mfa_cookie = cookie_from(&response, "rustpbx_mfa").expect("mfa cookie issued");
+        let mfa_cookie = cookie_from(&response, "rustpbx_mfa").must();
 
         for attempt in 0..crate::console::MFA_MAX_ATTEMPTS {
             let response = post_form(
@@ -1525,7 +1549,7 @@ mod tests {
         assert_eq!(locked.status(), StatusCode::OK);
         let body = axum::body::to_bytes(locked.into_body(), usize::MAX)
             .await
-            .expect("read body");
+            .must();
         let html = String::from_utf8_lossy(&body).into_owned();
         assert!(
             html.contains("Too many failed attempts"),

@@ -57,6 +57,13 @@ pub fn router(config: CampaignConfig) -> Router {
         }
     };
 
+    router_with_state(state)
+}
+
+/// Build the campaign router around an existing state. Useful when the caller
+/// already holds a [`CampaignState`] (for example to seed data or share an
+/// in-memory database in tests).
+pub fn router_with_state(state: CampaignState) -> Router {
     let internal = Router::new()
         .route("/internal/health", get(health))
         .route("/internal/failure-webhook", post(failure_webhook));

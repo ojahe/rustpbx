@@ -233,17 +233,39 @@ pub async fn await_app_with_file_log_reporting<F: std::future::Future>(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[tokio::test(start_paused = true)]
     async fn file_log_reporting_keeps_polling_app_until_completion() {
         for logging_enabled in [false, true] {
-            let directory = tempfile::tempdir().unwrap();
+            let directory = tempfile::tempdir().must();
             let appender = ActiveFileRollingWriter::new(
                 directory.path().join("main-loop.log"),
                 LogRotationMode::Never,
             )
-            .unwrap();
+            .must();
             let (writer, _guard) = file_log_writer(appender);
             let errors = writer.error_counter();
             let mut tick = tokio::time::interval(Duration::from_secs(15));

@@ -1767,6 +1767,28 @@ impl CallApp for IvrApp {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::call::app::ivr::config::{MenuEntry, MenuNode};
     use crate::call::app::testing::MockCallStack;
@@ -1815,7 +1837,7 @@ mod tests {
         // Simulate sip_session termination: the event loop's cancel token fires
         // and drives IvrApp::on_exit(ExitReason::Cancelled).
         stack.cancel();
-        stack.join().await.expect("cancel should stop app");
+        stack.join().await.must();
 
         assert_eq!(
             ctx.get_var("ivr_end_reason").as_deref(),
@@ -1868,7 +1890,7 @@ mod tests {
 
         // A remote hangup pushes ControllerEvent::Hangup → on_exit(RemoteHangup).
         stack.remote_hangup();
-        stack.join().await.expect("remote hangup should stop app");
+        stack.join().await.must();
 
         assert_eq!(
             ctx.get_var("ivr_end_reason").as_deref(),
@@ -1904,12 +1926,12 @@ mod tests {
             app.session_extensions = Some(extensions.clone());
             app.app_execution_id = Some(3);
 
-            app.on_exit(reason).await.expect("tree IVR exit must succeed");
+            app.on_exit(reason).await.must();
 
             let guard = extensions.read();
             let result = guard
                 .get::<IvrExecResult>()
-                .expect("tree IVR must publish its ivr.exec result");
+                .must();
             assert_eq!(result.status, expected_status);
             assert_eq!(result.reason, expected_reason);
         }
@@ -1944,7 +1966,7 @@ mod tests {
         let guard = ctx.session_extensions.read();
         let result = guard
             .get::<IvrExecResult>()
-            .expect("terminal hangup must publish an ivr.exec result");
+            .must();
         assert_eq!(result.status, "failed");
         assert_eq!(result.reason, "caller_hangup");
     }
@@ -1967,7 +1989,7 @@ mod tests {
 
         app.on_exit(ExitReason::Cancelled)
             .await
-            .expect("on_exit should succeed");
+            .must();
 
         assert!(
             vars.get("ivr_end_reason").is_none(),
@@ -1997,7 +2019,7 @@ mod tests {
         let action = app
             .on_dtmf("1".to_string(), &mut controller, &ctx)
             .await
-            .expect("on_dtmf must not error");
+            .must();
         assert!(
             matches!(action, AppAction::Hangup { .. }),
             "DTMF in an unknown menu must hang up, got {action:?}"

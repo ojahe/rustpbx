@@ -1,3 +1,4 @@
+use super::Must;
 use crate::proxy::tests::common::outbound_failure_with;
 
 async fn outbound_failure(
@@ -44,7 +45,7 @@ async fn outbound_failure_created_uses_the_resolved_originating_agent() {
         let created = events
             .iter()
             .find(|e| e.event.event_type == "call_created")
-            .unwrap();
+            .must();
         assert_eq!(
             created.event.payload["leg_role"], "agent",
             "from={from}, auth={auth:?}"
@@ -66,7 +67,7 @@ async fn outbound_failure_non_agent_stays_session_scoped() {
     let created = events
         .iter()
         .find(|e| e.event.event_type == "call_created")
-        .unwrap();
+        .must();
     assert_eq!(created.event.payload["leg_role"], "caller");
     let hangups: Vec<_> = events
         .iter()

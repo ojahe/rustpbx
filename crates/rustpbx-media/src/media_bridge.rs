@@ -2819,6 +2819,29 @@ fn wire_rtcp_sender_forward(
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use crate::leg::{LegConfig, LegInner};
     use crate::negotiate::CodecInfo;
@@ -2862,7 +2885,7 @@ mod tests {
         use tokio::sync::mpsc;
 
         let mut mb = MediaBridge::new("monitor-exit");
-        let leg = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
+        let leg = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
         mb.replace_leg(LegSide::A, leg).await;
 
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
@@ -2878,12 +2901,12 @@ mod tests {
         // must observe the closed channels and exit promptly.
         tokio::time::timeout(Duration::from_secs(2), health)
             .await
-            .expect("health monitor must exit once the bridge drops")
-            .expect("health monitor task must not panic");
+            .must()
+            .must();
         tokio::time::timeout(Duration::from_secs(2), relay)
             .await
-            .expect("relay-arm monitor must exit once the bridge drops")
-            .expect("relay-arm monitor task must not panic");
+            .must()
+            .must();
 
         // And nothing may be emitted after the drop.
         assert!(
@@ -2978,7 +3001,7 @@ mod tests {
         bridge
             .replace_leg(
                 LegSide::A,
-                LegInner::new("caller", &LegConfig::rtp_pcmu(), None).unwrap(),
+                LegInner::new("caller", &LegConfig::rtp_pcmu(), None).must(),
             )
             .await;
         let mut health = bridge.health_rx();
@@ -2991,24 +3014,24 @@ mod tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
             let _guard = legs.lock();
-            ready_tx.send(()).unwrap();
+            ready_tx.send(()).must();
             let _ = release_rx.recv_timeout(Duration::from_secs(3));
         });
-        ready_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        ready_rx.recv_timeout(Duration::from_secs(1)).must();
         let started = std::time::Instant::now();
         tokio::time::sleep(Duration::from_millis(750)).await;
         let elapsed = started.elapsed();
         let _ = release_tx.send(());
-        holder.join().unwrap();
+        holder.join().must();
         assert!(
             elapsed < Duration::from_millis(1500),
             "disabled quality sampling must not acquire the leg lock at 500ms: {elapsed:?}"
         );
         tokio::time::timeout(Duration::from_secs(6), health.changed())
             .await
-            .expect("existing health sampler must still publish")
-            .unwrap();
-        let snapshot = health.borrow().clone().unwrap();
+            .must()
+            .must();
+        let snapshot = health.borrow().clone().must();
         assert_eq!(snapshot.legs.len(), 1);
         assert_eq!(snapshot.legs[0].leg_id, "caller");
         bridge.close();
@@ -3021,7 +3044,7 @@ mod tests {
         struct Output(Arc<std::sync::Mutex<Vec<u8>>>);
         impl Write for Output {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
+                self.0.lock().must().extend_from_slice(bytes);
                 Ok(bytes.len())
             }
             fn flush(&mut self) -> std::io::Result<()> {
@@ -3037,8 +3060,8 @@ mod tests {
             .with_writer(move || output.clone())
             .finish();
         let windows = || {
-            String::from_utf8(captured.lock().unwrap().clone())
-                .unwrap()
+            String::from_utf8(captured.lock().must().clone())
+                .must()
                 .lines()
                 .filter(|line| {
                     line.contains("bridge media quality window")
@@ -3047,54 +3070,60 @@ mod tests {
                 .map(|line| {
                     let stats = line
                         .split_once("stats=")
-                        .expect("existing quality format")
+                        .must()
                         .1;
                     (
                         line.to_owned(),
-                        serde_json::from_str::<serde_json::Value>(stats).unwrap(),
+                        serde_json::from_str::<serde_json::Value>(stats).must(),
                     )
                 })
                 .collect::<Vec<_>>()
         };
         tracing::subscriber::with_default(subscriber, || {
-            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().must().block_on(async {
                 let quality = crate::quality_stats::QualityStatsConfig {
                     enabled: true, sample_interval_ms: 250, window_ms: 2000, log_interval_ms: 2000,
                 };
                 let mut config = LegConfig::rtp_pcmu();
-                config.bind_ips = vec!["127.0.0.1".parse().unwrap()];
-                config.external_ips = vec!["127.0.0.1".parse().unwrap()];
+                config.bind_ips = vec!["127.0.0.1".parse().must()];
+                config.external_ips = vec!["127.0.0.1".parse().must()];
                 config.enable_latching = false;
                 config.comfort_noise = false;
                 config.quality_stats = quality.clone();
                 config.call_id = Some("single-leg-real-udp".into());
-                let caller = LegInner::new("caller", &config, None).unwrap();
+                let caller = LegInner::new("caller", &config, None).must();
                 let mut remote_config = config.clone();
                 remote_config.quality_stats.enabled = false;
                 remote_config.call_id = None;
-                let remote = LegInner::new("wire-peer", &remote_config, None).unwrap();
-                let offer = caller.create_offer().await.unwrap();
-                remote.apply_remote_sdp(&offer, rustrtc::SdpType::Offer).await.unwrap();
-                let answer = remote.prepare_answer().await.unwrap().to_sdp_string();
-                let answer = remote.commit_local_answer(&answer, rustrtc::SdpType::Answer).await.unwrap();
-                caller.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.unwrap();
+                let remote = LegInner::new("wire-peer", &remote_config, None).must();
+                let offer = caller.create_offer().await.must();
+                remote.apply_remote_sdp(&offer, rustrtc::SdpType::Offer).await.must();
+                let answer = remote.prepare_answer().await.must().to_sdp_string();
+                let answer = remote.commit_local_answer(&answer, rustrtc::SdpType::Answer).await.must();
+                caller.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.must();
                 caller.accept();
                 caller.play(Box::new(crate::audio_source::ToneAudioSource::new(
-                    440, Duration::from_secs(8), 8000).unwrap()), true, None).await.unwrap();
-                let sender = remote.pc().get_transceivers()[0].sender().unwrap();
+                    440, Duration::from_secs(8), 8000).must()), true, None).await.must();
+                let sender = remote.pc().get_transceivers()[0].sender().must();
                 let transport = tokio::time::timeout(Duration::from_secs(1), async {
                     loop {
                         if let Some(transport) = sender.transport() { break transport; }
                         tokio::task::yield_now().await;
                     }
-                }).await.expect("remote UDP transport must be ready");
+                }).await.must();
                 let ssrc = sender.ssrc();
                 let traffic = spawn_inherited(async move {
+                    let start = tokio::time::Instant::now();
                     for sequence in 0..220 {
                         transport.send_rtp(rustrtc::rtp::RtpPacket::new(
                             rustrtc::rtp::RtpHeader::new(0, sequence, sequence as u32 * 160, ssrc),
-                            vec![0xff; 160])).await.unwrap();
-                        tokio::time::sleep(Duration::from_millis(20)).await;
+                            vec![0xff; 160])).await.must();
+                        // Wall-clock anchored pacing: every packet has its own deadline so
+                        // a coarse OS timer (Windows ~15.6ms tick) cannot stretch the
+                        // 4.4s/220-packet cadence and add another periodic quality window.
+                        tokio::time::sleep_until(
+                            start + Duration::from_millis(u64::from(sequence + 1) * 20)
+                        ).await;
                     }
                 });
                 tokio::time::sleep(Duration::from_millis(2150)).await;
@@ -3107,51 +3136,54 @@ mod tests {
                 assert!(first[0].1.get("reports").is_none(), "single-leg reports must appear once under the actual leg");
                 assert!(first[0].0.contains("leg media quality window"));
                 for direction in ["rx_packets_per_second", "tx_packets_per_second"] {
-                    assert!(leg[direction]["avg"].as_f64().unwrap() > 10.0, "real UDP must establish {direction}");
+                    assert!(leg[direction]["avg"].as_f64().must() > 10.0, "real UDP must establish {direction}");
                 }
                 let mut bridge = MediaBridge::new_with_quality_stats("single-leg-real-udp", quality.clone());
-                let callee = LegInner::new("callee", &config, None).unwrap();
-                let second_remote = LegInner::new("second-wire-peer", &remote_config, None).unwrap();
-                let offer = callee.create_offer().await.unwrap();
-                second_remote.apply_remote_sdp(&offer, rustrtc::SdpType::Offer).await.unwrap();
-                let answer = second_remote.prepare_answer().await.unwrap().to_sdp_string();
-                let answer = second_remote.commit_local_answer(&answer, rustrtc::SdpType::Answer).await.unwrap();
-                callee.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.unwrap();
+                let callee = LegInner::new("callee", &config, None).must();
+                let second_remote = LegInner::new("second-wire-peer", &remote_config, None).must();
+                let offer = callee.create_offer().await.must();
+                second_remote.apply_remote_sdp(&offer, rustrtc::SdpType::Offer).await.must();
+                let answer = second_remote.prepare_answer().await.must().to_sdp_string();
+                let answer = second_remote.commit_local_answer(&answer, rustrtc::SdpType::Answer).await.must();
+                callee.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.must();
                 callee.accept();
-                bridge.select_pair(caller.clone(), callee.clone()).await.unwrap();
-                bridge.bridge().await.unwrap();
+                bridge.select_pair(caller.clone(), callee.clone()).await.must();
+                bridge.bridge().await.must();
                 tokio::time::sleep(Duration::from_millis(2100)).await;
-                bridge.clear_selection().await.unwrap();
+                bridge.clear_selection().await.must();
                 caller.play(Box::new(crate::audio_source::ToneAudioSource::new(
-                    440, Duration::from_secs(1), 8000).unwrap()), true, None).await.unwrap();
+                    440, Duration::from_secs(1), 8000).must()), true, None).await.must();
                 // Leave the now-empty bridge alive for another sampler tick.
                 tokio::time::sleep(Duration::from_millis(300)).await;
-                traffic.await.unwrap();
+                traffic.await.must();
                 let expected_rx = caller.pc().received_rtp_packets();
-                let expected_tx: u64 = caller.pc().get_transceivers().into_iter()
-                    .filter_map(|track| track.sender()).map(|sender| sender.packets_sent() as u64).sum();
-                let tail_transport = remote.pc().get_transceivers()[0].sender().unwrap().transport().unwrap();
+                let tail_transport = remote.pc().get_transceivers()[0].sender().must().transport().must();
                 tail_transport.send_rtp(rustrtc::rtp::RtpPacket::new(
-                    rustrtc::rtp::RtpHeader::new(0, 220, 220 * 160, ssrc), vec![0x7f; 160])).await.unwrap();
+                    rustrtc::rtp::RtpHeader::new(0, 220, 220 * 160, ssrc), vec![0x7f; 160])).await.must();
                 tokio::time::timeout(Duration::from_secs(1), async {
                     while caller.pc().received_rtp_packets() == expected_rx { tokio::task::yield_now().await; }
-                }).await.unwrap();
+                }).await.must();
+                // Snapshot tx immediately before stop: the paced egress keeps sending
+                // silence while the tail packet is awaited, and the final window samples
+                // counters at stop time.
+                let expected_tx: u64 = caller.pc().get_transceivers().into_iter()
+                    .filter_map(|track| track.sender()).map(|sender| sender.packets_sent() as u64).sum();
                 caller.stop(); // Must synchronously preserve pending samples and the final UDP tail.
                 caller.stop();
                 callee.stop();
                 bridge.close();
                 let observed = windows();
                 let caller_windows: Vec<_> = observed.iter().filter(|(_, stats)|
-                    stats["legs"].as_array().unwrap().iter().any(|leg| leg["leg_id"] == "caller")).collect();
+                    stats["legs"].as_array().must().iter().any(|leg| leg["leg_id"] == "caller")).collect();
                 assert_eq!(caller_windows.len(), 3, "bridge selection must not add a second diagnostic owner");
-                assert!(observed.iter().all(|(_, stats)| !stats["legs"].as_array().unwrap().is_empty()),
+                assert!(observed.iter().all(|(_, stats)| !stats["legs"].as_array().must().is_empty()),
                     "an empty bridge must not publish fabricated zero-rate groups");
-                let final_leg = &caller_windows.last().unwrap().1["legs"][0];
-                assert_eq!(final_leg["audio_packet_samples"]["ingress"].as_array().unwrap().last().unwrap()["sequence"], 220);
+                let final_leg = &caller_windows.last().must().1["legs"][0];
+                assert_eq!(final_leg["audio_packet_samples"]["ingress"].as_array().must().last().must()["sequence"], 220);
                 for (direction, expected) in [("rx_packets_per_second", expected_rx + 1), ("tx_packets_per_second", expected_tx)] {
                     let integrated: f64 = caller_windows.iter().map(|(_, stats)| {
                         let leg = &stats["legs"][0];
-                        leg[direction]["avg"].as_f64().unwrap() * leg["observed_ms"].as_u64().unwrap() as f64 / 1000.0
+                        leg[direction]["avg"].as_f64().must() * leg["observed_ms"].as_u64().must() as f64 / 1000.0
                     }).sum();
                     assert!((integrated - expected as f64).abs() < 2.0,
                         "all measured intervals including the tail must be retained: {direction}={integrated}, actual={expected}");
@@ -3161,7 +3193,7 @@ mod tests {
                 assert!(observed.iter().all(|(line, _)| line.contains("leg media quality window")),
                     "a bridge containing owned legs must not emit duplicate aggregate quality logs");
                 println!("single_leg_quality_udp_fixture={}", serde_json::to_string(&caller_windows.iter().map(|(line, stats)|
-                    serde_json::json!({"session_id": "single-leg-real-udp", "leg_id": "caller", "raw_log": line, "stats": stats})).collect::<Vec<_>>()).unwrap());
+                    serde_json::json!({"session_id": "single-leg-real-udp", "leg_id": "caller", "raw_log": line, "stats": stats})).collect::<Vec<_>>()).must());
                 second_remote.stop();
                 remote.stop();
             });
@@ -3217,7 +3249,7 @@ mod tests {
                         "PCM has its own complete correlated log; do not duplicate debug objects every interval");
                     self.0
                         .lock()
-                        .unwrap()
+                        .must()
                         .push((std::time::Instant::now(), fields.bridge, fields.stats));
                 }
             }
@@ -3230,7 +3262,7 @@ mod tests {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .unwrap()
+                .must()
                 .block_on(async {
                     // A leg can report before a bridge counter baseline exists.
                     // Its evidence must survive closing before the next sample.
@@ -3260,8 +3292,8 @@ mod tests {
                             MediaBridge::new_with_quality_stats(name, settings.clone());
                         let mut leg_config = LegConfig::rtp_pcmu();
                         leg_config.quality_stats = settings;
-                        leg_config.bind_ips = vec!["127.0.0.1".parse().unwrap()];
-                        leg_config.external_ips = vec!["127.0.0.1".parse().unwrap()];
+                        leg_config.bind_ips = vec!["127.0.0.1".parse().must()];
+                        leg_config.external_ips = vec!["127.0.0.1".parse().must()];
                         leg_config.enable_latching = false;
                         leg_config.comfort_noise = false;
                         if name == "enabled-b" {
@@ -3270,14 +3302,14 @@ mod tests {
                             leg_config.codecs[0].clock_rate = 48000;
                             leg_config.codecs[0].channels = 2;
                         }
-                        let leg = LegInner::new(name, &leg_config, None).unwrap();
+                        let leg = LegInner::new(name, &leg_config, None).must();
                         if enabled {
-                            let remote = LegInner::new("remote", &leg_config, None).unwrap();
-                            let offer = leg.create_offer().await.unwrap();
-                            let answer = remote.answer(&offer).await.unwrap();
-                            leg.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.unwrap();
-                            let local_sender = leg.pc().get_transceivers()[0].sender().unwrap();
-                            let remote_sender = remote.pc().get_transceivers()[0].sender().unwrap();
+                            let remote = LegInner::new("remote", &leg_config, None).must();
+                            let offer = leg.create_offer().await.must();
+                            let answer = remote.answer(&offer).await.must();
+                            leg.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.must();
+                            let local_sender = leg.pc().get_transceivers()[0].sender().must();
+                            let remote_sender = remote.pc().get_transceivers()[0].sender().must();
                             let mut rtcp = remote_sender.subscribe_rtcp();
                             leg.accept();
                             // Keep paced peer audio gated: only the wire fixture below
@@ -3285,7 +3317,7 @@ mod tests {
                             let ingress_sender = remote_sender.clone();
                             let codec = remote_sender.params();
                             reports.push(spawn_inherited(async move {
-                                let transport = ingress_sender.transport().unwrap();
+                                let transport = ingress_sender.transport().must();
                                 for (delay, sequence) in [(0, 100), (1000, 102), (1250, 101)] {
                                     tokio::time::sleep(Duration::from_millis(delay)).await;
                                     let mut payload = if codec.clock_rate == 8000 {
@@ -3301,22 +3333,22 @@ mod tests {
                                             (sequence as u32 - 100) * codec.clock_rate / 50,
                                             ingress_sender.ssrc()),
                                         payload,
-                                    )).await.unwrap();
+                                    )).await.must();
                                 }
                             }));
                             if name == "enabled-a" {
                                 leg.play(Box::new(crate::audio_source::ToneAudioSource::new(
                                     440, Duration::from_secs(1), 8000,
-                                ).unwrap()), true, None).await.unwrap();
+                                ).must()), true, None).await.must();
                                 reports.push(spawn_inherited(async move {
                                     let report = tokio::time::timeout(Duration::from_secs(5), async {
                                         loop {
-                                            if let rustrtc::rtp::RtcpPacket::SenderReport(report) = rtcp.recv().await.unwrap() {
+                                            if let rustrtc::rtp::RtcpPacket::SenderReport(report) = rtcp.recv().await.must() {
                                                 break report;
                                             }
                                         }
-                                    }).await.expect("peer must receive the automatic production SR");
-                                    remote_sender.transport().unwrap().send_rtcp(&[
+                                    }).await.must();
+                                    remote_sender.transport().must().send_rtcp(&[
                                         rustrtc::rtp::RtcpPacket::ReceiverReport(rustrtc::rtp::ReceiverReport {
                                             sender_ssrc: remote_sender.ssrc(),
                                             report_blocks: vec![rustrtc::rtp::ReportBlock {
@@ -3326,60 +3358,60 @@ mod tests {
                                                 delay_since_last_sender_report: 0,
                                             }],
                                         }),
-                                    ]).await.unwrap();
+                                    ]).await.must();
                                 }));
                             }
                             remotes.push(remote);
                         }
                         bridge.replace_leg(LegSide::A, leg).await;
                         if name == "enabled-a" {
-                            let idle = LegInner::new("idle-callee", &leg_config, None).unwrap();
+                            let idle = LegInner::new("idle-callee", &leg_config, None).must();
                             bridge.replace_leg(LegSide::B, idle).await;
                         }
                         bridges.push(bridge);
                     }
                     for report in reports {
-                        report.await.unwrap();
+                        report.await.must();
                     }
                     tokio::time::timeout(Duration::from_secs(1), async {
                         loop {
-                            let report = bridges[1].leg(LegSide::A).unwrap().rtcp_stats().snapshot();
+                            let report = bridges[1].leg(LegSide::A).must().rtcp_stats().snapshot();
                             // Playback may produce an earlier opportunistic RR; wait for the wire fixture's report.
                             if report.jitter_us == 2000 && report.fraction_lost == 32 && report.packets_lost == 1 {
                                 break;
                             }
                             tokio::task::yield_now().await;
                         }
-                    }).await.expect("the bridge must receive the final remote report before closing");
+                    }).await.must();
                     for bridge in &bridges[1..] {
-                        let leg = bridge.leg(LegSide::A).unwrap();
-                        let receiver = leg.pc().get_transceivers()[0].receiver().unwrap();
-                        let values = leg.pc().get_stats().await.unwrap().entries.into_iter().find(|entry|
+                        let leg = bridge.leg(LegSide::A).must();
+                        let receiver = leg.pc().get_transceivers()[0].receiver().must();
+                        let values = leg.pc().get_stats().await.must().entries.into_iter().find(|entry|
                             entry.kind == rustrtc::stats::StatsKind::InboundRtp
-                            && entry.values["ssrc"].as_u64() == Some(receiver.ssrc() as u64)).unwrap().values;
+                            && entry.values["ssrc"].as_u64() == Some(receiver.ssrc() as u64)).must().values;
                         assert!(sample_leg(&leg, true).await.ingress_quality.is_some(), "live RTC stats must reach the quality sampler: {values:?}");
-                        let clock_rate = leg.negotiated().unwrap().audio.unwrap().clock_rate;
-                        expected.lock().unwrap().insert(leg.id().to_string(),
-                            (clock_rate, values["jitter"].as_f64().unwrap() * 1000.0 / clock_rate as f64));
+                        let clock_rate = leg.negotiated().must().audio.must().clock_rate;
+                        expected.lock().must().insert(leg.id().to_string(),
+                            (clock_rate, values["jitter"].as_f64().must() * 1000.0 / clock_rate as f64));
                     }
-                    bridges[2].clear_selection().await.unwrap();
+                    bridges[2].clear_selection().await.must();
                     for bridge in &mut bridges {
                         bridge.close();
                         bridge.close();
                     }
                     tokio::time::timeout(Duration::from_secs(1), async {
                         loop {
-                            if captured.lock().unwrap().len() >= 4 {
+                            if captured.lock().must().len() >= 4 {
                                 break;
                             }
                             tokio::task::yield_now().await;
                         }
-                    }).await.expect("all enabled bridges must publish their final windows before runtime shutdown");
+                    }).await.must();
                     drop(remotes);
                     drop(bridges);
                 });
         });
-        let lines = captured.lock().unwrap();
+        let lines = captured.lock().must();
         assert_eq!(
             lines.len(),
             5,
@@ -3392,8 +3424,8 @@ mod tests {
         let initial_leg = lines
             .iter()
             .find(|(_, id, _)| id.contains("enabled-initial"))
-            .expect("a leg report must not depend on a bridge counter sample");
-        let initial_stats: serde_json::Value = serde_json::from_str(&initial_leg.2).unwrap();
+            .must();
+        let initial_stats: serde_json::Value = serde_json::from_str(&initial_leg.2).must();
         assert!(initial_stats["rx_packets_per_second"].is_null());
         assert_eq!(initial_stats["legs"][0]["leg_id"], "initial-leg");
         assert_eq!(
@@ -3409,22 +3441,22 @@ mod tests {
             for (_, _, stats) in &per_call {
                 assert!(!stats.contains('\n'), "quality stats must stay on one line");
                 let stats: serde_json::Value = serde_json::from_str(stats)
-                    .expect("quality log stats must be JSON");
-                assert!(stats["window_ms"].as_u64().unwrap() > 0);
+                    .must();
+                assert!(stats["window_ms"].as_u64().must() > 0);
                 assert!(
-                    stats["observed_ms"].as_u64().unwrap() <= stats["window_ms"].as_u64().unwrap(),
+                    stats["observed_ms"].as_u64().must() <= stats["window_ms"].as_u64().must(),
                     "logs report their actual measured interval, including final short groups"
                 );
                 assert_eq!(stats["reports"][0]["side"], "caller");
                 assert_eq!(stats["reports"][0]["direction"], "egress");
-                let legs = stats["legs"].as_array().expect("window must retain exact per-leg measurements");
+                let legs = stats["legs"].as_array().must();
                 assert_eq!(legs.len(), if id == "enabled-a" { 2 } else { 1 });
                 assert_eq!(legs[0]["leg_id"], id);
                 assert_eq!(legs[0]["side"], "caller");
                 let packets = &legs[0]["audio_packet_samples"];
                 let received = packets["ingress"]
                     .as_array()
-                    .expect("enabled diagnostics must retain real ingress packet metadata");
+                    .must();
                 assert!(!received.is_empty(), "the peer delivered audio over UDP");
                 assert!(received.len() <= 4, "packet evidence must remain bounded");
                 for packet in received {
@@ -3432,16 +3464,16 @@ mod tests {
                         packet["payload_type"],
                         if id == "enabled-a" { 0 } else { 111 }
                     );
-                    assert!(packet["payload_bytes"].as_u64().unwrap() > 0);
-                    assert!(packet["ssrc"].as_u64().unwrap() > 0);
+                    assert!(packet["payload_bytes"].as_u64().must() > 0);
+                    assert!(packet["ssrc"].as_u64().must() > 0);
                     assert!(packet["sequence"].as_u64().is_some());
                     assert!(packet["timestamp"].as_u64().is_some());
                     let hash = packet["payload_hash"]
                         .as_str()
-                        .expect("payload fingerprint");
+                        .must();
                     assert_eq!(hash.len(), 16);
                     assert!(hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
-                    fingerprints.insert(packet["sequence"].as_u64().unwrap(), hash.to_owned());
+                    fingerprints.insert(packet["sequence"].as_u64().must(), hash.to_owned());
                     assert!(
                         packet.get("payload").is_none(),
                         "audio bytes must not enter logs"
@@ -3450,7 +3482,7 @@ mod tests {
                 if id == "enabled-a" {
                     let sent = packets["egress_attempts"]
                         .as_array()
-                        .expect("plaintext output samples must be identified as pre-send attempts");
+                        .must();
                     assert!(
                         !sent.is_empty(),
                         "the tone reached the egress observation point"
@@ -3469,8 +3501,8 @@ mod tests {
                 assert_eq!(legs[0]["egress_report"]["direction"], "egress");
                 let ingress = &legs[0]["ingress_report"];
                 assert_eq!(ingress["clock_rate"], if id == "enabled-a" { 8000 } else { 48000 }, "missing ingress quality: {stats}");
-                assert!(ingress["ssrc"].as_u64().unwrap() > 0);
-                assert!(ingress["jitter_ms"]["avg"].as_f64().unwrap() > 0.0);
+                assert!(ingress["ssrc"].as_u64().must() > 0);
+                assert!(ingress["jitter_ms"]["avg"].as_f64().must() > 0.0);
                 assert_eq!(legs[0]["rx_packets_per_second"], stats["rx_packets_per_second"]);
                 assert_eq!(legs[0]["tx_packets_per_second"], stats["tx_packets_per_second"]);
                 if id == "enabled-a" {
@@ -3483,9 +3515,9 @@ mod tests {
                 assert!(stats["reports"][1]["rtt_ms"].is_null());
             }
             if id == "enabled-a" {
-                let same_payload_a = fingerprints.get(&100).expect("first wire fixture packet");
-                let same_payload_b = fingerprints.get(&102).expect("second wire fixture packet");
-                let changed_payload = fingerprints.get(&101).expect("changed wire fixture packet");
+                let same_payload_a = fingerprints.get(&100).must();
+                let same_payload_b = fingerprints.get(&102).must();
+                let changed_payload = fingerprints.get(&101).must();
                 assert_eq!(
                     same_payload_a, same_payload_b,
                     "changing RTP sequence/timestamp must not change the payload fingerprint"
@@ -3495,30 +3527,30 @@ mod tests {
                     "changing a payload byte must change its diagnostic fingerprint"
                 );
             }
-            let initial: serde_json::Value = serde_json::from_str(&per_call[0].2).unwrap();
+            let initial: serde_json::Value = serde_json::from_str(&per_call[0].2).must();
             assert_eq!(initial["counter_resets"], 0,
                 "the first observed leg establishes a baseline, not a counter reset");
             assert_eq!(initial["sampling_gaps"], 0,
                 "initializing a bridge must not report a lost sample");
-            let stats: serde_json::Value = serde_json::from_str(&per_call[1].2).unwrap();
+            let stats: serde_json::Value = serde_json::from_str(&per_call[1].2).must();
             assert_eq!(stats["counter_resets"], 0,
                 "normal shutdown of a cleared selection must not invent a counter reset");
             assert_eq!(stats["sampling_gaps"], 0,
                 "normal shutdown must retain the observed window without inventing a gap");
-            assert!(stats["observed_ms"].as_u64().unwrap() > 0,
+            assert!(stats["observed_ms"].as_u64().must() > 0,
                 "closing after clearing selection must retain observed transport coverage");
-            assert!(initial["legs"][0]["ingress_report"]["loss_percent"]["max"].as_f64().unwrap() > 0.0,
+            assert!(initial["legs"][0]["ingress_report"]["loss_percent"]["max"].as_f64().must() > 0.0,
                 "a received RTP sequence hole must be observed on its own leg");
             assert!(stats["legs"][0]["ingress_report"]["loss_percent"].is_null(),
                 "late packet recovery is not a measured zero-loss interval");
-            assert_eq!(stats["legs"][0]["ingress_report"]["jitter_ms"]["max"].as_f64().unwrap(),
-                expected_ingress.lock().unwrap()[id].1,
+            assert_eq!(stats["legs"][0]["ingress_report"]["jitter_ms"]["max"].as_f64().must(),
+                expected_ingress.lock().must()[id].1,
                 "inbound RTP-clock jitter must be converted using the actual negotiated codec clock");
             let report = &stats["reports"][0];
             if id == "enabled-a" {
                 assert_eq!(report["jitter_ms"]["avg"], 2.0);
                 assert_eq!(report["loss_percent"]["avg"], 12.5);
-                assert!(report["rtt_ms"]["avg"].as_f64().unwrap() > 0.0);
+                assert!(report["rtt_ms"]["avg"].as_f64().must() > 0.0);
             } else {
                 assert!(report["jitter_ms"].is_null());
                 assert!(report["loss_percent"].is_null());
@@ -3533,41 +3565,41 @@ mod tests {
         let mut peers = Vec::new();
         let mut remotes = Vec::new();
         for name in ["a", "b", "c"] {
-            let peer = LegInner::new(name, &LegConfig::rtp_pcmu(), None).unwrap();
-            let remote = LegInner::new(format!("remote-{name}"), &LegConfig::rtp_pcmu(), None).unwrap();
-            let offer = peer.create_offer().await.unwrap();
-            let answer = remote.answer(&offer).await.unwrap();
-            peer.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.unwrap();
+            let peer = LegInner::new(name, &LegConfig::rtp_pcmu(), None).must();
+            let remote = LegInner::new(format!("remote-{name}"), &LegConfig::rtp_pcmu(), None).must();
+            let offer = peer.create_offer().await.must();
+            let answer = remote.answer(&offer).await.must();
+            peer.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.must();
             peer.accept();
             remote.accept();
             peers.push(peer);
             remotes.push(remote);
         }
         let mut bridge = MediaBridge::new("switch");
-        bridge.select_pair(peers[0].clone(), peers[1].clone()).await.unwrap();
-        bridge.bridge().await.unwrap();
-        bridge.unbridge().await.unwrap();
+        bridge.select_pair(peers[0].clone(), peers[1].clone()).await.must();
+        bridge.bridge().await.must();
+        bridge.unbridge().await.must();
         let interrupted = Arc::new(AtomicBool::new(false));
         let flag = interrupted.clone();
         peers[0].play(Box::new(crate::audio_source::ToneAudioSource::new(
             440, Duration::from_secs(1), 8000,
-        ).unwrap()), true, Some(Arc::new(move |_| { flag.store(true, Ordering::SeqCst); }))).await.unwrap();
-        bridge.clear_selection().await.unwrap();
+        ).must()), true, Some(Arc::new(move |_| { flag.store(true, Ordering::SeqCst); }))).await.must();
+        bridge.clear_selection().await.must();
         assert!(bridge.leg(LegSide::A).is_none() && bridge.leg(LegSide::B).is_none());
         assert!(!bridge.detached_for_playback());
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!interrupted.load(Ordering::SeqCst), "Clearing selection interrupted caller playback");
         assert!(remotes[0].pc().received_rtp_packets() > 0, "Caller playback needs no selected pair");
-        bridge.select_pair(peers[1].clone(), peers[2].clone()).await.unwrap();
-        bridge.bridge().await.unwrap();
+        bridge.select_pair(peers[1].clone(), peers[2].clone()).await.must();
+        bridge.bridge().await.must();
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!interrupted.load(Ordering::SeqCst), "B-C selection interrupted A hold music");
         assert!(remotes[0].pc().received_rtp_packets() > 0, "A must receive hold audio while B-C is bridged");
-        bridge.select_pair(peers[0].clone(), peers[2].clone()).await.unwrap();
-        bridge.bridge().await.unwrap();
+        bridge.select_pair(peers[0].clone(), peers[2].clone()).await.must();
+        bridge.bridge().await.must();
         assert!(peers[1].pc().local_description().is_some());
-        bridge.select_pair(peers[0].clone(), peers[1].clone()).await.unwrap();
-        bridge.bridge().await.unwrap();
+        bridge.select_pair(peers[0].clone(), peers[1].clone()).await.must();
+        bridge.bridge().await.must();
         assert!(bridge.is_bridged(), "B must be reusable after leaving the bridge");
         for peer in peers.into_iter().chain(remotes) { peer.stop(); }
     }
@@ -3575,8 +3607,8 @@ mod tests {
     #[tokio::test]
     async fn set_legs_and_close() {
         let mut mb = MediaBridge::new("s1");
-        let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
-        let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+        let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
+        let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
         mb.replace_leg(LegSide::A, a).await;
         mb.replace_leg(LegSide::B, b).await;
         assert!(mb.leg(LegSide::A).is_some());
@@ -3590,11 +3622,11 @@ mod tests {
         use rustrtc::rtp::{RtpHeader, RtpPacket};
 
         let mut mb = MediaBridge::new("s4");
-        let leg = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
+        let leg = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
         leg.ingress_tap().set_dtmf_payload_types(vec![101]);
         mb.replace_leg(LegSide::A, leg.clone()).await;
         let mut rx = mb.dtmf_bus();
-        let addr: std::net::SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let addr: std::net::SocketAddr = "127.0.0.1:5000".parse().must();
 
         let egress = RtpPacket::new(RtpHeader::new(101, 1, 100, 1234), vec![1, 0x80, 0, 160]);
         leg.ingress_tap().on_egress(&egress, addr);
@@ -3609,8 +3641,8 @@ mod tests {
         leg.ingress_tap().on_ingress(&ingress, addr);
         let (side, event) = tokio::time::timeout(Duration::from_secs(1), rx.recv())
             .await
-            .expect("ingress DTMF bus timeout")
-            .expect("ingress DTMF bus closed");
+            .must()
+            .must();
         assert_eq!(side.as_str(), "a");
         assert_eq!(event.digit, '2');
         assert_eq!(event.direction, PacketDirection::Ingress);
@@ -3621,8 +3653,8 @@ mod tests {
     #[tokio::test]
     async fn replace_leg_rebridges_active_route() {
         let mut mb = MediaBridge::new("s5");
-        let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
-        let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+        let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
+        let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
         mb.replace_leg(LegSide::A, a).await;
         mb.replace_leg(LegSide::B, b).await;
         mb.close();
@@ -3638,17 +3670,17 @@ mod tests {
         // Two RTP legs negotiate UAC/UAS-style SDP with each other (no DTLS),
         // then the bridge activates the same-codec fast-path relay.
         let mut mb = MediaBridge::new("s6");
-        let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
-        let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+        let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
+        let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
 
-        let a_offer = a.create_offer().await.expect("a offer");
+        let a_offer = a.create_offer().await.must();
         let b_answer = b
             .answer(&a_offer)
             .await
-            .expect("b answers a");
+            .must();
         a.apply_remote_sdp(&b_answer, rustrtc::SdpType::Answer)
             .await
-            .expect("a applies answer");
+            .must();
 
         assert!(a.negotiated().is_some(), "leg A should be negotiated");
         assert!(b.negotiated().is_some(), "leg B should be negotiated");
@@ -3662,7 +3694,7 @@ mod tests {
 
         // Same codec (PCMU) → fast-path relay on both legs.
         for side in [LegSide::A, LegSide::B] {
-            let leg = mb.leg(side).expect("leg");
+            let leg = mb.leg(side).must();
             assert!(
                 leg.egress_is_relay(),
                 "leg {side:?} should use fast-path relay"
@@ -3722,17 +3754,17 @@ mod tests {
             ingress_stall_warn_secs: 0,
         };
         let mut mb = MediaBridge::new("s7");
-        let a = LegInner::new("a", &cfg, None).unwrap();
-        let b = LegInner::new("b", &cfg, None).unwrap();
+        let a = LegInner::new("a", &cfg, None).must();
+        let b = LegInner::new("b", &cfg, None).must();
 
-        let a_offer = a.create_offer().await.expect("a offer");
+        let a_offer = a.create_offer().await.must();
         let b_answer = b
             .answer(&a_offer)
             .await
-            .expect("b answers a (webrtc)");
+            .must();
         a.apply_remote_sdp(&b_answer, rustrtc::SdpType::Answer)
             .await
-            .expect("a applies webrtc answer");
+            .must();
 
         assert!(a.negotiated().is_some());
         assert!(b.negotiated().is_some());
@@ -3745,7 +3777,7 @@ mod tests {
         assert!(mb.is_bridged(), "route should be active after both answer");
         for side in [LegSide::A, LegSide::B] {
             assert!(
-                mb.leg(side).expect("leg").egress_is_relay(),
+                mb.leg(side).must().egress_is_relay(),
                 "WebRTC leg {side:?} should use fast-path relay"
             );
         }
@@ -3791,17 +3823,17 @@ mod tests {
             ingress_stall_warn_secs: 0,
         };
         let mut mb = MediaBridge::new("s-video-rtcp");
-        let a = LegInner::new("a", &cfg, None).unwrap();
-        let b = LegInner::new("b", &cfg, None).unwrap();
+        let a = LegInner::new("a", &cfg, None).must();
+        let b = LegInner::new("b", &cfg, None).must();
 
-        let a_offer = a.create_offer().await.expect("a offer");
+        let a_offer = a.create_offer().await.must();
         let b_answer = b
             .answer(&a_offer)
             .await
-            .expect("b answers a (webrtc video)");
+            .must();
         a.apply_remote_sdp(&b_answer, rustrtc::SdpType::Answer)
             .await
-            .expect("a applies webrtc video answer");
+            .must();
 
         mb.replace_leg(LegSide::A, a).await;
         mb.replace_leg(LegSide::B, b).await;
@@ -3810,7 +3842,7 @@ mod tests {
 
         assert!(mb.is_bridged(), "route should be active after both answer");
         for side in [LegSide::A, LegSide::B] {
-            let leg = mb.leg(side).expect("leg");
+            let leg = mb.leg(side).must();
             assert!(
                 leg.egress_is_relay(),
                 "WebRTC leg {side:?} should use fast-path relay"
@@ -3864,30 +3896,30 @@ mod tests {
             ingress_stall_warn_secs: 0,
         };
 
-        let a = LegInner::new("a", &webrtc_cfg, None).unwrap();
-        let a2 = LegInner::new("a2", &webrtc_cfg, None).unwrap();
-        let a_offer = a.create_offer().await.expect("a offer");
+        let a = LegInner::new("a", &webrtc_cfg, None).must();
+        let a2 = LegInner::new("a2", &webrtc_cfg, None).must();
+        let a_offer = a.create_offer().await.must();
         let a2_answer = a2
             .answer(&a_offer)
             .await
-            .expect("a2 answers a");
+            .must();
         a.apply_remote_sdp(&a2_answer, rustrtc::SdpType::Answer)
             .await
-            .expect("a applies answer");
+            .must();
 
         let mut b_cfg = LegConfig::rtp_pcmu();
         b_cfg.call_id = Some("s8-source".into());
         b_cfg.volume_stats.enabled = true;
-        let b = LegInner::new("b", &b_cfg, None).unwrap();
-        let b2 = LegInner::new("b2", &LegConfig::rtp_pcmu(), None).unwrap();
-        let b_offer = b.create_offer().await.expect("b offer");
+        let b = LegInner::new("b", &b_cfg, None).must();
+        let b2 = LegInner::new("b2", &LegConfig::rtp_pcmu(), None).must();
+        let b_offer = b.create_offer().await.must();
         let b2_answer = b2
             .answer(&b_offer)
             .await
-            .expect("b2 answers b");
+            .must();
         b.apply_remote_sdp(&b2_answer, rustrtc::SdpType::Answer)
             .await
-            .expect("b applies answer");
+            .must();
 
         assert!(a.negotiated().is_some());
         assert!(b.negotiated().is_some());
@@ -3901,11 +3933,11 @@ mod tests {
         assert!(mb.is_bridged(), "cross-transport route should be active");
         // Different codecs (opus vs PCMU) → transcode path, not fast-path relay.
         assert!(
-            !mb.leg(LegSide::A).unwrap().egress_is_relay(),
+            !mb.leg(LegSide::A).must().egress_is_relay(),
             "leg A should use transcode (not relay)"
         );
         assert!(
-            !mb.leg(LegSide::B).unwrap().egress_is_relay(),
+            !mb.leg(LegSide::B).must().egress_is_relay(),
             "leg B should use transcode (not relay)"
         );
         let routes = captured.lock();
@@ -3922,11 +3954,11 @@ mod tests {
 
         b2.accept();
         b2.play(
-            Box::new(crate::audio_source::ToneAudioSource::new(440, Duration::from_secs(1), 8000).unwrap()),
+            Box::new(crate::audio_source::ToneAudioSource::new(440, Duration::from_secs(1), 8000).must()),
             true,
             None,
-        ).await.unwrap();
-        let outbound = get_audio_recv_track(a2.pc()).expect("WebRTC peer audio track");
+        ).await.must();
+        let outbound = get_audio_recv_track(a2.pc()).must();
         let mut decoder = audio_codec::create_decoder(audio_codec::CodecType::Opus);
         tokio::time::timeout(Duration::from_secs(3), async {
             while let Ok(rustrtc::media::frame::MediaSample::Audio(frame)) = outbound.recv().await {
@@ -3935,17 +3967,17 @@ mod tests {
                 }
             }
             panic!("transcoded peer stopped before tone");
-        }).await.expect("tone crossed the existing transcode path");
-        mb.leg(LegSide::A).unwrap().finalize_volume().await.unwrap();
+        }).await.must();
+        mb.leg(LegSide::A).must().finalize_volume().await.must();
         let entries = captured.lock();
         let result = entries.iter().find(|entry| entry.get("message").is_some_and(|value|
-            value == "PCM ingress volume window")).expect("source leg ingress volume was published");
+            value == "PCM ingress volume window")).must();
         assert_eq!(result["session_id"], "s8-source");
         assert_eq!(result["leg_id"], "b");
-        let volume: serde_json::Value = serde_json::from_str(&result["volume"]).unwrap();
+        let volume: serde_json::Value = serde_json::from_str(&result["volume"]).must();
         assert_eq!(volume["direction"], "ingress");
         assert_eq!(volume["measurement"], "pbx_pcm_post_decode");
-        assert!(volume["rms"].as_f64().unwrap() > 1000.0);
+        assert!(volume["rms"].as_f64().must() > 1000.0);
         drop(entries);
         mb.close();
     }
@@ -3963,7 +3995,7 @@ mod tests {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .expect("runtime");
+                    .must();
                 rt.block_on(async {
 
                     let webrtc_cfg = LegConfig {
@@ -4027,28 +4059,28 @@ mod tests {
             ingress_stall_warn_secs: 0,
                     };
 
-                    let a = LegInner::new("a", &webrtc_cfg, None).unwrap();
-                    let a2 = LegInner::new("a2", &webrtc_cfg, None).unwrap();
-                    let a_offer = a.create_offer().await.expect("a offer");
+                    let a = LegInner::new("a", &webrtc_cfg, None).must();
+                    let a2 = LegInner::new("a2", &webrtc_cfg, None).must();
+                    let a_offer = a.create_offer().await.must();
                     let a2_answer = a2
                         .answer(&a_offer)
                         .await
-                        .expect("a2 answers a");
+                        .must();
                     a.apply_remote_sdp(&a2_answer, rustrtc::SdpType::Answer)
                         .await
-                        .expect("a applies answer");
+                        .must();
                     drop(a2);
 
-                    let b = LegInner::new("b", &rtp_opus_cfg, None).unwrap();
-                    let b2 = LegInner::new("b2", &rtp_opus_cfg, None).unwrap();
-                    let b_offer = b.create_offer().await.expect("b offer");
+                    let b = LegInner::new("b", &rtp_opus_cfg, None).must();
+                    let b2 = LegInner::new("b2", &rtp_opus_cfg, None).must();
+                    let b_offer = b.create_offer().await.must();
                     let b2_answer = b2
                         .answer(&b_offer)
                         .await
-                        .expect("b2 answers b");
+                        .must();
                     b.apply_remote_sdp(&b2_answer, rustrtc::SdpType::Answer)
                         .await
-                        .expect("b applies answer");
+                        .must();
                     drop(b2);
 
                     let mut mb = MediaBridge::new("s-opus-xport");
@@ -4059,18 +4091,18 @@ mod tests {
 
                     assert!(mb.is_bridged());
                     assert!(
-                        mb.leg(LegSide::A).unwrap().egress_is_relay(),
+                        mb.leg(LegSide::A).must().egress_is_relay(),
                         "WebRTC↔RTP Opus should use RewriteRelay"
                     );
                     assert!(
-                        mb.leg(LegSide::B).unwrap().egress_is_relay(),
+                        mb.leg(LegSide::B).must().egress_is_relay(),
                         "leg B should use RewriteRelay"
                     );
                     mb.close();
                 });
             })
-            .expect("spawn");
-        handle.join().expect("join");
+            .must();
+        handle.join().must();
     }
 
     /// A same-codec WebRTC↔RTP PCMU bridge uses the fast-path relay and must
@@ -4161,23 +4193,23 @@ mod tests {
             a=ice-ufrag:uv50\r\n\
             a=ice-pwd:ib8b\r\n\
             a=candidate:1 1 udp 2130706431 10.0.0.1 5000 typ host\r\n";
-        let a = LegInner::new("a", &webrtc_cfg, None).unwrap();
+        let a = LegInner::new("a", &webrtc_cfg, None).must();
         a.answer(webrtc_offer)
             .await
-            .expect("a answers webrtc offer");
+            .must();
         assert!(
             a.negotiated().is_some(),
             "leg A profile should be negotiated"
         );
 
         // Leg B: RTP/PCMU — negotiated, transport ready.
-        let b2 = LegInner::new("b2", &rtp_pcmu_cfg, None).unwrap();
-        let b_offer = b2.create_offer().await.expect("b2 offer");
-        let b = LegInner::new("b", &rtp_pcmu_cfg, None).unwrap();
+        let b2 = LegInner::new("b2", &rtp_pcmu_cfg, None).must();
+        let b_offer = b2.create_offer().await.must();
+        let b = LegInner::new("b", &rtp_pcmu_cfg, None).must();
         let b_answer = b.answer(&b_offer)
             .await
-            .expect("b answers rtp offer");
-        b2.apply_remote_sdp(&b_answer, rustrtc::SdpType::Answer).await.expect("RTP peer applies answer");
+            .must();
+        b2.apply_remote_sdp(&b_answer, rustrtc::SdpType::Answer).await.must();
         assert!(
             b.negotiated().is_some(),
             "leg B profile should be negotiated"
@@ -4204,7 +4236,7 @@ mod tests {
         assert!(mb.is_bridged(), "route should be active after both answer");
         for side in [LegSide::A, LegSide::B] {
             assert!(
-                mb.leg(side).unwrap().egress_is_relay(),
+                mb.leg(side).must().egress_is_relay(),
                 "leg {side:?} should select the fast-path relay (armed in background)"
             );
         }
@@ -4231,22 +4263,22 @@ mod tests {
 
         if initial_health.borrow().is_none() {
             tokio::time::timeout(Duration::from_secs(6), initial_health.changed()).await
-                .expect("first health sample must arrive").expect("bridge stays alive");
+                .must().must();
         }
-        let first_health = initial_health.borrow_and_update().clone().unwrap();
+        let first_health = initial_health.borrow_and_update().clone().must();
         for leg in &first_health.legs {
             assert_eq!(leg.egress_mode, crate::media_health::MediaEgressMode::DirectRtpForwarding);
             assert!(leg.volume_egress.is_none(), "direct forwarding must not force PCM decode");
-            let peer = mb.leg_for_id(&leg.leg_id.clone().into()).unwrap();
-            assert!(serde_json::to_value(peer.quality_report(leg.side)).unwrap()["pcmEgress"].is_null(),
+            let peer = mb.leg_for_id(&leg.leg_id.clone().into()).must();
+            assert!(serde_json::to_value(peer.quality_report(leg.side)).must()["pcmEgress"].is_null(),
                 "a pure direct relay must not invent a historical PCM measurement");
         }
 
         // Fallback must switch the session to transcode (relay un-selected).
-        mb.force_transcode().await.expect("force transcode");
+        mb.force_transcode().await.must();
         for side in [LegSide::A, LegSide::B] {
             assert!(
-                !mb.leg(side).unwrap().egress_is_relay(),
+                !mb.leg(side).must().egress_is_relay(),
                 "leg {side:?} should be on transcode after relay-arm fallback"
             );
         }
@@ -4254,15 +4286,15 @@ mod tests {
         b2.accept();
         b2.play(Box::new(crate::audio_source::ToneAudioSource::new(
             440, Duration::from_secs(1), 8000,
-        ).unwrap()), true, None).await.expect("RTP peer sends real PCM audio");
+        ).must()), true, None).await.must();
 
         let mut health = mb.health_rx();
         health.borrow_and_update();
         tokio::time::timeout(Duration::from_secs(6), health.changed()).await
-            .expect("next 5s health sample must arrive").expect("bridge stays alive");
-        assert!(!health.borrow_and_update().as_ref().unwrap().relay_mode,
+            .must().must();
+        assert!(!health.borrow_and_update().as_ref().must().relay_mode,
             "same negotiated codecs do not make forced PCM transcoding a direct relay");
-        let sample = health.borrow_and_update().clone().unwrap();
+        let sample = health.borrow_and_update().clone().must();
         for observed in &sample.legs {
             assert!(matches!(observed.leg_id.as_str(), "a" | "b"));
             assert_eq!(observed.egress_mode, crate::media_health::MediaEgressMode::PcmPacing);
@@ -4270,7 +4302,7 @@ mod tests {
                 assert!(observed.volume_egress.is_none(), "unconnected WebRTC peer supplied no PCM");
                 continue;
             }
-            let volume = observed.volume_egress.as_ref().expect("decoded real RTP peer PCM must be projected");
+            let volume = observed.volume_egress.as_ref().must();
             assert!(volume.sample_count > 0);
             assert_eq!(volume.window_ms, 2000);
             assert!(volume.window_start_micros < volume.window_end_micros);
@@ -4283,7 +4315,7 @@ mod tests {
         // cycle: force_transcode is idempotent while the forced route is
         // active.
         let was_bridged = mb.is_bridged();
-        mb.force_transcode().await.expect("repeat force transcode");
+        mb.force_transcode().await.must();
         assert_eq!(
             mb.is_bridged(),
             was_bridged,
@@ -4291,7 +4323,7 @@ mod tests {
         );
         for side in [LegSide::A, LegSide::B] {
             assert!(
-                !mb.leg(side).unwrap().egress_is_relay(),
+                !mb.leg(side).must().egress_is_relay(),
                 "leg {side:?} must stay on transcode after repeat force"
             );
         }
@@ -4306,17 +4338,17 @@ mod tests {
     async fn leg_pcm_stream_decodes_bridged_audio() {
 
         let mut mb = MediaBridge::new("pcm-stream");
-        let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).unwrap();
-        let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).unwrap();
+        let a = LegInner::new("a", &LegConfig::rtp_pcmu(), None).must();
+        let b = LegInner::new("b", &LegConfig::rtp_pcmu(), None).must();
 
-        let a_offer = a.create_offer().await.expect("a offer");
+        let a_offer = a.create_offer().await.must();
         let b_answer = b
             .answer(&a_offer)
             .await
-            .expect("b answers a");
+            .must();
         a.apply_remote_sdp(&b_answer, rustrtc::SdpType::Answer)
             .await
-            .expect("a applies answer");
+            .must();
 
         mb.replace_leg(LegSide::A, a).await;
         mb.replace_leg(LegSide::B, b).await;
@@ -4325,17 +4357,17 @@ mod tests {
         assert!(mb.is_bridged(), "route should be active after both answer");
 
         // Subscribe to leg B's PCM before playing, so we catch frames early.
-        let leg_b = mb.leg(LegSide::B).expect("leg B");
+        let leg_b = mb.leg(LegSide::B).must();
         let mut stream = leg_b
             .pcm_stream(tokio_util::sync::CancellationToken::new())
-            .expect("leg B PCM stream");
+            .must();
 
         // Play a 440 Hz tone on leg A (egress → RTP → B ingress).
-        mb.unbridge().await.expect("unbridge before tone");
+        mb.unbridge().await.must();
         let handle = mb
             .play_tone_side_only(LegSide::A, "440,200", Duration::ZERO, false)
             .await
-            .expect("play tone on A");
+            .must();
 
         // Drain leg B PCM until we see a non-silence frame.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -4361,8 +4393,8 @@ mod tests {
         );
         let result = tokio::time::timeout(Duration::from_secs(1), handle.done)
             .await
-            .expect("tone playback must finish")
-            .expect("tone playback result");
+            .must()
+            .must();
         assert!(!result.interrupted, "tone must finish at its natural EOF");
         mb.close();
     }
@@ -4434,11 +4466,11 @@ mod tests {
 
         let a_to_b_by_pt: std::collections::HashMap<u8, RtpRewriteRule> = a_to_b
             .iter()
-            .map(|r| (r.match_payload_type.unwrap(), r.clone()))
+            .map(|r| (r.match_payload_type.must(), r.clone()))
             .collect();
         let b_to_a_by_pt: std::collections::HashMap<u8, RtpRewriteRule> = b_to_a
             .iter()
-            .map(|r| (r.match_payload_type.unwrap(), r.clone()))
+            .map(|r| (r.match_payload_type.must(), r.clone()))
             .collect();
 
         // Every video PT on leg A must have a relay rule, stamped with leg B's
@@ -4515,7 +4547,7 @@ mod tests {
         let rtx = [Some(&a_rtx), Some(&b_rtx)];
         let (a_to_b, _) = video_relay_rules(&a, &b, 1, 2, None, None, rtx);
         assert_eq!(a_to_b[0].out_payload_type, Some(112));
-        let repair = a_to_b[0].rtx.as_ref().expect("equivalent codec supports RTX");
+        let repair = a_to_b[0].rtx.as_ref().must();
         assert_eq!(repair.source_payload_type, 97);
         assert_eq!(repair.source_ssrcs, Some((10, 11)));
         assert_eq!(repair.destination.rtx_payload_type, 113);
@@ -4537,7 +4569,7 @@ mod tests {
         let b_reordered = [vcap("H264", 110, Some("profile-level-id=42e015;packetization-mode=1")), reordered];
         let (a_to_b, _) = video_relay_rules(&a, &b_reordered, 1, 2, None, None, rtx);
         assert_eq!(a_to_b[0].out_payload_type, Some(114));
-        assert_eq!(a_to_b[0].rtx.as_ref().unwrap().destination.rtx_payload_type, 115);
+        assert_eq!(a_to_b[0].rtx.as_ref().must().destination.rtx_payload_type, 115);
     }
 
     #[test]
@@ -4568,7 +4600,7 @@ mod tests {
         let catch_all = rules
             .iter()
             .find(|r| r.match_payload_type.is_none())
-            .expect("catch-all rule");
+            .must();
         assert_eq!(catch_all.out_ssrc, 0xBEEF);
         assert_eq!(catch_all.out_payload_type, None);
 
@@ -4576,7 +4608,7 @@ mod tests {
         let voice = rules
             .iter()
             .find(|r| r.match_payload_type == Some(111))
-            .expect("exact voice PT rule");
+            .must();
         assert_eq!(voice.out_payload_type, Some(96));
         assert_eq!(rules.len(), 2);
     }

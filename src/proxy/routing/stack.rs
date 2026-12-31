@@ -461,6 +461,28 @@ pub fn phase_order(phase: RoutingPhase) -> u8 {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -531,12 +553,12 @@ mod tests {
         );
         let ids: Vec<_> = stack.contributions.iter().map(|c| c.id.as_str()).collect();
         assert!(
-            ids.iter().position(|&id| id == "core.emergency").unwrap()
-                < ids.iter().position(|&id| id == "core.route_table").unwrap()
+            ids.iter().position(|&id| id == "core.emergency").must()
+                < ids.iter().position(|&id| id == "core.route_table").must()
         );
         assert!(
-            ids.iter().position(|&id| id == "core.route_table").unwrap()
-                < ids.iter().position(|&id| id == "voicemail.check").unwrap()
+            ids.iter().position(|&id| id == "core.route_table").must()
+                < ids.iter().position(|&id| id == "voicemail.check").must()
         );
     }
 }

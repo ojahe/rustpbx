@@ -1,0 +1,244 @@
+{% extends "console/layout.html" %}
+
+{% block title %}{{ "nav.tenants" | t }} · {{site_name|default('RustPBX')}}{% endblock %}
+
+{% block content %}
+<div class="space-y-6" x-data="tenantsConsole()" x-init="init()">
+    <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div>
+            <h1 class="text-xl font-semibold text-slate-900">{{ "nav.tenants" | t }}</h1>
+            <p class="mt-1 text-sm text-slate-500">Create tenants, review self-service registration requests and enable or disable tenant access.</p>
+        </div>
+        <button type="button" @click="createOpen = !createOpen"
+            class="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-500">
+            New tenant
+        </button>
+    </div>
+
+    <template x-if="error">
+        <div class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700" x-text="error"></div>
+    </template>
+
+    <template x-if="createOpen">
+        <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 class="text-sm font-semibold text-slate-900">Create tenant</h2>
+            <p class="mt-1 text-xs text-slate-500">Creates the tenant and its first administrator account (tenant-scoped, assigned the organisation_admin role).</p>
+            <form class="mt-4 grid gap-3 md:grid-cols-2" @submit.prevent="createTenant()">
+                <label class="flex flex-col gap-1 text-xs font-semibold text-slate-500">Tenant name
+                    <input type="text" x-model.trim="form.name" required
+                        class="rounded-md border border-slate-200 px-3 py-2 text-sm font-normal text-slate-700 focus:border-sky-300 focus:outline-none" />
+                </label>
+                <label class="flex flex-col gap-1 text-xs font-semibold text-slate-500">SIP domain (optional)
+                    <input type="text" x-model.trim="form.sip_domain"
+                        class="rounded-md border border-slate-200 px-3 py-2 text-sm font-normal text-slate-700 focus:border-sky-300 focus:outline-none" />
+                </label>
+                <label class="flex flex-col gap-1 text-xs font-semibold text-slate-500">Administrator email
+                    <input type="email" x-model.trim="form.admin_email" required
+                        class="rounded-md border border-slate-200 px-3 py-2 text-sm font-normal text-slate-700 focus:border-sky-300 focus:outline-none" />
+                </label>
+                <label class="flex flex-col gap-1 text-xs font-semibold text-slate-500">Administrator username
+                    <input type="text" x-model.trim="form.admin_username" required
+                        class="rounded-md border border-slate-200 px-3 py-2 text-sm font-normal text-slate-700 focus:border-sky-300 focus:outline-none" />
+                </label>
+                <label class="flex flex-col gap-1 text-xs font-semibold text-slate-500 md:col-span-2">Initial password
+                    <input type="password" x-model="form.password" required minlength="8"
+                        class="rounded-md border border-slate-200 px-3 py-2 text-sm font-normal text-slate-700 focus:border-sky-300 focus:outline-none" />
+                </label>
+                <div class="flex items-center justify-end gap-2 md:col-span-2">
+                    <button type="button" @click="createOpen = false" class="text-xs font-semibold text-slate-400 hover:text-slate-600">Cancel</button>
+                    <button type="submit" :disabled="busy"
+                        class="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:opacity-60">
+                        <span x-text="busy ? 'Creating…' : 'Create tenant'"></span>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </template>
+
+    <div class="rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div class="border-b border-slate-100 px-5 py-3">
+            <h2 class="text-sm font-semibold text-slate-900">Tenants</h2>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-slate-200 text-sm">
+                <thead class="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
+                    <tr>
+                        <th class="px-4 py-2">ID</th>
+                        <th class="px-4 py-2">Name</th>
+                        <th class="px-4 py-2">Kind</th>
+                        <th class="px-4 py-2">Status</th>
+                        <th class="px-4 py-2">SIP domain</th>
+                        <th class="px-4 py-2">Users</th>
+                        <th class="px-4 py-2">Extensions</th>
+                        <th class="px-4 py-2">Trunks</th>
+                        <th class="px-4 py-2 text-right">Actions</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    <template x-for="tenant in tenants" :key="tenant.id">
+                        <tr>
+                            <td class="px-4 py-2 text-slate-500" x-text="tenant.id"></td>
+                            <td class="px-4 py-2 font-medium text-slate-800" x-text="tenant.name"></td>
+                            <td class="px-4 py-2 text-slate-500" x-text="tenant.kind"></td>
+                            <td class="px-4 py-2">
+                                <span class="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                                    :class="tenant.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'"
+                                    x-text="tenant.status"></span>
+                            </td>
+                            <td class="px-4 py-2 font-mono text-xs text-slate-500" x-text="tenant.sip_domain || '-'"></td>
+                            <td class="px-4 py-2" x-text="tenant.users"></td>
+                            <td class="px-4 py-2" x-text="tenant.extensions"></td>
+                            <td class="px-4 py-2" x-text="tenant.trunks"></td>
+                            <td class="px-4 py-2 text-right">
+                                <button type="button" x-show="!tenant.is_platform" @click="toggleTenant(tenant)"
+                                    class="rounded-md border px-2 py-0.5 text-xs font-semibold transition"
+                                    :class="tenant.status === 'active' ? 'border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100' : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'"
+                                    x-text="tenant.status === 'active' ? 'Disable' : 'Enable'"></button>
+                            </td>
+                        </tr>
+                    </template>
+                    <template x-if="!loading && tenants.length === 0">
+                        <tr><td colspan="9" class="px-4 py-6 text-center text-xs text-slate-400">No tenants yet.</td></tr>
+                    </template>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div class="border-b border-slate-100 px-5 py-3">
+            <h2 class="text-sm font-semibold text-slate-900">Registration requests</h2>
+            <p class="mt-1 text-xs text-slate-500">Public signup requests submitted at /register-tenant.</p>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-slate-200 text-sm">
+                <thead class="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
+                    <tr>
+                        <th class="px-4 py-2">ID</th>
+                        <th class="px-4 py-2">Tenant</th>
+                        <th class="px-4 py-2">Administrator</th>
+                        <th class="px-4 py-2">SIP domain</th>
+                        <th class="px-4 py-2">Status</th>
+                        <th class="px-4 py-2">Created</th>
+                        <th class="px-4 py-2 text-right">Actions</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    <template x-for="req in registrations" :key="req.id">
+                        <tr>
+                            <td class="px-4 py-2 text-slate-500" x-text="req.id"></td>
+                            <td class="px-4 py-2 font-medium text-slate-800" x-text="req.name"></td>
+                            <td class="px-4 py-2 text-xs text-slate-600">
+                                <div x-text="req.admin_username"></div>
+                                <div x-text="req.admin_email"></div>
+                            </td>
+                            <td class="px-4 py-2 font-mono text-xs text-slate-500" x-text="req.sip_domain || '-'"></td>
+                            <td class="px-4 py-2">
+                                <span class="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                                    :class="req.status === 'pending' ? 'bg-amber-50 text-amber-700' : (req.status === 'approved' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700')"
+                                    x-text="req.status"></span>
+                            </td>
+                            <td class="px-4 py-2 text-xs text-slate-500" x-text="appLocalTime(req.created_at)"></td>
+                            <td class="px-4 py-2 text-right">
+                                <template x-if="req.status === 'pending'">
+                                    <div class="flex items-center justify-end gap-1">
+                                        <button type="button" @click="approve(req)"
+                                            class="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100">Approve</button>
+                                        <button type="button" @click="reject(req)"
+                                            class="rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-600 hover:bg-rose-100">Reject</button>
+                                    </div>
+                                </template>
+                                <span x-show="req.status !== 'pending'" class="text-xs text-slate-400" x-text="req.tenant_id ? ('tenant #' + req.tenant_id) : (req.review_note || '')"></span>
+                            </td>
+                        </tr>
+                    </template>
+                    <template x-if="!loading && registrations.length === 0">
+                        <tr><td colspan="7" class="px-4 py-6 text-center text-xs text-slate-400">No registration requests.</td></tr>
+                    </template>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    function tenantsConsole() {
+        return {
+            basePath: '/console',
+            loading: true,
+            busy: false,
+            error: null,
+            tenants: [],
+            registrations: [],
+            createOpen: false,
+            form: { name: '', admin_username: '', admin_email: '', password: '', sip_domain: '' },
+            async init() {
+                await this.reload();
+            },
+            async reload() {
+                this.loading = true;
+                this.error = null;
+                try {
+                    const [t, r] = await Promise.all([
+                        window.apiGet('/tenants'),
+                        window.apiGet('/tenants/registrations'),
+                    ]);
+                    this.tenants = (t && t.items) || [];
+                    this.registrations = (r && r.items) || [];
+                } catch (e) {
+                    this.error = e.message || 'Failed to load tenants';
+                } finally {
+                    this.loading = false;
+                }
+            },
+            async createTenant() {
+                this.busy = true;
+                this.error = null;
+                try {
+                    await window.apiPost('/tenants', {
+                        name: this.form.name,
+                        admin_username: this.form.admin_username,
+                        admin_email: this.form.admin_email,
+                        password: this.form.password,
+                        sip_domain: this.form.sip_domain || null,
+                    });
+                    this.form = { name: '', admin_username: '', admin_email: '', password: '', sip_domain: '' };
+                    this.createOpen = false;
+                    await this.reload();
+                } catch (e) {
+                    this.error = e.message || 'Failed to create tenant';
+                } finally {
+                    this.busy = false;
+                }
+            },
+            async toggleTenant(tenant) {
+                const next = tenant.status === 'active' ? 'disabled' : 'active';
+                try {
+                    await window.apiPatch('/tenants/' + tenant.id, { status: next });
+                    await this.reload();
+                } catch (e) {
+                    this.error = e.message || 'Failed to update tenant';
+                }
+            },
+            async approve(req) {
+                try {
+                    await window.apiPost('/tenants/registrations/' + req.id + '/approve', {});
+                    await this.reload();
+                } catch (e) {
+                    this.error = e.message || 'Failed to approve request';
+                }
+            },
+            async reject(req) {
+                try {
+                    await window.apiPost('/tenants/registrations/' + req.id + '/reject', {});
+                    await this.reload();
+                } catch (e) {
+                    this.error = e.message || 'Failed to reject request';
+                }
+            },
+        };
+    }
+</script>
+{% endblock %}

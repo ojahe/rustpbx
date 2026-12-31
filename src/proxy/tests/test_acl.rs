@@ -1,3 +1,25 @@
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use super::common::{
     create_acl_request, create_test_request, create_test_server_with_config, create_transaction,
 };
@@ -32,7 +54,7 @@ async fn test_acl_module_allow_normal_request() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     // Should continue since it's a normal request
     assert!(matches!(result, ProxyAction::Continue));
@@ -59,7 +81,7 @@ async fn trusted_proxy_uses_second_separate_via_for_inbound_trunk() {
         },
     );
     let (server, config) = create_test_server_with_config(config).await;
-    let module = AclModule::create(server, config).unwrap();
+    let module = AclModule::create(server, config).must();
 
     let mut request = create_test_request(
         rsipstack::sip::Method::Invite,
@@ -87,12 +109,12 @@ async fn trusted_proxy_uses_second_separate_via_for_inbound_trunk() {
     let result = module
         .on_transaction_begin(CancellationToken::new(), &mut tx, cookie.clone())
         .await
-        .unwrap();
+        .must();
 
     assert!(matches!(result, ProxyAction::Continue));
     let trunk = cookie
         .get_extension::<TrunkContext>()
-        .expect("second Via received IP should identify the inbound trunk");
+        .must();
     assert_eq!(trunk.id, Some(401));
     assert_eq!(trunk.name, "forwarded-carrier");
 }
@@ -118,7 +140,7 @@ async fn untrusted_socket_ignores_forwarded_via_for_inbound_trunk() {
         },
     );
     let (server, config) = create_test_server_with_config(config).await;
-    let module = AclModule::create(server, config).unwrap();
+    let module = AclModule::create(server, config).must();
 
     let mut request = create_test_request(
         rsipstack::sip::Method::Invite,
@@ -146,7 +168,7 @@ async fn untrusted_socket_ignores_forwarded_via_for_inbound_trunk() {
     let result = module
         .on_transaction_begin(CancellationToken::new(), &mut tx, cookie.clone())
         .await
-        .unwrap();
+        .must();
 
     assert!(matches!(result, ProxyAction::Abort));
     assert!(cookie.get_extension::<TrunkContext>().is_none());
@@ -173,7 +195,7 @@ async fn test_acl_invalid_rules() {
                 TransactionCookie::default()
             )
             .await
-            .unwrap(),
+            .must(),
         ProxyAction::Continue
     ));
 }
@@ -193,11 +215,11 @@ async fn test_acl_ipv6() {
     let module = AclModule::new(config);
 
     // Test allowed IPv6 directly
-    let ipv6_allowed: std::net::IpAddr = "2001:db8::1".parse().unwrap();
+    let ipv6_allowed: std::net::IpAddr = "2001:db8::1".parse().must();
     assert!(module.is_ip_allowed(&ipv6_allowed).await);
 
     // Test denied IPv6 directly
-    let ipv6_denied: std::net::IpAddr = "2001:db9::1".parse().unwrap();
+    let ipv6_denied: std::net::IpAddr = "2001:db9::1".parse().must();
     assert!(!module.is_ip_allowed(&ipv6_denied).await);
 }
 
@@ -205,7 +227,7 @@ async fn test_acl_ipv6() {
 
 fn create_request_with_from_uri(from_uri: &str) -> rsipstack::sip::Request {
     let host_with_port = rsipstack::sip::HostWithPort {
-        host: "127.0.0.1".parse().unwrap(),
+        host: "127.0.0.1".parse().must(),
         port: Some(5060.into()),
     };
 
@@ -222,7 +244,7 @@ fn create_request_with_from_uri(from_uri: &str) -> rsipstack::sip::Request {
 
     let from = rsipstack::sip::typed::From {
         display_name: None,
-        uri: from_uri.parse().unwrap(),
+        uri: from_uri.parse().must(),
         params: vec![rsipstack::sip::Param::Tag(rsipstack::sip::param::Tag::new(
             "abc123",
         ))],
@@ -295,7 +317,7 @@ async fn test_uri_normalization_rejects_long_from() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert!(
         matches!(result, ProxyAction::Abort),
         "expected Abort for long URI, got {:?}",
@@ -321,7 +343,7 @@ async fn test_uri_normalization_allows_short_from() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert!(
         matches!(result, ProxyAction::Continue),
         "expected Continue for short URI, got {:?}",
@@ -347,7 +369,7 @@ async fn test_uri_normalization_disabled_allows_long() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert!(
         matches!(result, ProxyAction::Continue),
         "expected Continue when disabled, got {:?}",
@@ -380,7 +402,7 @@ async fn test_acl_module_blocks_scanner_user_agent() {
     let result = module
         .on_transaction_begin(CancellationToken::new(), &mut tx, cookie.clone())
         .await
-        .unwrap();
+        .must();
 
     assert!(
         matches!(result, ProxyAction::Abort),
@@ -403,7 +425,7 @@ async fn test_acl_module_allows_normal_user_agent() {
     let result = module
         .on_transaction_begin(CancellationToken::new(), &mut tx, cookie)
         .await
-        .unwrap();
+        .must();
 
     assert!(
         matches!(result, ProxyAction::Continue),

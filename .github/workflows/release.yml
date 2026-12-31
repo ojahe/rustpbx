@@ -1,0 +1,72 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RELEASE_GPG_KEY: ${{ secrets.RELEASE_GPG_KEY }}
+      RELEASE_GPG_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify clean tag checkout and traceable version
+        run: |
+          test -z "$(git status --porcelain)" || { echo "working tree is dirty; refuse to release"; exit 1; }
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            git describe --tags --exact-match "${GITHUB_SHA}"
+            git tag -v "${GITHUB_REF_NAME}" || true
+          fi
+          echo "RELEASE_VERSION=$(git describe --tags --always --dirty)" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --features commerce --bin rustpbx --bin sipflow
+
+      - name: Package release tarball with checksums
+        run: |
+          mkdir -p release/rustpbx-${{ github.ref_name }}
+          cp target/release/rustpbx target/release/sipflow release/rustpbx-${{ github.ref_name }}/
+          cp -r static templates locales config.toml.example release/rustpbx-${{ github.ref_name }}/
+          cp -r docs release/rustpbx-${{ github.ref_name }}/
+          (cd release && tar czf rustpbx-${{ github.ref_name }}-linux-x86_64.tar.gz rustpbx-${{ github.ref_name }})
+          (cd release && sha256sum rustpbx-${{ github.ref_name }}-linux-x86_64.tar.gz > SHA256SUMS)
+          cat release/SHA256SUMS
+
+      - name: Sign checksums with GPG when key is configured
+        if: env.RELEASE_GPG_KEY != ''
+        run: |
+          printf '%s' "$RELEASE_GPG_KEY" | gpg --batch --import
+          gpg --batch --yes --detach-sign --armor \
+            --passphrase "$RELEASE_GPG_PASSPHRASE" \
+            --output release/SHA256SUMS.asc release/SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release/*.tar.gz
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/*.tar.gz
+            release/SHA256SUMS
+            release/SHA256SUMS.asc
+          fail_on_unmatched_files: false

@@ -4,6 +4,28 @@
 //! as `proxy.ingress_stalled`, the hold-suppression contract, the disabled
 //! escape hatch, and the task lifecycle (channel closes on leg `stop()`).
 
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use std::time::Duration;
 
 use rustpbx_media::audio_source::ToneAudioSource;
@@ -31,7 +53,7 @@ async fn audio_transport(
         .find(|t| t.kind() == rustrtc::MediaKind::Audio)
         .and_then(|t| t.sender())
         .and_then(|s| s.transport())
-        .expect("audio RTP transport")
+        .must()
 }
 
 /// Surface the watcher's DEBUG trace (tick decisions, WARN edges) so test
@@ -39,7 +61,7 @@ async fn audio_transport(
 fn init_trace() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_new("rustpbx_media=debug").unwrap(),
+            tracing_subscriber::EnvFilter::try_new("rustpbx_media=debug").must(),
         )
         .with_writer(std::io::stderr)
         .with_target(false)
@@ -62,11 +84,11 @@ async fn pair(
     phone_cfg: &LegConfig,
 ) -> (Leg, Leg, tokio::sync::broadcast::Receiver<IngressStallEvent>) {
     init_trace();
-    let peer = LegInner::new("caller", peer_cfg, None).unwrap();
-    let phone = LegInner::new("phone", phone_cfg, None).unwrap();
-    let offer = peer.create_offer().await.unwrap();
-    let answer = phone.answer(&offer).await.unwrap();
-    peer.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.unwrap();
+    let peer = LegInner::new("caller", peer_cfg, None).must();
+    let phone = LegInner::new("phone", phone_cfg, None).must();
+    let offer = peer.create_offer().await.must();
+    let answer = phone.answer(&offer).await.must();
+    peer.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.must();
     peer.accept();
     phone.accept();
     let rx = peer.subscribe_ingress_stall();
@@ -80,11 +102,11 @@ async fn stall_edge_fires_once_then_resume_when_media_returns() {
     // ~1.5s of 440Hz into the phone's egress → RTP flows into `peer`.
     phone
         .play_media(
-            Box::new(ToneAudioSource::new(440, Duration::from_secs(2), 8000).unwrap()),
+            Box::new(ToneAudioSource::new(440, Duration::from_secs(2), 8000).must()),
             true,
         )
         .await
-        .unwrap();
+        .must();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while peer.pc().received_rtp_packets() < 20 {
         assert!(
@@ -101,8 +123,8 @@ async fn stall_edge_fires_once_then_resume_when_media_returns() {
     phone.stop();
     let stalled = tokio::time::timeout(Duration::from_secs(6), rx.recv())
         .await
-        .expect("stall edge within the 1s threshold + slack")
-        .expect("event channel stays open while the leg lives");
+        .must()
+        .must();
     assert_eq!(stalled.kind, IngressStallKind::Stalled);
     assert_eq!(stalled.leg_id, "caller");
     assert!(stalled.silent_secs >= 1, "silent for {:?}", Duration::from_secs(stalled.silent_secs));
@@ -124,14 +146,14 @@ async fn stall_edge_fires_once_then_resume_when_media_returns() {
     // socket feed looks like to the watcher). One advance → one `resumed`
     // edge; a second frozen window then re-arms and fires again.
     let transport = audio_transport(&peer).await;
-    let addr: std::net::SocketAddr = "127.0.0.1:5000".parse().unwrap();
+    let addr: std::net::SocketAddr = "127.0.0.1:5000".parse().must();
     transport
         .feed_packet(bytes::Bytes::from(inbound_rtp_bytes(1, 160, 999)), addr)
         .await;
     let resumed = tokio::time::timeout(Duration::from_secs(3), rx.recv())
         .await
-        .expect("resume edge when media returns")
-        .unwrap();
+        .must()
+        .must();
     assert_eq!(resumed.kind, IngressStallKind::Resumed);
     assert!(resumed.silent_secs >= 1);
 
@@ -144,11 +166,11 @@ async fn hold_suppression_keeps_expected_silence_off_the_wire_events() {
 
     phone
         .play_media(
-            Box::new(ToneAudioSource::new(440, Duration::from_secs(2), 8000).unwrap()),
+            Box::new(ToneAudioSource::new(440, Duration::from_secs(2), 8000).must()),
             true,
         )
         .await
-        .unwrap();
+        .must();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while peer.pc().received_rtp_packets() < 20 {
         assert!(tokio::time::Instant::now() < deadline, "caller never received media");
@@ -179,8 +201,8 @@ async fn hold_suppression_keeps_expected_silence_off_the_wire_events() {
     );
     let stalled = tokio::time::timeout(Duration::from_secs(3), rx.recv())
         .await
-        .expect("fresh-window stall edge after unhold")
-        .unwrap();
+        .must()
+        .must();
     assert_eq!(stalled.kind, IngressStallKind::Stalled);
 
     // Teardown: dropping the leg drops the event sender → the session-side
@@ -204,11 +226,11 @@ async fn disabled_watcher_stays_silent() {
     let (peer, phone, mut rx) = pair(&leg_cfg(0), &leg_cfg(0)).await;
     phone
         .play_media(
-            Box::new(ToneAudioSource::new(440, Duration::from_secs(2), 8000).unwrap()),
+            Box::new(ToneAudioSource::new(440, Duration::from_secs(2), 8000).must()),
             true,
         )
         .await
-        .unwrap();
+        .must();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while peer.pc().received_rtp_packets() < 20 {
         assert!(tokio::time::Instant::now() < deadline, "caller never received media");

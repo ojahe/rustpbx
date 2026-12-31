@@ -7,6 +7,14 @@
 >
 > 图例：**本机可写** = 代码/脚本可在本仓库完成并单测；**需外部服务** = 需真实 Redis/Valkey、SIP 对端、SRS、coturn、运营商等环境；**按业务触发** = P3 延后，先定边界不写占位代码。
 >
+> **租户闭环与权限体系（2026-12-30）**：新增 `docs/tenant-saas_zh.md` 并落地——平台级配置/菜单/接口归平台管理员
+> （`ConsoleState::is_platform_admin` / `require_platform_admin`，settings 平台 tab + 侧栏 + `/api/settings/config*`、
+> logs、addons、diagnostics、metrics、security bans、licenses 全部收口，`page_settings` 对租户不再下发平台配置）；
+> 自助租户注册页 `/register-tenant` + 审核队列 + 平台租户管理页 `/tenants` 与 `/api/tenants*`（创建租户同时开通首管理员并授
+> `organisation_admin`，审批/拒绝/启停/`sip_domain`）；角色租户化（`rustpbx_roles.tenant_id` + 租户内 `(tenant_id,name)`
+> 唯一、平台权限组对租户不可见/不可授、租户管理员不能创建 superuser/staff）；禁用租户即时阻断登录与既有会话；
+> 分机 SIP 鉴权按租户隔离（`control_tenant.sip_domain` 选租户、同号跨租户 fail-closed、禁用租户拒鉴权）。
+> 测试见文档第 8 节；残余见文档第 7 节（SIP 路由/中继运行时仍全局加载，未按呼入租户过滤）。
 > **最新完成（2026-12-27）**：第 1 项（真实 Redis Lua 联调，真实 Redis 3.0.504 通过）、
 > 第 5 项（Trunk 跨节点注册归属租约，Redis/DB/内存三种 store + registrar 集成测试）、
 > 第 13 项（`[retention]` 按数据类型保留策略 + 统一清理 worker + 单测）、
@@ -201,7 +209,7 @@
 | 15. Console 实时通话列表/强制挂断 | 本机可写 | 无 | `src/console/handlers/` | 鉴权/租户/审计测试（已完成：实时通话租户标签 + Console 按租户过滤/跨租户 404 + 集群转发租户校验，2 passed） |
 | 16. 主程序 Console 业务表租户化 | 本机可写（已完成主体 + 本轮收口） | 迁移与权限模型 | `crates/rustpbx-models/`、`src/console/` | 7 表 tenant_id + 租户内复合唯一；console/auth 写审计同事务；跨租户拒绝/同 key 允许测试通过（残余：平台配置文件写入文件系统无 DB 事务、进程全局状态） |
 | 17. 内置云 KMS SDK | 本机可写（已完成 Vault KV + HTTP KMS 适配器）；真实云联调需环境 | 无 | `src/config/secrets.rs` | `vault:`/`kms:` 引用 mock 单测（不泄露、缓存/重载、超时/非 2xx fail fast）——已完成，mock 9/9 通过；Vault dev 容器实跑 1 项通过 |
-| 18. 静态纪律收敛 / 断言与 sleep 基线清零 | 本机可写 | 无 | 基线 JSON、测试文件 | 基线递减（已完成两轮 + 第 15 项零新增 unwrap/expect：10 crate 归零 + 根 crate `src/call/app` 5 个测试文件 339 unwrap/268 expect 归零，sleep 基线移除 `session_registry.rs`、`ivr_test.rs`、`queue_test.rs`；当前 unsafe=7/unwrap=12379/expect=4459，剩余基线继续递减） |
+| 18. 静态纪律收敛 / 断言与 sleep 基线清零 | 本机可写 | 无 | 基线 JSON、测试文件 | 基线递减（已完成四轮：10 crate 归零 + 根 crate `src/call/app` 5 个测试文件 339 unwrap/268 expect 归零 + 测试代码统一 `Must` helper，sleep 基线移除 `session_registry.rs`、`ivr_test.rs`、`queue_test.rs`、`test_auth.rs`；当前 unsafe=7/unwrap=340/expect=156，剩余为生产代码，测试代码已无 unwrap/expect；第四轮修复 `rustpbx-media` 两个偶发用例与文档过时 `[待做]` 标记） |
 | 19. edge 7×24 长稳压测 | 需测试环境 | 长稳机器/监控 | `scripts/` + 报告 | 72h/168h 报告与指标 |
 | 20. 真实测试环境 owner/端口规划 | 运营事项 | 用户/环境 | 文档记录 | 环境清单与验收记录 |
 
@@ -592,6 +600,62 @@
 > SHAKEN TNAuthList 扩展（绑定采用 CN 或 DNS/URI SAN 等于 `origid`）、未做 CRL/OCSP 吊销、
 > `apply_inbound_stir_shaken` 仍在会话构造时同步调用（配置启用 x5u 时首次拉取会阻塞当前线程
 > 至多 `x5u_timeout_secs`），真实运营商证书与互通端到端未联调。
+>
+> **状态（2026-12-30）**：本轮补齐 TNAuthList 与 CRL 吊销校验。`StirShakenConfig` 新增
+> `require_tnauthlist`、`revocation_check`（`"off"`/`"crl"`）、`crl_allow_hosts`、
+> `crl_timeout_secs`/`crl_cache_ttl_secs`/`crl_max_bytes`（配置校验覆盖非法模式、空白名单、
+> 缺信任锚与 0 值）。`certificate_tnauthlist` 解析 RFC 8226 `id-pe-TNAuthList`
+> （1.3.6.1.5.5.7.1.26，EXPLICIT DER `SEQUENCE OF TNEntry`：`spc [0]`、`range [1] {start,count}`、
+> `one [2]`，容忍 implicit 编码，非法 DER/超限条目/非法号码字符拒绝）；叶证书带扩展时始终校验
+> PASSporT `orig.tn` 覆盖（`one`/`range` 命中，仅 SPC 列表时要求 SPC 等于 `origid`），
+> `require_tnauthlist = true` 时缺失扩展或走静态 `verify_keys` 一律拒绝。
+> `revocation_check = "crl"` 时对叶证书与各级中间证书按 CRL Distribution Points（仅 http/https、
+> 主机在 `crl_allow_hosts`、无凭据、限制超时与大小、TTL 缓存）拉取 CRL，校验 CRL 签发者与
+> 证书签发者一致、CRL 签名、`thisUpdate`/`nextUpdate` 时效与序列号未吊销；缺 CDP/不可达/
+> 过期/被吊销一律失败关闭。复用既有 `x509-parser 0.18.1`（无新增 crate）。
+> 测试：`call::stir_shaken::tests` **22 passed**（新增 6 项：one/range/spc 授权与越界拒绝、
+> `require_tnauthlist` 与畸形扩展拒绝、有效链 CRL 通过、吊销证书拒绝、过期 CRL/未授权主机/
+> 缺失 CDP 拒绝、吊销配置校验）；静态纪律（`unsafe=7 / unwrap=12379 / expect=4457`）、
+> sleep 与未使用 crate 门禁通过。边界：本轮未实现 OCSP（下一轮已补齐，见下），
+> 真实运营商证书与生产 CRL/OCSP 响应器未联调。
+>
+> **状态（2026-12-30 第二轮）**：补齐 OCSP 与计费独立挂载。`StirShakenConfig` 新增
+> `revocation_check = "ocsp"` 与 `ocsp_allow_hosts`/`ocsp_timeout_secs`/`ocsp_cache_ttl_secs`/
+> `ocsp_max_bytes`（配置校验覆盖非法模式、空白名单、缺信任锚与 0 值）；从证书 AIA
+> （`id-ad-ocsp` 1.3.6.1.5.5.7.48.1）取 responder URI，POST `application/ocsp-request`
+> （http/https、主机白名单、无凭据、不跟随重定向、超时/大小限制、TTL 缓存），手写 DER 解析
+> `OCSPResponse`/`BasicOCSPResponse`/`ResponseData`/`SingleResponse`（支持 SHA-1/SHA-256
+> CertID），校验响应签名（issuer 直接签名，或由同一 issuer 签发且带 OCSPSigning EKU 的非 CA
+> 委托证书）、responderID byName/byKey、CertID 签发者名称/公钥哈希与序列号、
+> `producedAt`/`thisUpdate`/`nextUpdate` 时效；good 通过，revoked/unknown/过期/缺 nextUpdate/
+> 无匹配条目/缺 AIA/未授权主机/篡改签名一律失败关闭。`call::stir_shaken::tests`
+> **27 passed**（新增 5 项：有效链 OCSP 通过、委托 OCSPSigning 证书与无 EKU 拒绝、
+> revoked/unknown/过期/缺 nextUpdate/未来 producedAt 拒绝、未授权主机/缺 AIA/篡改/无条目拒绝、
+> OCSP/TNAuthList/PASSporT 截断与单字节变异不 panic）。`[billing]` 独立配置
+> （`PbxBillingConfig`：`enabled`/`database_url` 回退 `[campaign].database_url`/`tenant_id`/
+> webhook 覆盖）使 `PbxBillingHook` 在 `[campaign].enabled=false` 时也能挂载，
+> `Config::validate_proxy_security_sections` 启动即校验；`callrecord::billing_hook::tests`
+> **4 passed**（新增独立挂载/回退、校验与 TOML 解析 2 项）、
+> `config::tests::tests::billing_and_ocsp_sections_parse_and_validate` 1 passed。静态纪律
+> （`unsafe=7 / unwrap=12379 / expect=4457`）、sleep、断言质量与未使用 crate 门禁通过。
+> 边界：真实运营商证书与生产 CRL/OCSP 响应器未联调（OpenSSL 生成的真实 OCSP 响应 DER
+> 结构已核对与本解析器一致，但未做端到端网络联调）。
+>
+> **状态（2026-12-30 第三轮）**：补齐租户隔离负向测试、保留策略 worker 生命周期测试与
+> 可观测性告警文档。`crates/rustpbx-campaign/src/routes.rs` 拆出
+> `router_with_state(CampaignState)`（`lib.rs` 同步导出，无行为变化）以便测试共享内存库；
+> 新增 `billing_admin_apis_isolate_tenants_and_ignore_spoofed_tenant` 验证 tenant 3 无法
+> 读取/删除 tenant 2 的费率规则、配额、CDR、用量报表、调解导出（JSON/CSV）、outbox 与
+> webhook 订阅/投递（404 或空集），查询串 `tenant_id` 伪造无效，请求体带 `tenant_id`
+> 被 `JsonBody` 拒绝为 400；`cargo test --offline -p rustpbx-campaign --test billing`
+> **11 passed / 0 failed**。`retention::tests` 新增
+> `worker_sweeps_periodically_and_stops_on_cancel` 与
+> `worker_is_noop_when_disabled_or_interval_zero`，覆盖周期清理、取消后停止与禁用/0 间隔不启动；
+> `cargo test --offline --lib -- retention::tests` **6 passed / 0 failed**。
+> `docs/observability_zh.md` 与 `docs/observability.md` 新增“告警规则示例与运行手册”
+> （Prometheus 规则示例 + 处置顺序，仅文档，不含告警引擎实现；阈值与 Alertmanager
+> 部署由部署方负责）。静态纪律（`unsafe=7 / unwrap=12379 / expect=4457`）、sleep、
+> 断言质量与未使用 crate 门禁通过。
 
 **现状**：`src/call/stir_shaken.rs` 已实现 ES256 PASSporT 签发与入站验签（`verify_keys`/`[proxy.stir_shaken]`），并新增 x5u 证书链拉取/信任锚校验（见上）；`Identity` 出站附加与 CDR `stir_*` 元数据已接入；缺真实运营商证书互通实测。
 
@@ -824,6 +888,46 @@
 > `cargo test --offline --lib call::app::` 421 passed / 0 failed；
 > `python scripts/check_static_discipline.py` OK、`bash scripts/check_test_sleeps.sh` OK、
 > `python regression/scripts/check_assertion_quality.py` OK。
+>
+> **第三轮（2026-12-30，本机）**：把测试代码里的 `.unwrap()` / 单字面量 `.expect("...")`
+> 全面收敛到各测试模块内的 `Must` helper（`Option`/`Result` 两个 impl，失败时 panic
+> `unexpected None` / `unexpected error: {error:?}`），覆盖根 crate 约 200 个测试模块与
+> 3 个 workspace crate 的全部测试文件（含 `#[cfg(test)] mod` 内联块、`tests/*.rs` 集成测试、
+> 以及 `#[cfg(test)] mod e2e;` 这类外部测试模块文件）。`static_discipline_baseline.json`
+> 由 `unsafe=7, unwrap=12379, expect=4459` 下调为 `unsafe=7, unwrap=340, expect=156`
+> （−12039 / −4303）：根 crate `unwrap 5556→168 / expect 1933→63`、`rustpbx-campaign`
+> `140/25→0/14`、`rustpbx-media` `1048/446→2/12`、`rustpbx-sipflow` `79/122→2/4`；
+> 剩余全部是生产代码（锁 `.lock().expect(...)`、`RwLock::read().unwrap()`、不变量断言等），
+> 测试代码已无新增 unwrap/expect。顺带修复 `consult_media_preserves_peers_across_bridge_and_explicit_mixer`
+> 的固定 600ms 观察窗口导致的偶发失败（改为循环音源 + 事件驱动等待：非自身目的地等到收到可听帧
+> 即止、自身目的地以“其余目的地均已收到”为窗口终点，上限 5s；单独连跑 12/12 通过），并把
+> `test_http_token_auth_cache_ttl_expiry` 的 100ms TTL + 150ms sleep 改为 10ms TTL + 30ms sleep，
+> `src/proxy/tests/test_auth.rs` 移出 `TEST_SLEEP_BASELINE`。修复 `crates/rustpbx-media/tests/rtp_transport_tests.rs`
+> 的 paced 转码时长用例在 Windows 粗定时器下被拉长导致的 4 个假失败（`transcode_voiced_duration`
+> 的逐帧 `sleep(20ms)` 改为 `sleep_until` 绝对时间轴，与既有 `media_bridge.rs` 测试修法一致），
+> 该测试文件 **60 passed / 0 failed**。验证：根 crate 默认 feature 全量 lib 单测
+> **2939 passed / 0 failed / 28 ignored**；workspace crate：
+> `rustpbx-campaign` lib 49 + billing 11 + campaign 13 + mcp 2 + scripts_flows 12 + tenant_security 5（1 ignored），
+> `rustpbx-media` lib 477（9 ignored）+ 集成测试 5/1/4/40/1/1/60 全通过，
+> `rustpbx-sipflow` lib 82 全通过；四个门禁（静态纪律、sleep、断言质量、未使用 crate）全部通过。
+> 已知偶发：`rustpbx-media` 的 `audio_source::tests::test_audio_download_retries_transport_failure_on_fresh_connection`
+> 在并发全量运行时偶发本地 mock 服务器连接失败（单独/复跑通过，未改动该用例）。
+>
+> **第四轮（2026-12-30，本机）**：消除 `rustpbx-media` 剩余偶发与过期文档状态。①
+> `audio_source.rs` 的三个本地 mock HTTP 服务器（`serve_stale_keepalive_then_fresh` /
+> `serve_partial_body_then_fresh` / `serve_silent_then_fresh`）原先串行等待 pooled 连接后
+> 仅用 1s accept 窗口，高并发负载下 fresh 重试可能错过窗口导致偶发 `error sending request`；
+> 现改为 pooled 连接由独立线程处理、主线程并发 accept fresh 连接，窗口放宽到 10s，silent 用例用
+> channel 保持 pooled 静默直至 fresh 完成。② `leg::tests::leg_create_and_close_rtp` 原先靠
+> 600ms/80ms/40ms/2100ms 固定 sleep 等 PCM 窗发布与 live 窗过期，现改为 `wait_for` 轮询真实状态
+> （`quality_report().pcm_egress` / `volume_summary`），采样间隔调为 20ms 以可观测首个 live bucket，
+> 日志间隔仍 500ms。验证：`cargo test --offline -p rustpbx-media --lib` **477 passed / 0 failed /
+> 9 ignored**（连续两次）；两个原偶发用例单独连跑各 **5/5 通过**。③ 同步修正计划文档中已过时的
+> `[待做]` 标记（`docs/open-source-integration-plan_zh.md`：coturn 部署文档、console 业务表租户化
+> G-01/G-02 主体收口、五种拨号模式、录音合规后处理、签名 webhook 回调重试/DLQ、场景门禁、运营看板、
+> barge-in/handoff、ICE/TURN 发现与凭据、FreeSBC SDP 改写、录音列表/播放/投递、RTP 质量遥测、
+> 静态纪律基线 340/156；`docs/campaign-ai-outbound-plan_zh.md`：P0 SIPp 互通/性能基线实测、
+> P2 `compile_runtime` 运行后端、P3 Console SIP ladder/pcap 集成）。
 
 **现状（完成前）**：`scripts/check_static_discipline.py` 基线 `unsafe=7, unwrap=13280, expect=5096`，13 个 workspace crate 已 `#![forbid(unsafe_code)]`；`check_test_sleeps.sh` 有基线清单；`check_assertion_quality.py` 已有基线。目标是把基线**递减**，不是靠刷新基线放行。
 

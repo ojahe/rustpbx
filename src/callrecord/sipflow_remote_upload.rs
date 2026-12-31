@@ -213,6 +213,28 @@ impl CallRecordHook for SipFlowRemoteUploadHook {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use axum::{Json, Router, routing::post};
     use std::sync::{
@@ -241,8 +263,8 @@ mod tests {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("bind upload server");
-        let address = listener.local_addr().expect("upload server address");
+            .must();
+        let address = listener.local_addr().must();
         crate::utils::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
@@ -287,7 +309,7 @@ mod tests {
             None,
             Arc::new(std::sync::OnceLock::new()),
         )
-        .expect("remote upload hook");
+        .must();
         let now = chrono::Utc::now();
         let mut record = CallRecord {
             call_id: "remote-early-media".to_string(),
@@ -299,7 +321,7 @@ mod tests {
 
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .expect("delegate early media upload");
+            .must();
 
         assert_eq!(requests.load(Ordering::Relaxed), 1);
     }

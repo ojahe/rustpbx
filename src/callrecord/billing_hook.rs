@@ -1,13 +1,15 @@
 //! Main PBX CDR → frozen billing CDR connector.
 //!
-//! Mounted on the call-record manager when `[campaign].enabled` is true. Each
-//! owned, completed call record is settled into the campaign billing ledger
-//! (rating, quota and signed tenant webhooks) through
+//! Mounted on the call-record manager when `[billing].enabled` is true
+//! (independent of `[campaign]`), or when `[campaign].enabled` is true without
+//! a `[billing]` section. Each owned, completed call record is settled into
+//! the billing ledger (rating, quota and signed tenant webhooks) through
 //! [`rustpbx_campaign::billing::settle_pbx_call`]. Calls that belong to a
 //! campaign are skipped here because the campaign control plane settles them
 //! itself with campaign metadata.
 
 use crate::callrecord::{CallRecord, CallRecordHook};
+use crate::config::PbxBillingConfig;
 use rustpbx_campaign::{
     CampaignConfig,
     billing::{self, PbxSettleCall},
@@ -29,6 +31,40 @@ impl PbxBillingHook {
             state,
             default_tenant_id: config.pbx_billing_tenant_id,
         })
+    }
+
+    /// Build the hook from the standalone `[billing]` section. Falls back to
+    /// `[campaign].database_url` (and its webhook settings when `[billing]`
+    /// leaves them unset) so PBX billing works with `[campaign]` disabled.
+    pub fn from_billing_config(
+        billing: &PbxBillingConfig,
+        campaign: Option<&CampaignConfig>,
+    ) -> anyhow::Result<Self> {
+        billing
+            .validate()
+            .map_err(|error| anyhow::anyhow!("invalid [billing] configuration: {error}"))?;
+        let database_url = billing
+            .database_url
+            .clone()
+            .or_else(|| campaign.map(|config| config.database_url.clone()))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "billing.database_url is required when [campaign] is not configured"
+                )
+            })?;
+        if database_url.trim().is_empty() {
+            anyhow::bail!("billing.database_url must not be empty");
+        }
+        let mut resolved = campaign.cloned().unwrap_or_default();
+        resolved.enabled = true;
+        resolved.database_url = database_url;
+        resolved.pbx_billing_tenant_id = billing.tenant_id;
+        if billing.webhook_url.is_some() {
+            resolved.billing_webhook_url = billing.webhook_url.clone();
+            resolved.billing_webhook_secret = billing.webhook_secret.clone();
+            resolved.billing_webhook_max_attempts = billing.webhook_max_attempts;
+        }
+        Self::new(&resolved)
     }
 }
 
@@ -192,6 +228,28 @@ impl CallRecordHook for PbxBillingHook {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::callrecord::{CallDetails, CallRecordRewrite, CdrRowOwner};
     use chrono::DateTime;
@@ -205,7 +263,7 @@ mod tests {
     }
 
     fn timestamp_ms(ms: i64) -> DateTime<chrono::Utc> {
-        DateTime::from_timestamp_millis(ms).expect("valid timestamp")
+        DateTime::from_timestamp_millis(ms).must()
     }
 
     fn test_record(call_id: &str) -> CallRecord {
@@ -239,8 +297,8 @@ mod tests {
 
     #[tokio::test]
     async fn settles_owned_pbx_record_and_skips_campaign_or_unowned() {
-        let hook = PbxBillingHook::new(&campaign_config()).unwrap();
-        hook.state.ensure_migrated().await.unwrap();
+        let hook = PbxBillingHook::new(&campaign_config()).must();
+        hook.state.ensure_migrated().await.must();
         rustpbx_tenant::any_sql::query(
             &hook.state.pool,
             "INSERT INTO billing_rate_rule
@@ -266,19 +324,19 @@ mod tests {
         .bind(1_i64)
         .execute(&hook.state.pool)
         .await
-        .unwrap();
+        .must();
         billing::set_quota(&hook.state.pool, 1, 10_000_000, "CNY")
             .await
-            .unwrap();
+            .must();
 
         let mut record = test_record("pbx-test-call-1");
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .unwrap();
+            .must();
         let cdr = billing::get_cdr_by_call(&hook.state.pool, 1, "pbx:pbx-test-call-1:1000")
             .await
-            .unwrap()
-            .expect("pbx cdr settled");
+            .must()
+            .must();
         assert_eq!(cdr.source, "pbx");
         assert_eq!(cdr.campaign_id, "pbx");
         assert_eq!(cdr.trunk, "carrier-a");
@@ -289,11 +347,11 @@ mod tests {
         let mut replay = test_record("pbx-test-call-1");
         hook.on_record_completed(std::slice::from_mut(&mut replay))
             .await
-            .unwrap();
+            .must();
         let quota = billing::get_quota(&hook.state.pool, 1)
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         assert_eq!(quota.used_micros, 1_100_000);
 
         // Unanswered calls still freeze a zero-amount CDR.
@@ -303,11 +361,11 @@ mod tests {
         unanswered.end_time = timestamp_ms(75_000);
         hook.on_record_completed(std::slice::from_mut(&mut unanswered))
             .await
-            .unwrap();
+            .must();
         let zero = billing::get_cdr_by_call(&hook.state.pool, 1, "pbx:pbx-test-call-2:70000")
             .await
-            .unwrap()
-            .expect("unanswered cdr settled");
+            .must()
+            .must();
         assert_eq!(zero.amount_micros, 0);
         assert_eq!(zero.billable_secs, 0);
 
@@ -330,16 +388,16 @@ mod tests {
         .bind(1_i64)
         .execute(&hook.state.pool)
         .await
-        .unwrap();
+        .must();
         let mut campaign_call = test_record("campaign-session-2");
         campaign_call.session_id = Some("campaign-session-2".to_string());
         hook.on_record_completed(std::slice::from_mut(&mut campaign_call))
             .await
-            .unwrap();
+            .must();
         assert!(
             billing::get_cdr_by_call(&hook.state.pool, 1, "pbx:campaign-session-2:1000")
                 .await
-                .unwrap()
+                .must()
                 .is_none()
         );
 
@@ -349,11 +407,11 @@ mod tests {
         carried.extensions.insert(CdrRowOwner(false));
         hook.on_record_completed(std::slice::from_mut(&mut carried))
             .await
-            .unwrap();
+            .must();
         assert!(
             billing::get_cdr_by_call(&hook.state.pool, 1, "pbx:carried-leg:1000")
                 .await
-                .unwrap()
+                .must()
                 .is_none()
         );
     }
@@ -374,5 +432,126 @@ mod tests {
         assert_eq!(called_number(&record), "13800138000");
         record.details.rewrite.callee_final = "sip:13800138001@carrier.example".to_string();
         assert_eq!(called_number(&record), "13800138001");
+    }
+
+    async fn settle_single_call(
+        hook: &PbxBillingHook,
+        call_id: &str,
+    ) -> anyhow::Result<()> {
+        hook.state.ensure_migrated().await?;
+        rustpbx_tenant::any_sql::query(
+            &hook.state.pool,
+            "INSERT INTO billing_rate_rule
+             (tenant_id, id, trunk, called_prefix, rate_per_minute_micros,
+              connection_fee_micros, billing_increment_secs, min_billable_secs,
+              currency, timezone_offset_minutes, time_windows_json, tiers_json,
+              created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(1_i64)
+        .bind("rule-1")
+        .bind("carrier-a")
+        .bind("138")
+        .bind(1_000_000_i64)
+        .bind(100_000_i64)
+        .bind(60_i64)
+        .bind(1_i64)
+        .bind("CNY")
+        .bind(0_i64)
+        .bind("[]")
+        .bind("[]")
+        .bind(1_i64)
+        .bind(1_i64)
+        .execute(&hook.state.pool)
+        .await?;
+        billing::set_quota(&hook.state.pool, 1, 10_000_000, "CNY").await?;
+        let mut record = test_record(call_id);
+        hook.on_record_completed(std::slice::from_mut(&mut record))
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn billing_section_settles_without_campaign() -> anyhow::Result<()> {
+        let billing_cfg = PbxBillingConfig {
+            enabled: true,
+            database_url: Some("sqlite::memory:".to_string()),
+            ..PbxBillingConfig::default()
+        };
+        let hook = PbxBillingHook::from_billing_config(&billing_cfg, None)?;
+        settle_single_call(&hook, "standalone-call-1").await?;
+        let cdr = billing::get_cdr_by_call(&hook.state.pool, 1, "pbx:standalone-call-1:1000")
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("standalone pbx cdr not settled"))?;
+        assert_eq!(cdr.amount_micros, 1_100_000);
+
+        // Disabled campaign still allows standalone billing; database_url
+        // falls back to [campaign].database_url.
+        let disabled_campaign = CampaignConfig {
+            enabled: false,
+            database_url: "sqlite::memory:".to_string(),
+            ..CampaignConfig::default()
+        };
+        let inherited = PbxBillingConfig {
+            enabled: true,
+            database_url: None,
+            ..PbxBillingConfig::default()
+        };
+        let hook =
+            PbxBillingHook::from_billing_config(&inherited, Some(&disabled_campaign))?;
+        settle_single_call(&hook, "inherited-call-1").await?;
+        let cdr = billing::get_cdr_by_call(&hook.state.pool, 1, "pbx:inherited-call-1:1000")
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("inherited pbx cdr not settled"))?;
+        assert_eq!(cdr.amount_micros, 1_100_000);
+        Ok(())
+    }
+
+    #[test]
+    fn billing_section_validation_and_parse() -> anyhow::Result<()> {
+        let no_db = PbxBillingConfig {
+            enabled: true,
+            ..PbxBillingConfig::default()
+        };
+        let error = PbxBillingHook::from_billing_config(&no_db, None)
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("missing database_url must fail"))?;
+        assert!(error.to_string().contains("database_url"), "{error}");
+
+        let invalid_tenant = PbxBillingConfig {
+            database_url: Some("sqlite::memory:".to_string()),
+            tenant_id: 0,
+            ..PbxBillingConfig::default()
+        };
+        assert!(PbxBillingHook::from_billing_config(&invalid_tenant, None).is_err());
+        let error = invalid_tenant
+            .validate()
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("tenant_id 0 must fail"))?;
+        assert!(error.contains("tenant_id"), "{error}");
+
+        let invalid_webhook = PbxBillingConfig {
+            database_url: Some("sqlite::memory:".to_string()),
+            webhook_url: Some("ftp://example.com/hook".to_string()),
+            ..PbxBillingConfig::default()
+        };
+        let error = invalid_webhook
+            .validate()
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("ftp webhook must fail"))?;
+        assert!(error.contains("webhook_url"), "{error}");
+
+        let parsed: PbxBillingConfig = toml::from_str(
+            "enabled = true\ndatabase_url = \"sqlite::memory:\"\ntenant_id = 7\nwebhook_max_attempts = 3\n",
+        )?;
+        assert!(parsed.enabled);
+        assert_eq!(parsed.tenant_id, 7);
+        assert_eq!(parsed.webhook_max_attempts, 3);
+
+        let defaults: PbxBillingConfig = toml::from_str("enabled = true\n")?;
+        assert_eq!(defaults.tenant_id, 1);
+        assert_eq!(defaults.webhook_max_attempts, 8);
+        assert!(defaults.database_url.is_none());
+        Ok(())
     }
 }

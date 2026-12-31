@@ -389,6 +389,30 @@ impl GeneratedConfigStore {
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use sea_orm::Database;
 
@@ -464,21 +488,21 @@ mod tests {
     // ── DB round-trip ─────────────────────────────────────────────────────────
 
     async fn setup_db() -> DatabaseConnection {
-        let db = Database::connect("sqlite::memory:").await.unwrap();
+        let db = Database::connect("sqlite::memory:").await.must();
         // Run the core migrator to create config_entries table
         let schema = sea_orm::Schema::new(db.get_database_backend());
         let stmt = schema.create_table_from_entity(config_entry::Entity);
         // Build the SQL for the current backend
         use sea_orm::{ConnectionTrait, sea_query::SqliteQueryBuilder};
         let sql = stmt.to_string(SqliteQueryBuilder);
-        db.execute_unprepared(&sql).await.unwrap();
+        db.execute_unprepared(&sql).await.must();
         // Create the unique index on (category, entry_name) — same as the migration
         db.execute_unprepared(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_config_entries_category_name \
              ON config_entries (category, entry_name)",
         )
         .await
-        .unwrap();
+        .must();
         db
     }
 
@@ -490,9 +514,9 @@ mod tests {
         store
             .write("ivr", "test.generated.toml", "some_content")
             .await
-            .unwrap();
+            .must();
 
-        let content = store.read("ivr", "test.generated.toml").await.unwrap();
+        let content = store.read("ivr", "test.generated.toml").await.must();
         assert_eq!(content, Some("some_content".to_string()));
     }
 
@@ -513,8 +537,8 @@ mod tests {
             let migration = migrations
                 .iter()
                 .find(|migration| migration.name() == "m20261012_000001_config_entries_mediumtext")
-                .unwrap();
-            migration.up(&SchemaManager::new(&db)).await.unwrap();
+                .must();
+            migration.up(&SchemaManager::new(&db)).await.must();
             let statements = db.into_transaction_log();
             if column_type == "text" {
                 assert_eq!(
@@ -535,10 +559,10 @@ mod tests {
         let db = setup_db().await;
         let store = GeneratedConfigStore::Database { db: db.clone(), cipher: None };
 
-        store.write("ivr", "exists_test.toml", "x").await.unwrap();
+        store.write("ivr", "exists_test.toml", "x").await.must();
 
-        assert!(store.exists("ivr", "exists_test.toml").await.unwrap());
-        assert!(!store.exists("ivr", "nonexistent.toml").await.unwrap());
+        assert!(store.exists("ivr", "exists_test.toml").await.must());
+        assert!(!store.exists("ivr", "nonexistent.toml").await.must());
     }
 
     #[tokio::test]
@@ -546,14 +570,14 @@ mod tests {
         let db = setup_db().await;
         let store = GeneratedConfigStore::Database { db: db.clone(), cipher: None };
 
-        store.write("ivr", "a.toml", "1").await.unwrap();
-        store.write("ivr", "b.toml", "2").await.unwrap();
-        store.write("queue", "q.toml", "3").await.unwrap();
+        store.write("ivr", "a.toml", "1").await.must();
+        store.write("ivr", "b.toml", "2").await.must();
+        store.write("queue", "q.toml", "3").await.must();
 
-        let ivr_names = store.list_names("ivr").await.unwrap();
+        let ivr_names = store.list_names("ivr").await.must();
         assert_eq!(ivr_names, vec!["a.toml", "b.toml"]);
 
-        let queue_names = store.list_names("queue").await.unwrap();
+        let queue_names = store.list_names("queue").await.must();
         assert_eq!(queue_names, vec!["q.toml"]);
     }
 
@@ -562,11 +586,11 @@ mod tests {
         let db = setup_db().await;
         let store = GeneratedConfigStore::Database { db: db.clone(), cipher: None };
 
-        store.write("ivr", "del_test.toml", "x").await.unwrap();
-        assert!(store.exists("ivr", "del_test.toml").await.unwrap());
+        store.write("ivr", "del_test.toml", "x").await.must();
+        assert!(store.exists("ivr", "del_test.toml").await.must());
 
-        store.delete("ivr", "del_test.toml").await.unwrap();
-        assert!(!store.exists("ivr", "del_test.toml").await.unwrap());
+        store.delete("ivr", "del_test.toml").await.must();
+        assert!(!store.exists("ivr", "del_test.toml").await.must());
     }
 
     #[tokio::test]
@@ -574,17 +598,17 @@ mod tests {
         let db = setup_db().await;
         let store = GeneratedConfigStore::Database { db: db.clone(), cipher: None };
 
-        store.write("ivr", "a.generated.toml", "x").await.unwrap();
-        store.write("ivr", "b.generated.toml", "y").await.unwrap();
-        store.write("ivr", "handwritten.toml", "z").await.unwrap();
+        store.write("ivr", "a.generated.toml", "x").await.must();
+        store.write("ivr", "b.generated.toml", "y").await.must();
+        store.write("ivr", "handwritten.toml", "z").await.must();
 
-        store.cleanup_category("ivr").await.unwrap();
+        store.cleanup_category("ivr").await.must();
 
         // generated files should be removed
-        assert!(!store.exists("ivr", "a.generated.toml").await.unwrap());
-        assert!(!store.exists("ivr", "b.generated.toml").await.unwrap());
+        assert!(!store.exists("ivr", "a.generated.toml").await.must());
+        assert!(!store.exists("ivr", "b.generated.toml").await.must());
         // handwritten should survive
-        assert!(store.exists("ivr", "handwritten.toml").await.unwrap());
+        assert!(store.exists("ivr", "handwritten.toml").await.must());
     }
 
     #[tokio::test]
@@ -592,10 +616,10 @@ mod tests {
         let db = setup_db().await;
         let store = GeneratedConfigStore::Database { db: db.clone(), cipher: None };
 
-        store.write("ivr", "upsert.toml", "first").await.unwrap();
-        store.write("ivr", "upsert.toml", "second").await.unwrap();
+        store.write("ivr", "upsert.toml", "first").await.must();
+        store.write("ivr", "upsert.toml", "second").await.must();
 
-        let content = store.read("ivr", "upsert.toml").await.unwrap();
+        let content = store.read("ivr", "upsert.toml").await.must();
         assert_eq!(content, Some("second".to_string()));
 
         // Only one row should exist
@@ -606,7 +630,7 @@ mod tests {
             .filter(config_entry::Column::EntryName.eq("upsert.toml"))
             .count(&db)
             .await
-            .unwrap();
+            .must();
         assert_eq!(count, 1);
     }
 
@@ -614,7 +638,7 @@ mod tests {
     async fn db_read_nonexistent_returns_none() {
         let db = setup_db().await;
         let store = GeneratedConfigStore::Database { db, cipher: None };
-        let content = store.read("ivr", "nonexistent.toml").await.unwrap();
+        let content = store.read("ivr", "nonexistent.toml").await.must();
         assert_eq!(content, None);
     }
 
@@ -637,8 +661,8 @@ mod tests {
         store
             .write("ivr", "from_config_test.toml", "hello from_config")
             .await
-            .unwrap();
-        let content = store.read("ivr", "from_config_test.toml").await.unwrap();
+            .must();
+        let content = store.read("ivr", "from_config_test.toml").await.must();
         assert_eq!(content, Some("hello from_config".to_string()));
     }
 
@@ -658,6 +682,29 @@ mod tests {
 
 #[cfg(test)]
 mod cipher_tests {
+
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use sea_orm::Database;
 
@@ -713,39 +760,39 @@ auth_password = "hunter2"
 
     #[tokio::test]
     async fn write_enciphers_sensitive_keys_and_read_deciphers() {
-        let store = GeneratedConfigStore::db(Database::connect("sqlite::memory:").await.unwrap());
+        let store = GeneratedConfigStore::db(Database::connect("sqlite::memory:").await.must());
         let cipher: Arc<dyn rustpbx_crypto::FieldCipher> = Arc::new(CfgCipher);
 
-        let stored = store.encipher_content(&cipher, TRUNK_DOC).await.unwrap();
+        let stored = store.encipher_content(&cipher, TRUNK_DOC).await.must();
         // Sensitive keys map to envelopes; structure stays plaintext.
         assert!(stored.contains("auth_password = \"e1.cfg.hunter2\""));
         assert!(stored.contains("host = \"sip.example.com\""));
 
-        let roundtripped = store.decipher_content(&cipher, stored.clone()).await.unwrap();
+        let roundtripped = store.decipher_content(&cipher, stored.clone()).await.must();
         assert!(roundtripped.contains("auth_password = \"hunter2\""));
 
         // Idempotent: re-decrypting the stored doc succeeds, and the
         // deciphered doc is semantically the original (key order may differ
         // after re-serialization).
-        let again = store.decipher_content(&cipher, roundtripped).await.unwrap();
-        let parsed: toml::Value = toml::from_str(&again).unwrap();
-        let original: toml::Value = toml::from_str(TRUNK_DOC).unwrap();
+        let again = store.decipher_content(&cipher, roundtripped).await.must();
+        let parsed: toml::Value = toml::from_str(&again).must();
+        let original: toml::Value = toml::from_str(TRUNK_DOC).must();
         assert_eq!(parsed, original);
     }
 
     #[tokio::test]
     async fn decipher_passes_legacy_plaintext_docs_through() {
-        let store = GeneratedConfigStore::db(Database::connect("sqlite::memory:").await.unwrap());
+        let store = GeneratedConfigStore::db(Database::connect("sqlite::memory:").await.must());
         let cipher: Arc<dyn rustpbx_crypto::FieldCipher> = Arc::new(CfgCipher);
         let out = store.decipher_content(&cipher, TRUNK_DOC.to_string())
             .await
-            .unwrap();
+            .must();
         assert_eq!(out, TRUNK_DOC);
     }
 
     #[tokio::test]
     async fn encipher_failure_fails_the_write_closed() {
-        let store = GeneratedConfigStore::db(Database::connect("sqlite::memory:").await.unwrap());
+        let store = GeneratedConfigStore::db(Database::connect("sqlite::memory:").await.must());
         let cipher: Arc<dyn rustpbx_crypto::FieldCipher> = Arc::new(DeadCipher);
         // Security-first policy for config docs: an outage must fail the
         // save instead of silently storing plaintext secrets.
@@ -755,13 +802,13 @@ auth_password = "hunter2"
 
     #[tokio::test]
     async fn json_docs_roundtrip_through_the_same_walk() {
-        let store = GeneratedConfigStore::db(Database::connect("sqlite::memory:").await.unwrap());
+        let store = GeneratedConfigStore::db(Database::connect("sqlite::memory:").await.must());
         let cipher: Arc<dyn rustpbx_crypto::FieldCipher> = Arc::new(CfgCipher);
         let doc = r#"{"name":"rel","storage":{"access_key":"AKIA","bucket":"cdrs"}}"#;
-        let stored = store.encipher_content(&cipher, doc).await.unwrap();
+        let stored = store.encipher_content(&cipher, doc).await.must();
         assert!(stored.contains("e1.cfg.AKIA"));
         assert!(stored.contains("\"bucket\":\"cdrs\""));
-        let roundtripped = store.decipher_content(&cipher, stored).await.unwrap();
+        let roundtripped = store.decipher_content(&cipher, stored).await.must();
         assert!(roundtripped.contains("AKIA"));
     }
 }

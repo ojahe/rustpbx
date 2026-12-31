@@ -188,6 +188,28 @@ pub fn destination_ip_from_location(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::config::ProxyConfig;
 
@@ -197,8 +219,8 @@ mod tests {
         for (peer, expected) in [("127.0.0.1", "192.168.1.10"), ("198.51.100.50", "203.0.113.10")] {
             let addr = build_contact_sip_addr(
                 &proxy, &sample_contact(), Some("203.0.113.20"),
-                Transport::Udp, Some(peer.parse().unwrap()),
-            ).unwrap();
+                Transport::Udp, Some(peer.parse().must()),
+            ).must();
             assert_eq!(addr.addr.host.to_string(), expected);
             assert_eq!(addr.addr.port, Some(5060.into()));
         }
@@ -209,8 +231,8 @@ mod tests {
         let proxy = ProxyConfig { addr: "0.0.0.0".into(), ..sample_proxy() };
         let addr = build_contact_sip_addr(
             &proxy, &sample_contact(), Some("203.0.113.20"),
-            Transport::Udp, Some("127.0.0.1".parse().unwrap()),
-        ).unwrap();
+            Transport::Udp, Some("127.0.0.1".parse().must()),
+        ).must();
         assert_eq!(addr.addr.to_string(), "127.0.0.1:5060");
     }
 
@@ -234,7 +256,7 @@ mod tests {
 
     #[test]
     fn wildcard_bind_is_resolved_by_contact_builder() {
-        let peer = "127.0.0.1".parse().unwrap();
+        let peer = "127.0.0.1".parse().must();
         for always_bind in [true, false] {
             let contact = SipContactConfig {
                 sip_contact_always_bind: always_bind,
@@ -248,7 +270,7 @@ mod tests {
             let addr = build_contact_sip_addr(
                 &proxy, &contact, Some("203.0.113.20"),
                 Transport::Udp, Some(peer),
-            ).unwrap();
+            ).must();
             assert_eq!(addr.addr.to_string(), "127.0.0.1:5060");
             assert_eq!(
                 resolve_contact_host(&contact, "192.0.2.10", None, Some(peer)),
@@ -259,11 +281,11 @@ mod tests {
 
     #[test]
     fn configured_local_networks_control_bind_selection() {
-        let peer = "127.0.0.1".parse().unwrap();
+        let peer = "127.0.0.1".parse().must();
         let mut contact = sample_contact();
-        contact.local_networks = vec!["192.168.3.0/24".parse().unwrap()];
+        contact.local_networks = vec!["192.168.3.0/24".parse().must()];
         assert_eq!(resolve_contact_host(&contact, "0.0.0.0", None, Some(peer)), "203.0.113.10");
-        contact.local_networks.push("127.0.0.0/8".parse().unwrap());
+        contact.local_networks.push("127.0.0.0/8".parse().must());
         assert_eq!(resolve_contact_host(&contact, "0.0.0.0", None, Some(peer)), "0.0.0.0");
         contact.contact_lan_use_bind = false;
         assert_eq!(resolve_contact_host(&contact, "0.0.0.0", None, Some(peer)), "203.0.113.10");
@@ -277,7 +299,7 @@ mod tests {
             &contact,
             "192.168.1.10",
             Some("203.0.113.10"),
-            Some("127.0.0.1".parse().unwrap()),
+            Some("127.0.0.1".parse().must()),
         );
         assert_eq!(host, "192.168.1.10");
     }
@@ -289,7 +311,7 @@ mod tests {
             &contact,
             "192.168.1.10",
             Some("203.0.113.10"),
-            Some("8.8.8.8".parse().unwrap()),
+            Some("8.8.8.8".parse().must()),
         );
         assert_eq!(host, "203.0.113.10");
     }
@@ -321,7 +343,7 @@ mod tests {
             &contact,
             "192.168.1.10",
             Some("203.0.113.10"),
-            Some("8.8.8.8".parse().unwrap()),
+            Some("8.8.8.8".parse().must()),
         );
         assert_eq!(host, "203.0.113.10");
     }
@@ -329,7 +351,7 @@ mod tests {
     #[test]
     fn listener_sip_addr_uses_configured_tls_port() {
         let proxy = sample_proxy();
-        let addr = listener_sip_addr(&proxy, Transport::Tls).unwrap();
+        let addr = listener_sip_addr(&proxy, Transport::Tls).must();
         assert_eq!(addr.addr.to_string(), "192.168.1.10:5061");
         assert_eq!(addr.r#type, Some(Transport::Tls));
     }
@@ -343,9 +365,9 @@ mod tests {
             &contact,
             Some("203.0.113.10"),
             Transport::Tls,
-            Some("127.0.0.1".parse().unwrap()),
+            Some("127.0.0.1".parse().must()),
         )
-        .unwrap();
+        .must();
         assert_eq!(addr.addr.to_string(), "192.168.1.10:5061");
     }
 
@@ -358,9 +380,9 @@ mod tests {
             &contact,
             Some("203.0.113.10"),
             Transport::Tls,
-            Some("8.8.8.8".parse().unwrap()),
+            Some("8.8.8.8".parse().must()),
         )
-        .unwrap();
+        .must();
         assert_eq!(addr.addr.to_string(), "203.0.113.10:5061");
     }
 
@@ -381,9 +403,9 @@ mod tests {
             &contact,
             None,
             Transport::Udp,
-            Some("127.0.0.1".parse().unwrap()),
+            Some("127.0.0.1".parse().must()),
         )
-        .unwrap();
+        .must();
 
         assert_eq!(addr.addr.to_string(), "127.0.0.1:8060");
     }
@@ -404,14 +426,14 @@ mod tests {
             Transport::Udp,
             None,
         )
-        .unwrap();
+        .must();
 
         assert_eq!(addr.addr.to_string(), "192.0.2.20:8060");
     }
 
     #[test]
     fn detect_source_ip_for_loopback_destination_yields_loopback() {
-        if let Some(ip) = detect_source_ip("127.0.0.1".parse().unwrap()) {
+        if let Some(ip) = detect_source_ip("127.0.0.1".parse().must()) {
             assert_eq!(ip, IpAddr::from([127, 0, 0, 1]));
         }
     }
@@ -426,38 +448,38 @@ mod tests {
     #[test]
     fn destination_ip_from_location_respects_home_proxy_and_ignores_hostnames() {
         let mut loc = crate::call::Location {
-            aor: "sip:1001@192.168.110.65:5060".try_into().unwrap(),
+            aor: "sip:1001@192.168.110.65:5060".try_into().must(),
             ..Default::default()
         };
         assert_eq!(
             destination_ip_from_location(&loc, false),
-            Some("192.168.110.65".parse().unwrap())
+            Some("192.168.110.65".parse().must())
         );
 
         loc.destination = Some(SipAddr {
             r#type: Some(Transport::Udp),
-            addr: "192.168.110.99:5060".try_into().unwrap(),
+            addr: "192.168.110.99:5060".try_into().must(),
         });
         assert_eq!(
             destination_ip_from_location(&loc, false),
-            Some("192.168.110.99".parse().unwrap())
+            Some("192.168.110.99".parse().must())
         );
 
         loc.home_proxy = Some(SipAddr {
             r#type: Some(Transport::Udp),
-            addr: "10.0.5.12:5060".try_into().unwrap(),
+            addr: "10.0.5.12:5060".try_into().must(),
         });
         assert_eq!(
             destination_ip_from_location(&loc, true),
-            Some("10.0.5.12".parse().unwrap())
+            Some("10.0.5.12".parse().must())
         );
         assert_eq!(
             destination_ip_from_location(&loc, false),
-            Some("192.168.110.99".parse().unwrap())
+            Some("192.168.110.99".parse().must())
         );
 
         let hostname_loc = crate::call::Location {
-            aor: "sip:1001@pbx.example.com:5060".try_into().unwrap(),
+            aor: "sip:1001@pbx.example.com:5060".try_into().must(),
             ..Default::default()
         };
         assert_eq!(destination_ip_from_location(&hostname_loc, false), None);

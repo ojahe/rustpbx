@@ -641,6 +641,28 @@ async fn execute_tool(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::console::handlers::test_helpers::{
         setup_state, setup_state_with_config, superuser, unprivileged_user, user_in_tenant,
@@ -676,7 +698,7 @@ mod tests {
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
+            .must();
         let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         (status, value)
     }
@@ -698,9 +720,9 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let names: Vec<&str> = value["result"]["tools"]
             .as_array()
-            .unwrap()
+            .must()
             .iter()
-            .map(|tool| tool["name"].as_str().unwrap())
+            .map(|tool| tool["name"].as_str().must())
             .collect();
         assert_eq!(names, vec!["list_extensions", "get_extension"]);
 
@@ -751,7 +773,7 @@ mod tests {
         assert!(
             value["error"]["message"]
                 .as_str()
-                .unwrap()
+                .must()
                 .contains("tenant_id")
         );
 
@@ -767,7 +789,7 @@ mod tests {
         assert!(
             value["result"]["content"][0]["text"]
                 .as_str()
-                .unwrap()
+                .must()
                 .contains("unknown argument")
         );
     }
@@ -784,7 +806,7 @@ mod tests {
             }
             .insert(state.db())
             .await
-            .unwrap();
+            .must();
         }
         for (tenant_id, name) in [(1, "trunk-one"), (2, "trunk-two")] {
             TrunkActiveModel {
@@ -796,7 +818,7 @@ mod tests {
             }
             .insert(state.db())
             .await
-            .unwrap();
+            .must();
         }
         ComplianceActiveModel {
             tenant_id: Set(2),
@@ -811,7 +833,7 @@ mod tests {
         }
         .insert(state.db())
         .await
-        .unwrap();
+        .must();
 
         // Tenant 1 principal sees only tenant 1 rows.
         let tenant1 = superuser();
@@ -824,7 +846,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let rows = value["result"]["structuredContent"]["extensions"]
             .as_array()
-            .unwrap();
+            .must();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["extension"], "1001");
         assert_eq!(rows[0]["tenant_id"], 1);
@@ -838,7 +860,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let rows = value["result"]["structuredContent"]["sip_trunks"]
             .as_array()
-            .unwrap();
+            .must();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["name"], "trunk-one");
         assert!(rows[0].get("auth_password").is_none());
@@ -856,7 +878,7 @@ mod tests {
         assert!(
             value["result"]["content"][0]["text"]
                 .as_str()
-                .unwrap()
+                .must()
                 .contains("not found")
         );
 
@@ -871,7 +893,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let rows = value["result"]["structuredContent"]["extensions"]
             .as_array()
-            .unwrap();
+            .must();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["extension"], "2001");
         assert_eq!(rows[0]["tenant_id"], 2);
@@ -929,7 +951,7 @@ mod tests {
         }
         .insert(state.db())
         .await
-        .unwrap();
+        .must();
         let app = crate::api::router(state.clone());
         let prefix = state.api_prefix().to_string();
 
@@ -945,10 +967,10 @@ mod tests {
                         json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })
                             .to_string(),
                     ))
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 
         // Scoped static token: tools/list exposes only trunks tools.
@@ -964,20 +986,20 @@ mod tests {
                         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })
                             .to_string(),
                     ))
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
-        let value: Value = serde_json::from_slice(&bytes).unwrap();
+            .must();
+        let value: Value = serde_json::from_slice(&bytes).must();
         let names: Vec<&str> = value["result"]["tools"]
             .as_array()
-            .unwrap()
+            .must()
             .iter()
-            .map(|tool| tool["name"].as_str().unwrap())
+            .map(|tool| tool["name"].as_str().must())
             .collect();
         assert_eq!(names, vec!["list_sip_trunks"]);
 
@@ -999,19 +1021,19 @@ mod tests {
                         })
                         .to_string(),
                     ))
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
-        let value: Value = serde_json::from_slice(&bytes).unwrap();
+            .must();
+        let value: Value = serde_json::from_slice(&bytes).must();
         assert_eq!(value["result"]["isError"], false);
         let rows = value["result"]["structuredContent"]["sip_trunks"]
             .as_array()
-            .unwrap();
+            .must();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["name"], "platform-trunk");
         assert!(rows[0].get("auth_password").is_none());

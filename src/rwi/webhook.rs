@@ -430,6 +430,28 @@ pub async fn send_test_event(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     use std::sync::{Arc, Mutex};
@@ -446,12 +468,12 @@ mod tests {
             let app = axum::Router::new().route(
                 "/hook",
                 axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
-                    rc.lock().unwrap().push(body);
+                    rc.lock().must().push(body);
                     async { axum::Json(serde_json::json!({"status":"ok"})) }
                 }),
             );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+            let port = listener.local_addr().must().port();
             crate::utils::spawn(async move {
                 axum::serve(listener, app).await.ok();
             });
@@ -465,7 +487,7 @@ mod tests {
     async fn wait_for_events(received: &Arc<Mutex<Vec<serde_json::Value>>>, min: usize, ms: u64) {
         let start = std::time::Instant::now();
         loop {
-            if received.lock().unwrap().len() >= min {
+            if received.lock().must().len() >= min {
                 return;
             }
             if start.elapsed() > Duration::from_millis(ms) {
@@ -507,7 +529,7 @@ mod tests {
         };
         tx.send(entry).ok();
         wait_for_events(&server.received, 1, 2000).await;
-        let body = &server.received.lock().unwrap()[0];
+        let body = &server.received.lock().must()[0];
         assert_eq!(body["event_type"], "call_ringing");
         assert_eq!(
             body["event"]["early_media"].as_bool(),
@@ -518,7 +540,7 @@ mod tests {
         // server's local timezone (e.g. `+08:00`), not a Unix epoch number.
         let ts = body["timestamp"]
             .as_str()
-            .expect("envelope timestamp must serialize as a string");
+            .must();
         chrono::DateTime::parse_from_rfc3339(ts)
             .unwrap_or_else(|e| panic!("envelope timestamp {ts:?} is not RFC3339: {e}"));
     }
@@ -554,7 +576,7 @@ mod tests {
             });
         wait_for_events(&server_b.received, 1, 2000).await;
         assert!(
-            server_a.received.lock().unwrap().is_empty(),
+            server_a.received.lock().must().is_empty(),
             "the old endpoint must not receive events after the restart"
         );
 
@@ -567,7 +589,7 @@ mod tests {
             });
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(
-            server_b.received.lock().unwrap().len(),
+            server_b.received.lock().must().len(),
             1,
             "no further delivery after [rwi_webhook] removal"
         );
@@ -621,7 +643,7 @@ mod tests {
 
         wait_for_events(&server.received, 3, 2000).await;
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let received = server.received.lock().unwrap();
+        let received = server.received.lock().must();
         let triggers: Vec<&str> = received
             .iter()
             .map(|b| b["event"]["trigger"]["type"].as_str().unwrap_or(""))
@@ -678,7 +700,7 @@ mod tests {
         tx.send(mk()).ok();
 
         wait_for_events(&server.received, 2, 2000).await;
-        let count = server.received.lock().unwrap().len();
+        let count = server.received.lock().must().len();
         assert_eq!(
             count, 2,
             "identical redelivery must NOT be dropped sender-side"
@@ -766,10 +788,10 @@ mod tests {
 
         wait_for_events(&server.received, 3, 2000).await;
 
-        let received = server.received.lock().unwrap();
+        let received = server.received.lock().must();
         let types: Vec<String> = received
             .iter()
-            .map(|v| v["event_type"].as_str().unwrap().to_string())
+            .map(|v| v["event_type"].as_str().must().to_string())
             .collect();
         assert!(
             types.contains(&"agent_state_changed".to_string()),
@@ -787,7 +809,7 @@ mod tests {
         // Envelope contract: the top-level `event_type` is the single source
         // of truth — the nested flat payload must not repeat it.
         for body in received.iter() {
-            let event = body["event"].as_object().expect("event object");
+            let event = body["event"].as_object().must();
             assert!(
                 !event.contains_key("event_type"),
                 "nested event must not carry event_type: {body}"
@@ -819,7 +841,7 @@ mod tests {
         let record = sender
             .send_payload(&payload, &body, "test")
             .await
-            .expect("send ok");
+            .must();
 
         assert_eq!(record.url, server.url());
         assert_eq!(record.status_code, Some(200));
@@ -854,7 +876,7 @@ mod tests {
         let record = sender
             .send_payload(&payload, &body, "test")
             .await
-            .expect("send ok");
+            .must();
         assert_eq!(record.status_code, Some(200));
         assert_eq!(record.body, body, "body must not be truncated");
     }
@@ -869,8 +891,8 @@ mod tests {
                 (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "boom")
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let port = listener.local_addr().must().port();
         crate::utils::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
@@ -892,7 +914,7 @@ mod tests {
         let record = sender
             .send_payload(&payload, &body, "test")
             .await
-            .expect("http ok");
+            .must();
         assert_eq!(record.status_code, Some(500));
     }
 
@@ -916,7 +938,7 @@ mod tests {
                     let counter = counter.clone();
                     async move {
                         let n = counter.fetch_add(1, Ordering::SeqCst);
-                        rc.lock().unwrap().push(body);
+                        rc.lock().must().push(body);
                         if n < fail_first {
                             (
                                 fail_status,
@@ -931,8 +953,8 @@ mod tests {
                     }
                 }),
             );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+            let port = listener.local_addr().must().port();
             crate::utils::spawn(async move {
                 axum::serve(listener, app).await.ok();
             });
@@ -982,7 +1004,7 @@ mod tests {
 
         // 2 initial failures + 1 successful retry = 3 requests.
         wait_for_events(&server.received, 3, 5000).await;
-        let received = server.received.lock().unwrap();
+        let received = server.received.lock().must();
         assert_eq!(received.len(), 3, "expected exactly 3 delivery attempts");
         assert_eq!(
             received[0], received[1],
@@ -1023,7 +1045,7 @@ mod tests {
         // No 5th attempt may follow (wait longer than the retry interval).
         tokio::time::sleep(Duration::from_millis(800)).await;
         assert_eq!(
-            server.received.lock().unwrap().len(),
+            server.received.lock().must().len(),
             4,
             "delivery must stop after 1 attempt + 3 retries"
         );
@@ -1031,7 +1053,7 @@ mod tests {
         // The handler loop must still be alive for the next event.
         tx.send(retry_test_entry("retry-3")).ok();
         wait_for_events(&server.received, 5, 8000).await;
-        assert!(server.received.lock().unwrap().len() >= 5);
+        assert!(server.received.lock().must().len() >= 5);
     }
 
     /// Large multi-byte payloads flow through the whole handler untouched —
@@ -1072,7 +1094,7 @@ mod tests {
         tx.send(entry).ok();
 
         wait_for_events(&server.received, 1, 2000).await;
-        let body = &server.received.lock().unwrap()[0];
+        let body = &server.received.lock().must()[0];
         assert_eq!(
             body["event"]["metadata"]["transcript"], transcript,
             "payload must be delivered in full, without truncation"
@@ -1099,7 +1121,7 @@ mod tests {
             "/hook",
             axum::routing::post(
                 move |axum::Json(body): axum::Json<serde_json::Value>| async move {
-                    outgoing.send(body["event_type"].clone()).unwrap();
+                    outgoing.send(body["event_type"].clone()).must();
                     let (status, acknowledgement) = match body["event_id"].as_str().unwrap_or("") {
                         "plain-200" => (StatusCode::OK, None),
                         "mismatched" => (StatusCode::OK, Some("another-event")),
@@ -1121,9 +1143,9 @@ mod tests {
                 },
             ),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/hook", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let url = format!("http://{}/hook", listener.local_addr().must());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.must() });
         let mut gateway = crate::rwi::RwiGateway::new();
         gateway.set_webhook_tx(start_rwi_webhook_handler(
             LocatorWebhookConfig {
@@ -1174,16 +1196,16 @@ mod tests {
                     "confirmed_call_ringing",
                     chrono::Utc::now(),
                 )
-                .unwrap();
+                .must();
             assert_eq!(
                 tokio::time::timeout(std::time::Duration::from_secs(3), receipt)
                     .await
-                    .unwrap()
-                    .unwrap(),
+                    .must()
+                    .must(),
                 *accepted,
                 "unexpected receipt for {event_id}"
             );
-            assert_eq!(incoming.try_recv().unwrap(), *wire_type);
+            assert_eq!(incoming.try_recv().must(), *wire_type);
         }
         server.abort();
     }

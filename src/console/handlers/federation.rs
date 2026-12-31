@@ -602,6 +602,28 @@ async fn complete_federated_login(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::config::ConsoleConfig;
     use axum::body::Body;
@@ -646,9 +668,9 @@ mod tests {
 
     async fn get(app: &Router, uri: &str) -> Response {
         app.clone()
-            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).must())
             .await
-            .unwrap()
+            .must()
     }
 
     #[test]
@@ -677,7 +699,7 @@ mod tests {
             acs_url = "https://pbx.example.com/login/saml/corp-saml/acs"
             idp_x509_cert = "CERT"
         "#;
-        let console = toml::from_str::<Wrapper>(toml).unwrap().console;
+        let console = toml::from_str::<Wrapper>(toml).must().console;
         assert_eq!(console.oidc_providers.len(), 1);
         assert_eq!(console.oidc_providers[0].scopes, "openid email profile");
         assert_eq!(console.oidc_providers[0].username_claim, "preferred_username");
@@ -697,9 +719,9 @@ mod tests {
         let location = response
             .headers()
             .get(axum::http::header::LOCATION)
-            .unwrap()
+            .must()
             .to_str()
-            .unwrap();
+            .must();
         assert!(location.starts_with("https://idp.example.com/authorize?"));
         assert!(location.contains("code_challenge_method=S256"));
         assert!(location.contains("state="));
@@ -744,9 +766,9 @@ mod tests {
         let location = response
             .headers()
             .get(axum::http::header::LOCATION)
-            .unwrap()
+            .must()
             .to_str()
-            .unwrap();
+            .must();
         assert!(location.starts_with("https://idp.example.com/sso?SAMLRequest="));
         assert!(location.contains("RelayState="));
 

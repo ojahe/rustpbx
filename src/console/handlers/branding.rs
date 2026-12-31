@@ -353,6 +353,28 @@ pub async fn update_branding(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::console::handlers::test_helpers::setup_state;
     use axum::body::Body;
@@ -369,10 +391,10 @@ mod tests {
                     .header("host", "localhost")
                     .header("content-type", "application/x-www-form-urlencoded")
                     .body(Body::from("identifier=brandadmin&password=password123"))
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert!(response.status().is_redirection());
         let cookies: Vec<String> = response
             .headers()
@@ -385,13 +407,13 @@ mod tests {
             .iter()
             .find(|c| c.starts_with("rustpbx_session="))
             .cloned()
-            .expect("session cookie");
-        let session_value = session.split_once('=').unwrap().1.to_string();
+            .must();
+        let session_value = session.split_once('=').must().1.to_string();
         let brand = cookies
             .iter()
             .find(|c| c.starts_with("rustpbx_last_tenant="))
             .cloned()
-            .expect("last-tenant display cookie");
+            .must();
         (session_value, brand)
     }
 
@@ -401,7 +423,7 @@ mod tests {
         state
             .create_user("brandadmin@example.com", "brandadmin", "password123")
             .await
-            .unwrap();
+            .must();
         let app = crate::console::handlers::router(state.clone());
         let base = state.base_path().to_string();
         let (session, _) = login_cookie(&app, &state).await;
@@ -415,15 +437,15 @@ mod tests {
                     .header("host", "localhost")
                     .header("authorization", format!("Bearer {session}"))
                     .body(Body::empty())
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
-        let json: Value = serde_json::from_slice(&body).unwrap();
+            .must();
+        let json: Value = serde_json::from_slice(&body).must();
         assert_eq!(json["tenant_id"], 1);
         assert_eq!(json["domains"], json!([]));
 
@@ -450,15 +472,15 @@ mod tests {
                             "domains": ["PBX.Example.com:8443", "acme.example.com"]
                         }"##,
                     ))
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
-        let json: Value = serde_json::from_slice(&body).unwrap();
+            .must();
+        let json: Value = serde_json::from_slice(&body).must();
         assert_eq!(json["site_name"], "Acme Cloud PBX");
         assert_eq!(json["domains"], json!(["acme.example.com", "pbx.example.com"]));
         assert_eq!(json["tenant_id"], 1);
@@ -466,7 +488,7 @@ mod tests {
         // Cache updated immediately (display-only).
         let cache = state.branding_cache();
         assert_eq!(
-            cache.brand_for_tenant(1).unwrap().site_name,
+            cache.brand_for_tenant(1).must().site_name,
             "Acme Cloud PBX"
         );
         assert_eq!(cache.tenant_for_host("PBX.Example.com"), Some(1));
@@ -480,17 +502,17 @@ mod tests {
                     .header("host", "localhost")
                     .header("cookie", "rustpbx_last_tenant=1")
                     .body(Body::empty())
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         let html = String::from_utf8(
             axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
-                .unwrap()
+                .must()
                 .to_vec(),
         )
-        .unwrap();
+        .must();
         assert!(html.contains("Acme Cloud PBX"));
         assert!(html.contains("acme-logo.png"));
         assert!(html.contains("--brand-primary: #e11d48"));
@@ -508,17 +530,17 @@ mod tests {
                     .header("host", "localhost")
                     .header("cookie", format!("rustpbx_session={session}"))
                     .body(Body::empty())
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         let html = String::from_utf8(
             axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
-                .unwrap()
+                .must()
                 .to_vec(),
         )
-        .unwrap();
+        .must();
         assert!(html.contains("Acme Cloud PBX"));
 
         // Login response carries the display-only cookie for the tenant.
@@ -547,10 +569,10 @@ mod tests {
                         .header("authorization", format!("Bearer {session}"))
                         .header("content-type", "application/json")
                         .body(Body::from(body))
-                        .unwrap(),
+                        .must(),
                 )
                 .await
-                .unwrap();
+                .must();
             assert_eq!(
                 response.status(),
                 StatusCode::BAD_REQUEST,
@@ -561,8 +583,8 @@ mod tests {
             .filter(Column::TenantId.eq(1))
             .one(state.db())
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         assert_eq!(stored.site_name, "Acme Cloud PBX");
     }
 
@@ -572,7 +594,7 @@ mod tests {
         state
             .create_user("brandadmin2@example.com", "brandadmin2", "password123")
             .await
-            .unwrap();
+            .must();
         let app = crate::console::handlers::router(state.clone());
         let base = state.base_path().to_string();
         // Forged display cookie without a session must still redirect to login.
@@ -583,14 +605,14 @@ mod tests {
                     .header("host", "localhost")
                     .header("cookie", "rustpbx_last_tenant=999")
                     .body(Body::empty())
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert!(response.status().is_redirection());
         let location = response.headers()[axum::http::header::LOCATION]
             .to_str()
-            .unwrap();
+            .must();
         assert!(location.contains("/login"));
     }
 }

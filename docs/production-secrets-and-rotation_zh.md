@@ -69,15 +69,17 @@ password = "file:/run/secrets/sip_carrier_password"
 
 ```bash
 # 校验监听端口 + 打印生产加固告警（warning 不会阻止启动）
-rustpbx --conf /etc/rustpbx/config.toml --check-config
+rustpbx --conf /etc/rustpbx/config.toml check-config
 ```
 
 ## 3. 启动期告警（`src/preflight.rs::production_config_warnings`）
 
-`--check-config` 会把告警打印到 stderr；正常启动时在日志初始化后以
+`check-config` 会把告警打印到 stderr；正常启动时在日志初始化后以
 `WARN configuration warning: ...` 输出（不阻止启动，避免误伤 dev/测试配置）。检查项：
 
 - `console.session_secret`：为空、占位符或长度 < 24；
+- `console.bootstrap_admin_password`：为空、常见弱口令（如 `admin123456`）或长度 < 12；
+- `proxy.user_backends[].users[].password`：memory 后端明文 SIP 用户口令为空、常见弱口令（如 `123456`）或长度 < 8；
 - `console.api_tokens[].token` / `console.control_bootstrap_tokens[].token` / `rwi.tokens[].token`：空、占位符或 < 16 字符；
 - 已启用 OIDC provider 的 `client_secret` 为空、占位符或 < 16 字符；
 - `console.expose_reset_link_dev = true`（开发专用重置链接暴露开关）；
@@ -147,7 +149,7 @@ GCP KMS / Azure Key Vault / Vault Transit 封一层薄服务）：
 每次 `Config::load` / `load_async`（含重载）创建新的解析器并重新拉取，从而拿到轮换后的新值。
 远程 HTTP 调用在独立 OS 线程上执行，`Config::load_async` 在 Tokio 运行时内调用解析也不会阻塞/panic。
 
-`--check-config` 在缺文件/缺环境变量/远程提供者不可用时返回非零退出码，可放进部署流水线的预检步骤。
+`check-config` 在缺文件/缺环境变量/远程提供者不可用时返回非零退出码，可放进部署流水线的预检步骤。
 
 ## 5. 轮换流程
 
@@ -178,7 +180,7 @@ GCP KMS / Azure Key Vault / Vault Transit 封一层薄服务）：
   `docs/backup-restore_zh.md`。
 - **TLS 演练**：`scripts/tls_drill.sh` 覆盖 HTTPS 健康检查/证书链校验/Secure Cookie/Console
   API、SIP over TLS 与 WSS Digest 注册，配置与状态见 `docs/tls-deployment_zh.md`。
-- **升级前**：用新版本执行 `rustpbx --conf ... --check-config`；确认 `[cipher]`/DB 迁移脚本
+- **升级前**：用新版本执行 `rustpbx --conf ... check-config`；确认 `[cipher]`/DB 迁移脚本
   和密钥引用可解析；保留旧二进制与配置一份用于回滚。
 - **滚动升级**：参考 `docs/rolling-handover.md`（进程内新旧并行交接 + 排空）；容器环境可用
   `scripts/rolling_container_smoke.sh` 与 `tests/rolling_handover.rs` 做演练验证。

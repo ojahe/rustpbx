@@ -1,6 +1,6 @@
 [package]
 name = "rustpbx-edge"
-version = "0.5.2"
+version = "1.0.0"
 edition = "2024"
 description = "Minimal edge guard proxy for the RustPBX public boundary"
 license = "MIT"

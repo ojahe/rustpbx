@@ -194,6 +194,28 @@ pub fn exp_of(claims: &Value) -> i64 {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn valid_claims() -> Value {
@@ -215,9 +237,9 @@ mod tests {
                 valid_claims(),
                 Duration::from_secs(3600),
             )
-            .unwrap();
+            .must();
 
-        let (rt2, sid, subject, _) = store.rotate(&rt1).expect("first rotation");
+        let (rt2, sid, subject, _) = store.rotate(&rt1).must();
         assert_eq!(sid, "sid-1");
         assert_eq!(subject, "1001");
         assert_ne!(rt1, rt2);
@@ -234,14 +256,14 @@ mod tests {
         let store = RefreshStore::new();
         let rt = store
             .insert("s".into(), "u".into(), valid_claims(), Duration::ZERO)
-            .unwrap();
+            .must();
         assert!(store.rotate(&rt).is_none());
     }
 
     #[test]
     fn minted_token_validates_and_carries_claims() {
         let (token, exp) =
-            mint_access_token("sec", "1001", "userId", &valid_claims(), "sid-9", 300).unwrap();
+            mint_access_token("sec", "1001", "userId", &valid_claims(), "sid-9", 300).must();
         assert!(exp > now_epoch());
 
         // Validate via the stock JwtValidator path (same as JwtAuthBackend).
@@ -259,12 +281,12 @@ mod tests {
         let validator = crate::auth::jwt_validator::JwtValidator::new(&cfg);
         let decoded = validator
             .validate(&token)
-            .expect("minted token must validate");
+            .must();
         assert_eq!(decoded["sub"], "1001");
         assert_eq!(decoded["email"], "a@b.c");
         assert_eq!(decoded["sid"], "sid-9");
         assert_eq!(
-            validator.extract_user_id(&decoded).unwrap(),
+            validator.extract_user_id(&decoded).must(),
             "1001",
             "user id claim aligned with [proxy.jwt_auth].user_id_claim"
         );
@@ -282,7 +304,7 @@ mod tests {
         assert_eq!(body["access_token"], "e-jwt");
         assert_eq!(body["token_type"], "Bearer");
         assert!(!body.get("refresh_token").is_some());
-        let expires_in = body["expires_in"].as_i64().unwrap();
+        let expires_in = body["expires_in"].as_i64().must();
         assert!((500..=600).contains(&expires_in), "expires_in={expires_in}");
     }
 

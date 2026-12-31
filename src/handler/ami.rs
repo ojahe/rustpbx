@@ -3067,6 +3067,28 @@ async fn cluster_session_op(
 
 #[cfg(test)]
 mod reload_addon_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -3080,14 +3102,14 @@ mod reload_addon_tests {
     fn reload_addon_params_parses_sync_cluster_true() {
         // Query-string deserialization mirrors how axum::Query feeds the struct.
         let qs = "sync_cluster=true";
-        let params: ReloadAddonParams = serde_urlencoded::from_str(qs).unwrap();
+        let params: ReloadAddonParams = serde_urlencoded::from_str(qs).must();
         assert!(params.sync_cluster);
     }
 
     #[test]
     fn reload_addon_params_parses_sync_cluster_false() {
         let qs = "sync_cluster=false";
-        let params: ReloadAddonParams = serde_urlencoded::from_str(qs).unwrap();
+        let params: ReloadAddonParams = serde_urlencoded::from_str(qs).must();
         assert!(!params.sync_cluster);
     }
 
@@ -3096,7 +3118,7 @@ mod reload_addon_tests {
         let requested = vec!["queue".to_string()];
         let results = vec![("queue", Ok(serde_json::json!({"queues_reloaded": 3})))];
         let map = build_local_reload_map(&requested, results);
-        let entry = map.get("queue").expect("queue key present");
+        let entry = map.get("queue").must();
         assert_eq!(entry["status"], "ok");
         assert_eq!(entry["details"]["queues_reloaded"], 3);
     }
@@ -3106,7 +3128,7 @@ mod reload_addon_tests {
         let requested = vec!["ivr".to_string()];
         let results = vec![("ivr", Err("build failed: no provider url".to_string()))];
         let map = build_local_reload_map(&requested, results);
-        let entry = map.get("ivr").expect("ivr key present");
+        let entry = map.get("ivr").must();
         assert_eq!(entry["status"], "error");
         assert_eq!(entry["message"], "build failed: no provider url");
     }
@@ -3117,7 +3139,7 @@ mod reload_addon_tests {
         let requested = vec!["ivr".to_string()];
         let results: Vec<(&str, Result<serde_json::Value, String>)> = vec![];
         let map = build_local_reload_map(&requested, results);
-        let entry = map.get("ivr").expect("ivr key present");
+        let entry = map.get("ivr").must();
         assert_eq!(entry["status"], "error");
         assert_eq!(entry["message"], "Handler not found");
     }
@@ -3130,7 +3152,7 @@ mod reload_addon_tests {
             ("ivr", Err("nope".to_string())),
         ];
         let map = build_local_reload_map(&requested, results);
-        assert_eq!(map.as_object().unwrap().len(), 2);
+        assert_eq!(map.as_object().must().len(), 2);
         assert_eq!(map["queue"]["status"], "ok");
         assert_eq!(map["ivr"]["status"], "error");
     }
@@ -3138,13 +3160,35 @@ mod reload_addon_tests {
     #[test]
     fn build_local_reload_map_empty() {
         let map = build_local_reload_map(&[], vec![]);
-        assert!(map.as_object().unwrap().is_empty());
+        assert!(map.as_object().must().is_empty());
     }
 }
 
 #[cfg(feature = "commerce")]
 #[cfg(test)]
 mod calls_query_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::proxy::active_call_registry::{ActiveProxyCallEntry, ActiveProxyCallStatus};
 
@@ -3259,7 +3303,7 @@ mod calls_query_tests {
         calls_query_finalize(&mut entries, 2);
         let ids: Vec<&str> = entries
             .iter()
-            .map(|e| e["session_id"].as_str().unwrap())
+            .map(|e| e["session_id"].as_str().must())
             .collect();
         // Newest first after merge, capped at limit.
         assert_eq!(ids, vec!["b", "c"]);
@@ -3276,6 +3320,28 @@ mod calls_query_tests {
 #[cfg(test)]
 #[cfg(feature = "commerce")]
 mod cluster_tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[tokio::test]
@@ -3283,9 +3349,9 @@ mod cluster_tests {
         use tower::ServiceExt;
 
         for enabled in [false, true] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = tempfile::tempdir().must();
             let log = dir.path().join("runtime.log");
-            std::fs::write(&log, "owner-log-row\n").unwrap();
+            std::fs::write(&log, "owner-log-row\n").must();
             let app = crate::app::AppStateBuilder::new()
                 .with_config(crate::config::Config {
                     database_url: "sqlite::memory:".into(),
@@ -3307,7 +3373,7 @@ mod cluster_tests {
                 .with_skip_sip_bind()
                 .build()
                 .await
-                .unwrap();
+                .must();
             let router = ami_router(app.clone()).with_state(app);
             for (ip, status) in [
                 ("203.0.113.42:8080", StatusCode::FORBIDDEN),
@@ -3319,21 +3385,21 @@ mod cluster_tests {
                         axum::http::Request::builder()
                             .uri("/ami/v1/cluster/logs/recent?limit=1")
                             .extension(axum::extract::ConnectInfo(
-                                ip.parse::<std::net::SocketAddr>().unwrap(),
+                                ip.parse::<std::net::SocketAddr>().must(),
                             ))
                             .body(axum::body::Body::empty())
-                            .unwrap(),
+                            .must(),
                     )
                     .await
-                    .unwrap();
+                    .must();
                 assert_eq!(response.status(), status);
                 if status != StatusCode::OK {
                     continue;
                 }
                 let bytes = axum::body::to_bytes(response.into_body(), 65536)
                     .await
-                    .unwrap();
-                let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    .must();
+                let payload: serde_json::Value = serde_json::from_slice(&bytes).must();
                 assert_eq!(payload["lines"], serde_json::json!(["owner-log-row"]));
                 assert_eq!(payload["logging"]["quality_stats"]["enabled"], enabled);
                 assert_eq!(
@@ -3351,7 +3417,7 @@ mod cluster_tests {
     #[test]
     fn test_deserialize_ping_payload_single_addon() {
         let qs = "trunks=true&addons=ivr";
-        let payload: PingReloadPayload = serde_urlencoded::from_str(qs).unwrap();
+        let payload: PingReloadPayload = serde_urlencoded::from_str(qs).must();
         assert!(payload.trunks);
         assert_eq!(payload.addons, vec!["ivr"]);
     }
@@ -3359,7 +3425,7 @@ mod cluster_tests {
     #[test]
     fn test_deserialize_ping_payload_multi_addon() {
         let qs = "trunks=false&addons=queue&addons=ivr";
-        let payload: PingReloadPayload = serde_urlencoded::from_str(qs).unwrap();
+        let payload: PingReloadPayload = serde_urlencoded::from_str(qs).must();
         assert!(!payload.trunks);
         assert_eq!(payload.addons, vec!["queue", "ivr"]);
     }
@@ -3367,7 +3433,7 @@ mod cluster_tests {
     #[test]
     fn test_deserialize_ping_payload_no_addons() {
         let qs = "trunks=true";
-        let payload: PingReloadPayload = serde_urlencoded::from_str(qs).unwrap();
+        let payload: PingReloadPayload = serde_urlencoded::from_str(qs).must();
         assert!(payload.trunks);
         assert!(payload.addons.is_empty());
     }
@@ -3375,7 +3441,7 @@ mod cluster_tests {
     #[test]
     fn test_deserialize_ping_payload_empty() {
         let qs = "";
-        let payload: PingReloadPayload = serde_urlencoded::from_str(qs).unwrap();
+        let payload: PingReloadPayload = serde_urlencoded::from_str(qs).must();
         assert!(!payload.trunks);
         assert!(payload.addons.is_empty());
     }
@@ -3389,8 +3455,8 @@ mod cluster_tests {
             routes: false,
             addons: vec!["queue".into(), "ivr".into()],
         };
-        let json_str = serde_json::to_string(&payload).unwrap();
-        let decoded: PingReloadPayload = serde_json::from_str(&json_str).unwrap();
+        let json_str = serde_json::to_string(&payload).must();
+        let decoded: PingReloadPayload = serde_json::from_str(&json_str).must();
         assert_eq!(decoded.trunks, true);
         assert_eq!(decoded.addons, vec!["queue", "ivr"]);
     }
@@ -3404,7 +3470,7 @@ mod cluster_tests {
             error: None,
         };
         let v: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+            serde_json::from_str(&serde_json::to_string(&r).must()).must();
         assert_eq!(v["node"], "10.0.0.2:8080");
         assert_eq!(v["status"], "ok");
         assert_eq!(v["elapsed_ms"], 42);
@@ -3421,7 +3487,7 @@ mod cluster_tests {
             error: Some("Connection failed: timeout".into()),
         };
         let v: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+            serde_json::from_str(&serde_json::to_string(&r).must()).must();
         assert_eq!(v["status"], "error");
         assert_eq!(v["error"], "Connection failed: timeout");
     }
@@ -3435,7 +3501,7 @@ mod cluster_tests {
             addons: vec!["queue".into()],
         };
         let v: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&payload).unwrap()).unwrap();
+            serde_json::from_str(&serde_json::to_string(&payload).must()).must();
         assert_eq!(v["trunks"], false);
         assert_eq!(v["routes"], false);
         assert_eq!(v["addons"][0], "queue");

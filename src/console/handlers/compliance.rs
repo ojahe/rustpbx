@@ -281,6 +281,28 @@ pub async fn run_purge(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::console::handlers::test_helpers::setup_state;
     use axum::body::Body;
@@ -293,16 +315,16 @@ mod tests {
         let user = state
             .create_user("compliance@example.com", "complianceadmin", "password123")
             .await
-            .unwrap();
-        let session = state.session_cookie_header(&user, false).unwrap();
+            .must();
+        let session = state.session_cookie_header(&user, false).must();
         let token = session
             .to_str()
-            .unwrap()
+            .must()
             .split(';')
             .next()
-            .unwrap()
+            .must()
             .split_once('=')
-            .unwrap()
+            .must()
             .1
             .to_string();
         let app = crate::console::handlers::router(state.clone());
@@ -316,22 +338,22 @@ mod tests {
             .body(Body::from(
                 r#"{"allowed_destination_countries":["us","cn"],"denied_destination_countries":["kp"],"retention_days":90,"legal_hold":true}"#,
             ))
-            .unwrap();
-        let response = app.clone().oneshot(request).await.unwrap();
+            .must();
+        let response = app.clone().oneshot(request).await.must();
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
-        let json: Value = serde_json::from_slice(&body).unwrap();
+            .must();
+        let json: Value = serde_json::from_slice(&body).must();
         assert_eq!(json["allowed_destination_countries"], json!(["CN", "US"]));
         assert_eq!(json["retention_days"], 90);
         assert_eq!(json["legal_hold"], true);
         let stored = crate::compliance::load_tenant_policy(state.db(), 1)
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         assert_eq!(stored.denied_destination_countries, vec!["KP".to_string()]);
-        assert!(crate::compliance::tenant_legal_hold(state.db(), 1).await.unwrap());
+        assert!(crate::compliance::tenant_legal_hold(state.db(), 1).await.must());
 
         // Invalid country code rejected and leaves the stored row untouched.
         let request = Request::builder()
@@ -341,13 +363,13 @@ mod tests {
             .header("authorization", format!("Bearer {token}"))
             .header("content-type", "application/json")
             .body(Body::from(r#"{"allowed_destination_countries":["USA"]}"#))
-            .unwrap();
-        let response = app.clone().oneshot(request).await.unwrap();
+            .must();
+        let response = app.clone().oneshot(request).await.must();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let stored = crate::compliance::load_tenant_policy(state.db(), 1)
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         assert_eq!(stored.retention_days, 90);
 
         // Invalid retention window rejected.
@@ -358,8 +380,8 @@ mod tests {
             .header("authorization", format!("Bearer {token}"))
             .header("content-type", "application/json")
             .body(Body::from(r#"{"retention_days":99999}"#))
-            .unwrap();
-        let response = app.clone().oneshot(request).await.unwrap();
+            .must();
+        let response = app.clone().oneshot(request).await.must();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }

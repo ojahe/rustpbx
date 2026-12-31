@@ -16,6 +16,11 @@ ssl_private_key = "./certs/privkey.pem"
 
 # Security: Skip access logs for health checks or metrics
 http_access_skip_paths = ["/health", "/metrics"]
+
+# Cross-origin API access (default: unset = same-origin only, no CORS headers)
+http_cors_allowed_origins = ["https://app.example.com"]
+# Baseline security response headers incl. HSTS on HTTPS (default: true)
+http_security_headers = true
 ```
 
 ## Logging

@@ -712,6 +712,29 @@ impl IntoSample for f64 {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use std::io::Cursor;
 
@@ -854,9 +877,9 @@ mod tests {
     }
 
     fn write_wav_file(data: &[u8]) -> tempfile::NamedTempFile {
-        let mut tmp = tempfile::NamedTempFile::with_suffix(".wav").expect("tempfile");
-        tmp.write_all(data).expect("write wav");
-        tmp.flush().expect("flush");
+        let mut tmp = tempfile::NamedTempFile::with_suffix(".wav").must();
+        tmp.write_all(data).must();
+        tmp.flush().must();
         tmp
     }
 
@@ -875,14 +898,14 @@ mod tests {
         let mut buf = Vec::new();
         {
             let cursor = std::io::Cursor::new(&mut buf);
-            let mut writer = WavWriter::new(cursor, spec).unwrap();
+            let mut writer = WavWriter::new(cursor, spec).must();
             for &s in samples {
-                writer.write_sample(s).unwrap();
+                writer.write_sample(s).must();
             }
-            writer.finalize().unwrap();
+            writer.finalize().must();
         }
-        let mut reader = WavReader::new(std::io::Cursor::new(&buf)).unwrap();
-        reader.samples().map(|s| s.unwrap()).collect()
+        let mut reader = WavReader::new(std::io::Cursor::new(&buf)).must();
+        reader.samples().map(|s| s.must()).collect()
     }
 
     // ── WavWriter + WavReader roundtrip (PCM 16-bit) ───────────────────
@@ -914,15 +937,15 @@ mod tests {
             sample_format: SampleFormat::Int,
         };
         {
-            let mut writer = WavWriter::create(&path, spec).unwrap();
+            let mut writer = WavWriter::create(&path, spec).must();
             for &s in &samples {
-                writer.write_sample(s).unwrap();
+                writer.write_sample(s).must();
             }
-            writer.finalize().unwrap();
+            writer.finalize().must();
         }
 
-        let mut reader = WavReader::open(&path).unwrap();
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let mut reader = WavReader::open(&path).must();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read, samples);
 
         let _ = std::fs::remove_file(&path);
@@ -935,7 +958,7 @@ mod tests {
         let samples: Vec<i16> = (0..160).collect();
         let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
         let wav = WavBuilder::new(FORMAT_PCM, 8000, 1, 16).data(&data).build();
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
 
         assert_eq!(reader.spec().format_tag(), FORMAT_PCM);
         assert_eq!(reader.spec().channels, 1);
@@ -943,7 +966,7 @@ mod tests {
         assert_eq!(reader.spec().bits_per_sample, 16);
         assert_eq!(reader.duration(), 160);
 
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read, samples);
     }
 
@@ -954,12 +977,12 @@ mod tests {
         let wav = WavBuilder::new(FORMAT_PCM, 44100, 2, 16)
             .data(&data)
             .build();
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
 
         assert_eq!(reader.spec().channels, 2);
         assert_eq!(reader.spec().sample_rate, 44100);
 
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read, samples);
     }
 
@@ -977,15 +1000,15 @@ mod tests {
         let mut buf = Vec::new();
         {
             let cursor = std::io::Cursor::new(&mut buf);
-            let mut writer = WavWriter::new(cursor, spec).unwrap();
+            let mut writer = WavWriter::new(cursor, spec).must();
             for &s in &samples {
-                writer.write_sample(s).unwrap();
+                writer.write_sample(s).must();
             }
-            writer.finalize().unwrap();
+            writer.finalize().must();
         }
-        let mut reader = WavReader::new(std::io::Cursor::new(&buf)).unwrap();
+        let mut reader = WavReader::new(std::io::Cursor::new(&buf)).must();
         assert_eq!(reader.spec().bits_per_sample, 8);
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read.len(), samples.len());
         // 8-bit has limited precision, check each sample is within ±512
         for (orig, decoded) in samples.iter().zip(read.iter()) {
@@ -1012,8 +1035,8 @@ mod tests {
             data.push(((val >> 16) & 0xFF) as u8);
         }
         let wav = WavBuilder::new(FORMAT_PCM, 8000, 1, 24).data(&data).build();
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read.len(), 10);
         assert_eq!(read[0], 0);
     }
@@ -1032,14 +1055,14 @@ mod tests {
         let mut buf = Vec::new();
         {
             let cursor = std::io::Cursor::new(&mut buf);
-            let mut writer = WavWriter::new(cursor, spec).unwrap();
+            let mut writer = WavWriter::new(cursor, spec).must();
             for &s in &samples {
-                writer.write_sample(s).unwrap();
+                writer.write_sample(s).must();
             }
-            writer.finalize().unwrap();
+            writer.finalize().must();
         }
-        let mut reader = WavReader::new(std::io::Cursor::new(&buf)).unwrap();
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let mut reader = WavReader::new(std::io::Cursor::new(&buf)).must();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read, samples);
     }
 
@@ -1057,15 +1080,15 @@ mod tests {
         let mut buf = Vec::new();
         {
             let cursor = std::io::Cursor::new(&mut buf);
-            let mut writer = WavWriter::new(cursor, spec).unwrap();
+            let mut writer = WavWriter::new(cursor, spec).must();
             for &f in &floats {
-                writer.write_sample(f).unwrap();
+                writer.write_sample(f).must();
             }
-            writer.finalize().unwrap();
+            writer.finalize().must();
         }
-        let mut reader = WavReader::new(std::io::Cursor::new(&buf)).unwrap();
+        let mut reader = WavReader::new(std::io::Cursor::new(&buf)).must();
         assert_eq!(reader.spec().sample_format, SampleFormat::Float);
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read.len(), 5);
         assert_eq!(read[0], 0);
         assert!(read[1] > 16000 && read[1] < 17000);
@@ -1084,14 +1107,14 @@ mod tests {
         let mut buf = Vec::new();
         {
             let cursor = std::io::Cursor::new(&mut buf);
-            let mut writer = WavWriter::new(cursor, spec).unwrap();
+            let mut writer = WavWriter::new(cursor, spec).must();
             for &f in &floats {
-                writer.write_sample(f).unwrap();
+                writer.write_sample(f).must();
             }
-            writer.finalize().unwrap();
+            writer.finalize().must();
         }
-        let mut reader = WavReader::new(std::io::Cursor::new(&buf)).unwrap();
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let mut reader = WavReader::new(std::io::Cursor::new(&buf)).must();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read.len(), 3);
         assert_eq!(read[0], 0);
         assert_eq!(read[1], 32767);
@@ -1109,9 +1132,9 @@ mod tests {
         let wav = WavBuilder::new(FORMAT_PCMU, 8000, 1, 8)
             .data(&encoded)
             .build();
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
 
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read.len(), pcm.len());
         for (orig, decoded) in pcm.iter().zip(read.iter()) {
             let diff = (orig - decoded).unsigned_abs();
@@ -1136,9 +1159,9 @@ mod tests {
         let wav = WavBuilder::new(FORMAT_PCMU, 8000, 1, 8)
             .data(&encoded)
             .build();
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
 
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read.len(), 8000);
     }
 
@@ -1153,9 +1176,9 @@ mod tests {
         let wav = WavBuilder::new(FORMAT_PCMA, 8000, 1, 8)
             .data(&encoded)
             .build();
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
 
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read.len(), pcm.len());
         for (orig, decoded) in pcm.iter().zip(read.iter()) {
             let diff = (orig - decoded).unsigned_abs();
@@ -1180,9 +1203,9 @@ mod tests {
         let wav = WavBuilder::new(FORMAT_PCMA, 8000, 1, 8)
             .data(&encoded)
             .build();
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
 
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read.len(), 8000);
     }
 
@@ -1199,9 +1222,9 @@ mod tests {
         let wav = WavBuilder::new(FORMAT_G722, 8000, 1, 8)
             .data(&encoded)
             .build();
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
 
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
 
         assert!(read.len() > 0);
         assert!(read.iter().any(|&s| s != 0));
@@ -1218,9 +1241,9 @@ mod tests {
         let wav = WavBuilder::new(FORMAT_G722, 8000, 1, 8)
             .data(&encoded)
             .build();
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
 
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert!(read.len() > 0);
     }
 
@@ -1239,9 +1262,9 @@ mod tests {
         let wav = WavBuilder::new(FORMAT_G729, 8000, 1, 0)
             .data(&encoded)
             .build();
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
 
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read.len(), 80);
     }
 
@@ -1258,9 +1281,9 @@ mod tests {
         let wav = WavBuilder::new(FORMAT_G729, 8000, 1, 0)
             .data(&encoded)
             .build();
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
 
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read.len(), 240);
     }
 
@@ -1270,9 +1293,9 @@ mod tests {
         let wav = WavBuilder::new(FORMAT_G729, 8000, 1, 0)
             .data(&partial)
             .build();
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
 
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read.len(), 80);
     }
 
@@ -1289,8 +1312,8 @@ mod tests {
         let wav = WavBuilder::new(FORMAT_PCMU, 8000, 1, 8)
             .data(&encoded)
             .build();
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
-        let decoded: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
+        let decoded: Vec<i16> = reader.samples().map(|s| s.must()).collect();
 
         assert_eq!(decoded.len(), original.len());
         for (i, (o, d)) in original.iter().zip(decoded.iter()).enumerate() {
@@ -1317,8 +1340,8 @@ mod tests {
         let wav = WavBuilder::new(FORMAT_PCMA, 8000, 1, 8)
             .data(&encoded)
             .build();
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
-        let decoded: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
+        let decoded: Vec<i16> = reader.samples().map(|s| s.must()).collect();
 
         assert_eq!(decoded.len(), original.len());
         for (i, (o, d)) in original.iter().zip(decoded.iter()).enumerate() {
@@ -1345,8 +1368,8 @@ mod tests {
             .extra_chunk(b"JUNK", &[0u8; 64])
             .build();
 
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read, samples);
     }
 
@@ -1361,9 +1384,9 @@ mod tests {
             .padded_chunk(b"id3 ", b"ID3 payload")
             .build();
 
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
         assert_eq!(reader.duration(), 10);
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read, samples);
     }
 
@@ -1378,8 +1401,8 @@ mod tests {
             .build();
         wav.insert(12 + 8 + 17, 0);
 
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read, samples);
     }
 
@@ -1394,8 +1417,8 @@ mod tests {
             .extra_chunk(b"LIST", b"INFO test")
             .build();
 
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read, samples);
     }
 
@@ -1408,8 +1431,8 @@ mod tests {
             .fmt_extra(&[0u8; 4])
             .build();
 
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read, samples);
     }
 
@@ -1463,8 +1486,8 @@ mod tests {
     #[test]
     fn test_empty_data() {
         let wav = WavBuilder::new(FORMAT_PCM, 8000, 1, 16).data(&[]).build();
-        let mut reader = WavReader::new(Cursor::new(wav)).expect("open");
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert!(read.is_empty());
     }
 
@@ -1475,7 +1498,7 @@ mod tests {
         let samples: Vec<i16> = vec![0i16; 8000];
         let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
         let wav = WavBuilder::new(FORMAT_PCM, 8000, 1, 16).data(&data).build();
-        let reader = WavReader::new(Cursor::new(wav)).unwrap();
+        let reader = WavReader::new(Cursor::new(wav)).must();
         assert_eq!(reader.duration(), 8000);
     }
 
@@ -1484,7 +1507,7 @@ mod tests {
         let wav = WavBuilder::new(FORMAT_PCMU, 8000, 1, 8)
             .data(&vec![0u8; 8000])
             .build();
-        let reader = WavReader::new(Cursor::new(wav)).unwrap();
+        let reader = WavReader::new(Cursor::new(wav)).must();
         assert_eq!(reader.duration(), 8000);
     }
 
@@ -1497,8 +1520,8 @@ mod tests {
         let wav = WavBuilder::new(FORMAT_PCM, 8000, 1, 16).data(&data).build();
         let tmp = write_wav_file(&wav);
 
-        let mut reader = WavReader::open(tmp.path()).unwrap();
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let mut reader = WavReader::open(tmp.path()).must();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read, samples);
     }
 
@@ -1515,15 +1538,15 @@ mod tests {
         let samples: Vec<i16> = (0..160).collect();
         let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
         let wav = WavBuilder::new(FORMAT_PCM, 8000, 1, 16).data(&data).build();
-        let mut reader = WavReader::new(Cursor::new(wav)).unwrap();
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
 
         let mut partial = Vec::new();
         for _ in 0..80 {
-            partial.push(reader.samples().next().unwrap().unwrap());
+            partial.push(reader.samples().next().must().must());
         }
         assert_eq!(partial, samples[..80].to_vec());
 
-        let rest: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let rest: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(rest, samples[80..].to_vec());
     }
 
@@ -1533,8 +1556,8 @@ mod tests {
     fn test_single_sample() {
         let data = 12345i16.to_le_bytes().to_vec();
         let wav = WavBuilder::new(FORMAT_PCM, 8000, 1, 16).data(&data).build();
-        let mut reader = WavReader::new(Cursor::new(wav)).unwrap();
-        let read: Vec<i16> = reader.samples().map(|s| s.unwrap()).collect();
+        let mut reader = WavReader::new(Cursor::new(wav)).must();
+        let read: Vec<i16> = reader.samples().map(|s| s.must()).collect();
         assert_eq!(read, vec![12345i16]);
     }
 
@@ -1645,7 +1668,7 @@ mod tests {
     fn test_into_inner() {
         let data = 0i16.to_le_bytes().to_vec();
         let wav = WavBuilder::new(FORMAT_PCM, 8000, 1, 16).data(&data).build();
-        let reader = WavReader::new(Cursor::new(wav)).unwrap();
+        let reader = WavReader::new(Cursor::new(wav)).must();
         let cursor = reader.into_inner();
         assert!(cursor.into_inner().len() > 0);
     }

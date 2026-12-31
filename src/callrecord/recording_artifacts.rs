@@ -330,6 +330,28 @@ fn sanitize_component(raw: &str, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use chrono::TimeZone;
 
@@ -393,10 +415,10 @@ mod tests {
 
     #[test]
     fn segmented_path_bumps_seq_when_file_exists() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let root = dir.path().to_string_lossy().into_owned();
-        std::fs::write(dir.path().join("sess_01_ivr.wav"), b"x").unwrap();
-        std::fs::write(dir.path().join("sess_02_ivr.wav"), b"x").unwrap();
+        std::fs::write(dir.path().join("sess_01_ivr.wav"), b"x").must();
+        std::fs::write(dir.path().join("sess_02_ivr.wav"), b"x").must();
         let (seq, path) = segmented_wav_path(&root, "sess", 1, "ivr");
         assert_eq!(seq, 3);
         assert_eq!(path, dir.path().join("sess_03_ivr.wav"));
@@ -412,7 +434,7 @@ mod tests {
 
     #[test]
     fn local_archive_daily_and_hourly() {
-        let at = Utc.with_ymd_and_hms(2026, 8, 20, 15, 0, 0).unwrap();
+        let at = Utc.with_ymd_and_hms(2026, 8, 20, 15, 0, 0).single().must();
         let src = Path::new("/tmp/foo.wav");
         assert_eq!(
             local_archive_path("/rec", src, RecordingSubdir::Daily, at),
@@ -438,7 +460,7 @@ mod tests {
 
     #[test]
     fn predicted_matches_local_archive_path_for_pipeline_artifacts() {
-        let at = Utc.with_ymd_and_hms(2026, 9, 7, 8, 0, 0).unwrap();
+        let at = Utc.with_ymd_and_hms(2026, 9, 7, 8, 0, 0).single().must();
         let root = "/sipflow";
         let src = Path::new("/sipflow/call-1.wav");
         let expected = local_archive_path(root, src, RecordingSubdir::Daily, at);
@@ -457,7 +479,7 @@ mod tests {
 
     #[test]
     fn predicted_keeps_custom_paths_untouched() {
-        let at = Utc.with_ymd_and_hms(2026, 9, 7, 8, 0, 0).unwrap();
+        let at = Utc.with_ymd_and_hms(2026, 9, 7, 8, 0, 0).single().must();
         let custom = "/data/ob/call.wav";
         assert_eq!(
             predicted_archive_path("/rec", Path::new(custom), RecordingSubdir::Daily, at),
@@ -473,15 +495,15 @@ mod tests {
 
     #[tokio::test]
     async fn write_upload_failed_marker_json_fields() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let src = dir.path().join("clip.wav");
-        std::fs::write(&src, b"x").unwrap();
+        std::fs::write(&src, b"x").must();
         write_upload_failed_marker_ex(&src, "s3://bucket/key", 42, "timeout", None, None)
             .await
-            .unwrap();
+            .must();
         let marker = upload_failed_marker_path(&src);
         let body: UploadFailedMarker =
-            serde_json::from_str(&std::fs::read_to_string(marker).unwrap()).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(marker).must()).must();
         assert_eq!(body.address, "s3://bucket/key");
         assert_eq!(body.duration_ms, 42);
         assert_eq!(body.error, "timeout");

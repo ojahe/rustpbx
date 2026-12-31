@@ -887,6 +887,28 @@ mod dial_target_gate_tests {
     //! Away/Wrapup refusal decision shared by the consult/REFER/transfer
     //! gates (production 2026-11-16, consulted agents must not be dialed).
 
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::call::app::agent_registry::MemoryRegistry;
 
@@ -901,11 +923,11 @@ mod dial_target_gate_tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .update_presence("bob", PresenceState::Wrapup { call_id: None })
             .await
-            .unwrap();
+            .must();
         registry
             .register(
                 "agent-charlie".into(),
@@ -915,11 +937,11 @@ mod dial_target_gate_tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .update_presence("agent-charlie", PresenceState::Away("lunch".into()))
             .await
-            .unwrap();
+            .must();
         registry
             .register(
                 "alice".into(),
@@ -929,11 +951,11 @@ mod dial_target_gate_tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .update_presence("alice", PresenceState::Idle)
             .await
-            .unwrap();
+            .must();
         registry
     }
 
@@ -943,7 +965,7 @@ mod dial_target_gate_tests {
         let record = registry
             .resolve_dial_target_agent("bob")
             .await
-            .expect("canonical ID must resolve");
+            .must();
         assert_eq!(record.agent_id, "bob");
     }
 
@@ -955,7 +977,7 @@ mod dial_target_gate_tests {
         let record = registry
             .resolve_dial_target_agent("charlie")
             .await
-            .expect("URI user part must resolve to the canonical record");
+            .must();
         assert_eq!(record.agent_id, "agent-charlie");
     }
 

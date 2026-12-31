@@ -157,6 +157,30 @@ pub async fn mfa_disable(
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use crate::addons::Addon;
     use crate::app::AppStateBuilder;
@@ -237,10 +261,10 @@ mod tests {
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
+                .must()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
+        std::fs::create_dir_all(&dir).must();
         let config = Config {
             database_url: format!("sqlite://{}/app.db?mode=rwc", dir.display()),
             ..Default::default()
@@ -257,18 +281,18 @@ mod tests {
             })
             .build()
             .await
-            .expect("build app state");
+            .must();
         let db = Database::connect("sqlite::memory:")
             .await
-            .expect("connect sqlite memory");
-        Migrator::up(&db, None).await.expect("run migrations");
+            .must();
+        Migrator::up(&db, None).await.must();
         let console_config = crate::config::ConsoleConfig {
             require_mfa,
             ..Default::default()
         };
         let state = ConsoleState::initialize(db, console_config, None)
             .await
-            .expect("initialize console state");
+            .must();
         state.set_app_state(Some(StdArc::downgrade(&app)));
         (state, app, dir)
     }
@@ -277,7 +301,7 @@ mod tests {
         use totp_rs::{Algorithm, Secret, TOTP};
         let bytes = Secret::Encoded(secret.to_string())
             .to_bytes()
-            .expect("secret bytes");
+            .must();
         let totp = TOTP::new(
             Algorithm::SHA1,
             6,
@@ -287,15 +311,15 @@ mod tests {
             Some(crate::config::BRAND_NAME.to_string()),
             email.to_string(),
         )
-        .expect("totp");
-        totp.generate_current().expect("code")
+        .must();
+        totp.generate_current().must()
     }
 
     async fn body_json(response: Response) -> Value {
         let body = to_bytes(response.into_body(), usize::MAX)
             .await
-            .expect("read body");
-        serde_json::from_slice(&body).expect("parse json")
+            .must();
+        serde_json::from_slice(&body).must()
     }
 
     #[tokio::test]
@@ -328,17 +352,17 @@ mod tests {
         let response = mfa_setup(State(state), AuthRequired(user)).await;
         assert_eq!(response.status(), StatusCode::OK);
         let payload = body_json(response).await;
-        let secret = payload["secret"].as_str().expect("secret");
+        let secret = payload["secret"].as_str().must();
         assert!(!secret.is_empty());
-        let uri = payload["otpauth_uri"].as_str().expect("uri");
+        let uri = payload["otpauth_uri"].as_str().must();
         assert!(uri.starts_with("otpauth://totp/"));
         assert!(uri.contains(&format!("secret={}", secret)));
         assert!(uri.contains(&format!("issuer={}", crate::config::BRAND_NAME)));
-        let qr = payload["qr_png_base64"].as_str().expect("qr");
+        let qr = payload["qr_png_base64"].as_str().must();
         assert!(!qr.is_empty());
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(qr)
-            .expect("base64 qr");
+            .must();
         assert_eq!(&decoded[..4], b"\x89PNG");
         app.token().cancel();
         std::fs::remove_dir_all(dir).ok();
@@ -350,9 +374,9 @@ mod tests {
         let user = state
             .create_user("enable-mfa@rustpbx.com", "enablemfa", "password123")
             .await
-            .expect("seed user");
-        let payload = enrollment_payload(&user).expect("enrollment payload");
-        let secret = payload["secret"].as_str().unwrap().to_string();
+            .must();
+        let payload = enrollment_payload(&user).must();
+        let secret = payload["secret"].as_str().must().to_string();
         let code = generate_code(&secret, &user.email);
         let response = mfa_enable(
             State(state.clone()),
@@ -369,12 +393,12 @@ mod tests {
         let reloaded = crate::models::user::Entity::find_by_id(user.id)
             .one(state.db())
             .await
-            .expect("query user")
-            .expect("user exists");
+            .must()
+            .must();
         assert!(reloaded.mfa_enabled);
         // Round-2 contract: the secret is stored under the credential
         // envelope (e1.cred.<base32>); the verification path decodes it.
-        let stored = reloaded.mfa_secret.as_deref().expect("mfa secret stored");
+        let stored = reloaded.mfa_secret.as_deref().must();
         assert!(
             stored.starts_with("e1.cred."),
             "mfa secret must be credential-enveloped: {stored}"
@@ -390,9 +414,9 @@ mod tests {
         let user = state
             .create_user("wrong-code@rustpbx.com", "wrongcode", "password123")
             .await
-            .expect("seed user");
-        let payload = enrollment_payload(&user).expect("enrollment payload");
-        let secret = payload["secret"].as_str().unwrap().to_string();
+            .must();
+        let payload = enrollment_payload(&user).must();
+        let secret = payload["secret"].as_str().must().to_string();
         let response = mfa_enable(
             State(state.clone()),
             AuthRequired(user.clone()),
@@ -406,8 +430,8 @@ mod tests {
         let reloaded = crate::models::user::Entity::find_by_id(user.id)
             .one(state.db())
             .await
-            .expect("query user")
-            .expect("user exists");
+            .must()
+            .must();
         assert!(!reloaded.mfa_enabled);
         app.token().cancel();
         std::fs::remove_dir_all(dir).ok();
@@ -419,18 +443,18 @@ mod tests {
         let user = state
             .create_user("disable-mfa@rustpbx.com", "disablemfa", "password123")
             .await
-            .expect("seed user");
-        let payload = enrollment_payload(&user).expect("enrollment payload");
-        let secret = payload["secret"].as_str().unwrap().to_string();
+            .must();
+        let payload = enrollment_payload(&user).must();
+        let secret = payload["secret"].as_str().must().to_string();
         let code = generate_code(&secret, &user.email);
         state
             .enable_mfa(&user, &secret, &code)
             .await
-            .expect("enable mfa");
+            .must();
         state
             .update_password(&user, "password123")
             .await
-            .expect("set known password");
+            .must();
 
         let wrong = mfa_disable(
             State(state.clone()),
@@ -454,8 +478,8 @@ mod tests {
         let reloaded = crate::models::user::Entity::find_by_id(user.id)
             .one(state.db())
             .await
-            .expect("query user")
-            .expect("user exists");
+            .must()
+            .must();
         assert!(!reloaded.mfa_enabled);
         assert!(reloaded.mfa_secret.is_none());
         app.token().cancel();
@@ -469,15 +493,15 @@ mod tests {
         let request = axum::http::Request::builder()
             .uri(format!("{}/mfa/status", state.base_path()))
             .body(axum::body::Body::empty())
-            .expect("request");
-        let response = app_router.oneshot(request).await.expect("response");
+            .must();
+        let response = app_router.oneshot(request).await.must();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
         let (state, app, dir) = commercial_state(false).await;
         state
             .create_user("gate-admin@rustpbx.com", "gate-admin", "password123")
             .await
-            .expect("seed user");
+            .must();
         let app_router = crate::console::handlers::router(state.clone());
         let request = axum::http::Request::builder()
             .method("POST")
@@ -489,8 +513,8 @@ mod tests {
             .body(axum::body::Body::from(
                 "identifier=gate-admin&password=password123",
             ))
-            .expect("request");
-        let response = app_router.clone().oneshot(request).await.expect("response");
+            .must();
+        let response = app_router.clone().oneshot(request).await.must();
         assert!(response.status().is_redirection());
         let cookie = response
             .headers()
@@ -500,14 +524,14 @@ mod tests {
             .flat_map(|value| value.split(';'))
             .map(|part| part.trim())
             .find(|part| part.starts_with("rustpbx_session="))
-            .expect("session cookie")
+            .must()
             .to_string();
         let request = axum::http::Request::builder()
             .uri(format!("{}/mfa/status", state.base_path()))
             .header(axum::http::header::COOKIE, cookie)
             .body(axum::body::Body::empty())
-            .expect("request");
-        let response = app_router.oneshot(request).await.expect("response");
+            .must();
+        let response = app_router.oneshot(request).await.must();
         assert_eq!(response.status(), StatusCode::OK);
         let payload = body_json(response).await;
         assert_eq!(payload["enabled"], false);
@@ -522,13 +546,13 @@ mod tests {
         let user = state
             .create_user("sec@rustpbx.com", "secuser", "password123")
             .await
-            .expect("seed user");
+            .must();
         let response =
             account_security_page(State(state.clone()), HeaderMap::new(), AuthRequired(user)).await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), usize::MAX)
             .await
-            .expect("body");
+            .must();
         let html = String::from_utf8_lossy(&body).into_owned();
         assert!(html.contains("account-security"), "expected mfa card");
         app.token().cancel();

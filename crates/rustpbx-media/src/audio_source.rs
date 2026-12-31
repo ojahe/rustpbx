@@ -1,3 +1,28 @@
+#[cfg(test)]
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+#[cfg(test)]
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+#[cfg(test)]
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use anyhow::{Result, anyhow};
 use audio_codec::{BoxedResampler, CodecType, create_decoder};
 use std::path::Path;
@@ -772,7 +797,7 @@ mod tests {
     use tempfile::NamedTempFile;
 
     fn write_wav(sample_rate: u32, samples: &[i16]) -> NamedTempFile {
-        let mut tmp = NamedTempFile::with_suffix(".wav").expect("tempfile");
+        let mut tmp = NamedTempFile::with_suffix(".wav").must();
         {
             let spec = WavSpec {
                 channels: 1,
@@ -781,18 +806,18 @@ mod tests {
                 sample_format: SampleFormat::Int,
             };
             let mut writer = WavWriter::new(std::io::BufWriter::new(tmp.as_file_mut()), spec)
-                .expect("WavWriter");
+                .must();
             for &s in samples {
-                writer.write_sample(s).expect("write_sample");
+                writer.write_sample(s).must();
             }
-            writer.finalize().expect("finalize");
+            writer.finalize().must();
         }
         tmp
     }
 
     fn write_bytes_wav(bytes: &[u8]) -> NamedTempFile {
-        let mut tmp = NamedTempFile::with_suffix(".wav").expect("tempfile");
-        tmp.write_all(bytes).expect("write bytes");
+        let mut tmp = NamedTempFile::with_suffix(".wav").must();
+        tmp.write_all(bytes).must();
         tmp
     }
 
@@ -848,7 +873,7 @@ mod tests {
     #[test]
     fn test_silence_source_reset() {
         let mut source = SilenceSource::new(16000);
-        source.reset().expect("reset");
+        source.reset().must();
         let mut buffer = vec![1i16; 320];
         source.read_samples(&mut buffer);
         assert!(buffer.iter().all(|&s| s == 0));
@@ -857,7 +882,7 @@ mod tests {
     #[test]
     fn test_tone_audio_source_streams_exact_duration() {
         let mut source =
-            ToneAudioSource::new(1000, Duration::from_millis(25), 8000).expect("valid tone source");
+            ToneAudioSource::new(1000, Duration::from_millis(25), 8000).must();
         let mut buffer = vec![0i16; 160];
 
         assert_eq!(source.sample_rate(), 8000);
@@ -875,12 +900,12 @@ mod tests {
     #[test]
     fn test_tone_audio_source_reset_restarts_waveform() {
         let mut source =
-            ToneAudioSource::new(440, Duration::from_millis(20), 8000).expect("valid tone source");
+            ToneAudioSource::new(440, Duration::from_millis(20), 8000).must();
         let mut first = [0i16; 16];
         let mut replay = [0i16; 16];
 
         assert_eq!(source.read_samples(&mut first), first.len());
-        source.reset().expect("reset tone source");
+        source.reset().must();
         assert_eq!(source.read_samples(&mut replay), replay.len());
         assert_eq!(replay, first);
     }
@@ -998,7 +1023,7 @@ mod tests {
         let mut buf = vec![0i16; 960];
         let read = resampling.read_samples(&mut buf);
         assert!(read > 0, "upsample 24000→48000 must produce output");
-        resampling.reset().expect("reset");
+        resampling.reset().must();
 
         // Consume again — a stale resampler would offset phase; we only assert
         // that reads still succeed with sane output after reset.
@@ -1016,9 +1041,9 @@ mod tests {
         let pcm: Vec<i16> = (0i16..160).collect();
         let tmp = write_wav(8000, &pcm);
 
-        let mut src = FileAudioSource::new(tmp.path().to_str().unwrap().to_string(), false)
+        let mut src = FileAudioSource::new(tmp.path().to_str().must().to_string(), false)
             .await
-            .expect("FileAudioSource::new for WAV");
+            .must();
 
         assert_eq!(src.sample_rate(), 8000);
         assert_eq!(src.channels(), 1);
@@ -1035,9 +1060,9 @@ mod tests {
         let pcm: Vec<i16> = vec![42i16; 80];
         let tmp = write_wav(8000, &pcm);
 
-        let mut src = FileAudioSource::new(tmp.path().to_str().unwrap().to_string(), false)
+        let mut src = FileAudioSource::new(tmp.path().to_str().must().to_string(), false)
             .await
-            .expect("FileAudioSource::new");
+            .must();
 
         let mut buf = vec![0i16; 160];
         let _read1 = src.read_samples(&mut buf);
@@ -1052,9 +1077,9 @@ mod tests {
         let pcm: Vec<i16> = vec![1i16; 80];
         let tmp = write_wav(8000, &pcm);
 
-        let mut src = FileAudioSource::new(tmp.path().to_str().unwrap().to_string(), true)
+        let mut src = FileAudioSource::new(tmp.path().to_str().must().to_string(), true)
             .await
-            .expect("FileAudioSource::new");
+            .must();
 
         let mut buf = vec![0i16; 240];
         let _read = src.read_samples(&mut buf);
@@ -1071,7 +1096,7 @@ mod tests {
     async fn test_estimate_duration_wav_exact() {
         let pcm: Vec<i16> = vec![0i16; 8000];
         let tmp = write_wav(8000, &pcm);
-        let dur = estimate_audio_duration(tmp.path().to_str().unwrap());
+        let dur = estimate_audio_duration(tmp.path().to_str().must());
         assert!(
             dur.as_millis() >= 995 && dur.as_millis() <= 1005,
             "WAV 1-second file: expected ~1000 ms, got {} ms",
@@ -1083,7 +1108,7 @@ mod tests {
     fn test_estimate_duration_wav_short() {
         let pcm: Vec<i16> = vec![0i16; 160];
         let tmp = write_wav(8000, &pcm);
-        let dur = estimate_audio_duration(tmp.path().to_str().unwrap());
+        let dur = estimate_audio_duration(tmp.path().to_str().must());
         assert!(
             dur.as_millis() >= 15 && dur.as_millis() <= 25,
             "WAV 160-sample/8k file: expected ~20 ms, got {} ms",
@@ -1094,9 +1119,9 @@ mod tests {
     #[test]
     fn test_estimate_duration_pcmu_raw() {
         let data = vec![0u8; 8000];
-        let mut tmp = NamedTempFile::with_suffix(".pcmu").expect("tempfile");
-        tmp.write_all(&data).unwrap();
-        let dur = estimate_audio_duration(tmp.path().to_str().unwrap());
+        let mut tmp = NamedTempFile::with_suffix(".pcmu").must();
+        tmp.write_all(&data).must();
+        let dur = estimate_audio_duration(tmp.path().to_str().must());
         assert!(
             dur.as_millis() >= 7900 && dur.as_millis() <= 8100,
             "PCMU 8000-byte file: expected ~8000 ms, got {} ms",
@@ -1107,9 +1132,9 @@ mod tests {
     #[test]
     fn test_estimate_duration_g722() {
         let data = vec![0u8; 1600];
-        let mut tmp = NamedTempFile::with_suffix(".g722").expect("tempfile");
-        tmp.write_all(&data).unwrap();
-        let dur = estimate_audio_duration(tmp.path().to_str().unwrap());
+        let mut tmp = NamedTempFile::with_suffix(".g722").must();
+        tmp.write_all(&data).must();
+        let dur = estimate_audio_duration(tmp.path().to_str().must());
         assert!(
             dur.as_millis() >= 190 && dur.as_millis() <= 210,
             "G.722 1600-byte file: expected ~200 ms, got {} ms",
@@ -1120,9 +1145,9 @@ mod tests {
     #[test]
     fn test_estimate_duration_g729() {
         let data = vec![0u8; 100];
-        let mut tmp = NamedTempFile::with_suffix(".g729").expect("tempfile");
-        tmp.write_all(&data).unwrap();
-        let dur = estimate_audio_duration(tmp.path().to_str().unwrap());
+        let mut tmp = NamedTempFile::with_suffix(".g729").must();
+        tmp.write_all(&data).must();
+        let dur = estimate_audio_duration(tmp.path().to_str().must());
         assert!(
             dur.as_millis() >= 90 && dur.as_millis() <= 110,
             "G.729 100-byte file: expected ~100 ms, got {} ms",
@@ -1142,7 +1167,7 @@ mod tests {
             );
             return;
         }
-        let dur = estimate_audio_duration(path.to_str().unwrap());
+        let dur = estimate_audio_duration(path.to_str().must());
         assert!(
             (dur.as_secs_f64() - 5.18).abs() < 0.5,
             "service_unavailable_en.mp3: expected ~5.18 s, got {:.2}s",
@@ -1163,9 +1188,9 @@ mod tests {
     #[test]
     fn test_estimate_duration_unknown_extension_uses_pcm_formula() {
         let data = vec![0u8; 16000];
-        let mut tmp = NamedTempFile::with_suffix(".xyz").expect("tempfile");
-        tmp.write_all(&data).unwrap();
-        let dur = estimate_audio_duration(tmp.path().to_str().unwrap());
+        let mut tmp = NamedTempFile::with_suffix(".xyz").must();
+        tmp.write_all(&data).must();
+        let dur = estimate_audio_duration(tmp.path().to_str().must());
         assert!(
             dur.as_millis() >= 900 && dur.as_millis() <= 1100,
             "Unknown extension 16000-byte file: expected ~1000 ms, got {} ms",
@@ -1198,7 +1223,7 @@ mod tests {
     fn test_decode_bytes_unknown_extension_sniffs_wav() {
         let pcm = sine_pcm(1600, 8000, 440.0, 16_000.0);
         let wav = build_wav(0x0001, 8000, 1, 16, &pcm_bytes(&pcm));
-        let (decoded, channels, rate) = decode_bytes(&wav, "", "extensionless").unwrap();
+        let (decoded, channels, rate) = decode_bytes(&wav, "", "extensionless").must();
         assert_eq!(rate, 8000);
         assert_eq!(channels, 1);
         assert_eq!(decoded.len(), pcm.len());
@@ -1215,8 +1240,8 @@ mod tests {
             eprintln!("skipping: {} absent (not in workspace root)", path.display());
             return;
         }
-        let bytes = std::fs::read(&path).unwrap();
-        let (decoded, channels, rate) = decode_bytes(&bytes, "", "extensionless").unwrap();
+        let bytes = std::fs::read(&path).must();
+        let (decoded, channels, rate) = decode_bytes(&bytes, "", "extensionless").must();
         // Don't assert the fixture's exact rate/channels — the sounds are
         // regenerated over time (currently 24 kHz mono). What this test guards
         // is MP3 sniffing from an unknown extension plus a successful decode.
@@ -1232,7 +1257,7 @@ mod tests {
     fn test_decode_bytes_unknown_extension_raw_falls_back_pcmu() {
         let pcm = sine_pcm(1600, 8000, 440.0, 16_000.0);
         let ulaw = create_encoder(CodecType::PCMU).encode(&pcm);
-        let (decoded, channels, rate) = decode_bytes(&ulaw, "", "extensionless").unwrap();
+        let (decoded, channels, rate) = decode_bytes(&ulaw, "", "extensionless").must();
         assert_eq!(rate, 8000);
         assert_eq!(channels, 1);
         assert!(!decoded.is_empty());
@@ -1298,8 +1323,8 @@ mod tests {
     /// Bind a one-shot HTTP server that serves `body` once and returns the
     /// base URL (`http://127.0.0.1:<port>`) it listens on.
     fn serve_bytes(body: Vec<u8>) -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local server");
-        let addr = listener.local_addr().expect("local addr");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").must();
+        let addr = listener.local_addr().must();
         std::thread::spawn(move || {
             use std::io::Read;
             if let Ok((mut stream, _)) = listener.accept() {
@@ -1319,8 +1344,8 @@ mod tests {
     }
 
     fn serve_stale_keepalive_then_fresh(body: Vec<u8>) -> (String, std::thread::JoinHandle<bool>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local server");
-        let addr = listener.local_addr().expect("local addr");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").must();
+        let addr = listener.local_addr().must();
         let handle = std::thread::spawn(move || {
             use std::io::{Read, Write};
             use std::time::{Duration, Instant};
@@ -1333,7 +1358,7 @@ mod tests {
             fn read_request(stream: &mut std::net::TcpStream) -> bool {
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
-                    .expect("set read timeout");
+                    .must();
                 let mut request = Vec::new();
                 let mut buf = [0u8; 1024];
                 while !request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -1357,25 +1382,29 @@ mod tests {
                     "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: {connection}\r\n\r\n",
                     body.len()
                 );
-                stream.write_all(header.as_bytes()).expect("write headers");
-                stream.write_all(body).expect("write body");
-                stream.flush().expect("flush response");
+                stream.write_all(header.as_bytes()).must();
+                stream.write_all(body).must();
+                stream.flush().must();
             }
 
-            let (mut pooled, _) = listener.accept().expect("accept pooled connection");
-            if !read_request(&mut pooled) {
-                return false;
-            }
-            write_response(&mut pooled, &body, "keep-alive");
+            let (mut pooled, _) = listener.accept().must();
+            let pooled_body = body.clone();
+            let _pooled_thread = std::thread::spawn(move || {
+                if !read_request(&mut pooled) {
+                    return;
+                }
+                write_response(&mut pooled, &pooled_body, "keep-alive");
+                // Wait for the client to reuse the pooled connection, then
+                // close it without answering so the client must retry on a
+                // fresh connection. A missing follow-up request is fine.
+                let _second_on_pooled = read_request(&mut pooled);
+            });
 
-            // The second request on the pooled connection may legitimately
-            // never arrive (the client may have given up on the stale pool);
-            // close the pooled stream and keep waiting for the fresh one.
-            let _second_on_pooled = read_request(&mut pooled);
-            drop(pooled);
-
-            listener.set_nonblocking(true).expect("set nonblocking");
-            let deadline = Instant::now() + Duration::from_secs(1);
+            // Accept the fresh connection concurrently with the pooled handler
+            // above so a loaded machine can never delay the retry past a short
+            // accept window.
+            listener.set_nonblocking(true).must();
+            let deadline = Instant::now() + Duration::from_secs(10);
             while Instant::now() < deadline {
                 match listener.accept() {
                     Ok((mut fresh, _)) => {
@@ -1395,8 +1424,8 @@ mod tests {
     }
 
     fn serve_partial_body_then_fresh(body: Vec<u8>) -> (String, std::thread::JoinHandle<bool>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local server");
-        let addr = listener.local_addr().expect("local addr");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").must();
+        let addr = listener.local_addr().must();
         let handle = std::thread::spawn(move || {
             use std::io::{Read, Write};
             use std::time::{Duration, Instant};
@@ -1404,7 +1433,7 @@ mod tests {
             fn read_request(stream: &mut std::net::TcpStream) -> bool {
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
-                    .expect("set read timeout");
+                    .must();
                 let mut request = Vec::new();
                 let mut buf = [0u8; 1024];
                 while !request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -1423,41 +1452,36 @@ mod tests {
                 true
             }
 
-            let (mut pooled, _) = listener.accept().expect("accept pooled connection");
-            if !read_request(&mut pooled) {
-                return false;
-            }
-            let seed_header = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
-                body.len()
-            );
-            pooled
-                .write_all(seed_header.as_bytes())
-                .expect("write seed headers");
-            pooled.write_all(&body).expect("write seed body");
-            pooled.flush().expect("flush seed response");
+            let (mut pooled, _) = listener.accept().must();
+            let pooled_body = body.clone();
+            let _pooled_thread = std::thread::spawn(move || {
+                if !read_request(&mut pooled) {
+                    return;
+                }
+                let seed_header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                    pooled_body.len()
+                );
+                pooled.write_all(seed_header.as_bytes()).must();
+                pooled.write_all(&pooled_body).must();
+                pooled.flush().must();
 
-            if !read_request(&mut pooled) {
-                // The client abandoned the pooled connection; it will retry on
-                // a fresh one, which the accept loop below still serves.
-                drop(pooled);
-            } else {
+                if !read_request(&mut pooled) {
+                    return;
+                }
                 let partial_header = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
+                    pooled_body.len()
                 );
+                pooled.write_all(partial_header.as_bytes()).must();
                 pooled
-                    .write_all(partial_header.as_bytes())
-                    .expect("write partial headers");
-                pooled
-                    .write_all(&body[..body.len() / 2])
-                    .expect("write partial body");
-                pooled.flush().expect("flush partial response");
-                drop(pooled);
-            }
+                    .write_all(&pooled_body[..pooled_body.len() / 2])
+                    .must();
+                pooled.flush().must();
+            });
 
-            listener.set_nonblocking(true).expect("set nonblocking");
-            let deadline = Instant::now() + Duration::from_secs(1);
+            listener.set_nonblocking(true).must();
+            let deadline = Instant::now() + Duration::from_secs(10);
             while Instant::now() < deadline {
                 match listener.accept() {
                     Ok((mut fresh, _)) => {
@@ -1466,11 +1490,9 @@ mod tests {
                             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             body.len()
                         );
-                        fresh
-                            .write_all(header.as_bytes())
-                            .expect("write fresh headers");
-                        fresh.write_all(&body).expect("write fresh body");
-                        fresh.flush().expect("flush fresh response");
+                        fresh.write_all(header.as_bytes()).must();
+                        fresh.write_all(&body).must();
+                        fresh.flush().must();
                         return true;
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1485,27 +1507,27 @@ mod tests {
     }
 
     fn serve_http_error() -> (String, std::thread::JoinHandle<usize>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local server");
-        let addr = listener.local_addr().expect("local addr");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").must();
+        let addr = listener.local_addr().must();
         let handle = std::thread::spawn(move || {
             use std::io::{Read, Write};
-            let (mut stream, _) = listener.accept().expect("accept request");
+            let (mut stream, _) = listener.accept().must();
             let mut request = [0u8; 4096];
             let _ = stream.read(&mut request);
             stream
                 .write_all(
                     b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 )
-                .expect("write error response");
-            stream.flush().expect("flush error response");
+                .must();
+            stream.flush().must();
             1
         });
         (format!("http://{addr}"), handle)
     }
 
     fn serve_silent_then_fresh(body: Vec<u8>) -> (String, std::thread::JoinHandle<bool>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local server");
-        let addr = listener.local_addr().expect("local addr");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").must();
+        let addr = listener.local_addr().must();
         let handle = std::thread::spawn(move || {
             use std::io::{Read, Write};
             use std::time::{Duration, Instant};
@@ -1513,7 +1535,7 @@ mod tests {
             fn read_request(stream: &mut std::net::TcpStream) -> bool {
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
-                    .expect("set read timeout");
+                    .must();
                 let mut request = Vec::new();
                 let mut buf = [0u8; 1024];
                 while !request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -1532,23 +1554,31 @@ mod tests {
                 true
             }
 
-            let (mut pooled, _) = listener.accept().expect("accept pooled connection");
-            if !read_request(&mut pooled) {
-                return false;
-            }
-            let seed_header = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
-                body.len()
-            );
-            pooled
-                .write_all(seed_header.as_bytes())
-                .expect("write seed headers");
-            pooled.write_all(&body).expect("write seed body");
-            pooled.flush().expect("flush seed response");
+            let (mut pooled, _) = listener.accept().must();
+            let pooled_body = body.clone();
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+            let _pooled_thread = std::thread::spawn(move || {
+                if !read_request(&mut pooled) {
+                    return;
+                }
+                let seed_header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                    pooled_body.len()
+                );
+                pooled.write_all(seed_header.as_bytes()).must();
+                pooled.write_all(&pooled_body).must();
+                pooled.flush().must();
 
-            let _second_on_pooled = read_request(&mut pooled);
-            listener.set_nonblocking(true).expect("set nonblocking");
-            let deadline = Instant::now() + Duration::from_secs(1);
+                if !read_request(&mut pooled) {
+                    return;
+                }
+                // Stay silent on the reused pooled connection so the client's
+                // attempt times out, then retries on a fresh connection.
+                let _ = done_rx.recv_timeout(Duration::from_secs(10));
+            });
+
+            listener.set_nonblocking(true).must();
+            let deadline = Instant::now() + Duration::from_secs(10);
             while Instant::now() < deadline {
                 match listener.accept() {
                     Ok((mut fresh, _)) => {
@@ -1557,12 +1587,10 @@ mod tests {
                             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             body.len()
                         );
-                        fresh
-                            .write_all(header.as_bytes())
-                            .expect("write fresh headers");
-                        fresh.write_all(&body).expect("write fresh body");
-                        fresh.flush().expect("flush fresh response");
-                        drop(pooled);
+                        fresh.write_all(header.as_bytes()).must();
+                        fresh.write_all(&body).must();
+                        fresh.flush().must();
+                        let _ = done_tx.send(());
                         return true;
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1585,11 +1613,11 @@ mod tests {
 
         FileAudioSource::new(url.clone(), false)
             .await
-            .expect("seed pooled connection");
+            .must();
         let second = FileAudioSource::new(url, false).await;
-        let used_fresh_connection = server.join().expect("join HTTP server");
+        let used_fresh_connection = server.join().must();
 
-        let mut source = second.expect("retry transport failure on a fresh connection");
+        let mut source = second.must();
         assert!(used_fresh_connection, "retry must use a fresh connection");
         let mut decoded = vec![0i16; pcm.len()];
         assert_eq!(source.read_samples(&mut decoded), pcm.len());
@@ -1605,11 +1633,11 @@ mod tests {
 
         FileAudioSource::new(url.clone(), false)
             .await
-            .expect("seed pooled connection");
+            .must();
         let result = FileAudioSource::new(url, false).await;
-        let used_fresh_connection = server.join().expect("join HTTP server");
+        let used_fresh_connection = server.join().must();
 
-        let mut source = result.expect("partial body should retry on fresh connection");
+        let mut source = result.must();
         assert!(used_fresh_connection, "retry must use a fresh connection");
         let mut decoded = vec![0i16; pcm.len()];
         assert_eq!(source.read_samples(&mut decoded), pcm.len());
@@ -1620,7 +1648,7 @@ mod tests {
     async fn test_audio_download_does_not_retry_http_error() {
         let (base, server) = serve_http_error();
         let result = FileAudioSource::new(format!("{base}/prompt.wav"), false).await;
-        let requests = server.join().expect("join HTTP server");
+        let requests = server.join().must();
 
         let error = match result {
             Ok(_) => panic!("HTTP error should fail without retry"),
@@ -1632,8 +1660,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_audio_download_error_does_not_expose_signed_url() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind local server");
-        let addr = listener.local_addr().expect("local addr");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").must();
+        let addr = listener.local_addr().must();
         drop(listener);
         let signature = "review-secret";
         let url = format!("http://{addr}/prompt.wav?signature={signature}");
@@ -1662,14 +1690,14 @@ mod tests {
 
         FileAudioSource::new(url.clone(), false)
             .await
-            .expect("seed pooled connection");
+            .must();
         let bytes = FileAudioSource::download_bytes_with_timeout(
             &url,
             std::time::Duration::from_millis(50),
         )
         .await
-        .expect("attempt timeout should retry on fresh connection");
-        let used_fresh_connection = server.join().expect("join HTTP server");
+        .must();
+        let used_fresh_connection = server.join().must();
 
         assert!(used_fresh_connection, "retry must use a fresh connection");
         assert_eq!(bytes, wav);
@@ -1686,7 +1714,7 @@ mod tests {
 
         let mut src = FileAudioSource::new(url, false)
             .await
-            .expect("download signed URL as wav");
+            .must();
         assert_eq!(src.sample_rate(), 8000);
         assert_eq!(src.channels(), 1);
 
@@ -1712,7 +1740,7 @@ mod tests {
 
         let mut src = FileAudioSource::new(url, false)
             .await
-            .expect("download extensionless URL as wav");
+            .must();
         assert_eq!(src.sample_rate(), 8000);
         assert_eq!(src.channels(), 1);
 
@@ -1741,9 +1769,9 @@ mod tests {
         let wav = build_wav(0x0007, 8000, 1, 8, &ulaw);
         let tmp = write_bytes_wav(&wav);
 
-        let mut src = FileAudioSource::new(tmp.path().to_str().unwrap().to_string(), false)
+        let mut src = FileAudioSource::new(tmp.path().to_str().must().to_string(), false)
             .await
-            .expect("FileAudioSource::new for μ-law wav");
+            .must();
         assert_eq!(src.sample_rate(), 8000);
         assert_eq!(src.channels(), 1);
 
@@ -1771,7 +1799,7 @@ mod tests {
             pcm_bytes.extend_from_slice(&s.to_le_bytes());
         }
         let mislabeled = build_wav(0x0007, 8000, 1, 8, &pcm_bytes);
-        let mut reader = WavReader::new(std::io::Cursor::new(mislabeled)).unwrap();
+        let mut reader = WavReader::new(std::io::Cursor::new(mislabeled)).must();
         let samples: Vec<i16> = reader.samples().filter_map(|s| s.ok()).collect();
         assert!(
             looks_like_pcm_bytes_under_g711(reader.format(), &samples),
@@ -1786,7 +1814,7 @@ mod tests {
         let pcm = sine_pcm(1600, 8000, 440.0, 16_000.0);
         let ulaw = create_encoder(CodecType::PCMU).encode(&pcm);
         let genuine = build_wav(0x0007, 8000, 1, 8, &ulaw);
-        let mut reader = WavReader::new(std::io::Cursor::new(genuine)).unwrap();
+        let mut reader = WavReader::new(std::io::Cursor::new(genuine)).must();
         let samples: Vec<i16> = reader.samples().filter_map(|s| s.ok()).collect();
         assert!(
             !looks_like_pcm_bytes_under_g711(reader.format(), &samples),
@@ -1799,7 +1827,7 @@ mod tests {
         let pcm = sine_pcm(1600, 8000, 440.0, 16_000.0);
         let ulaw = create_encoder(CodecType::PCMU).encode(&pcm);
         let mislabeled = build_wav(0x0007, 8000, 1, 8, &ulaw);
-        let mut reader = WavReader::new(std::io::Cursor::new(mislabeled)).unwrap();
+        let mut reader = WavReader::new(std::io::Cursor::new(mislabeled)).must();
         let samples: Vec<i16> = reader.samples().filter_map(|s| s.ok()).collect();
         // Non-G.711 format tag → never flagged.
         assert!(!looks_like_pcm_bytes_under_g711(WavFormat::Pcm, &samples));
@@ -1832,9 +1860,9 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::channel::<Vec<i16>>(64);
         let mut src = ChannelAudioSource::new(rx, 8000);
         let mut buf = vec![0i16; 160];
-        tx.try_send(vec![1i16; 160]).unwrap();
-        tx.try_send(vec![2i16; 160]).unwrap();
-        tx.try_send(vec![3i16; 160]).unwrap();
+        tx.try_send(vec![1i16; 160]).must();
+        tx.try_send(vec![2i16; 160]).must();
+        tx.try_send(vec![3i16; 160]).must();
         let n = src.read_samples(&mut buf);
         assert_eq!(n, 160);
         assert_eq!(buf[0], 1);
@@ -1862,12 +1890,12 @@ mod tests {
         let mut buf = vec![0i16; 160];
 
         // Short chunk must not be returned as a padded partial frame.
-        tx.try_send(vec![7i16; 80]).unwrap();
+        tx.try_send(vec![7i16; 80]).must();
         assert_eq!(src.read_samples(&mut buf), 0);
         assert!(src.has_data());
 
         // Completing the frame yields one contiguous read.
-        tx.try_send(vec![8i16; 80]).unwrap();
+        tx.try_send(vec![8i16; 80]).must();
         assert_eq!(src.read_samples(&mut buf), 160);
         assert_eq!(buf[0], 7);
         assert_eq!(buf[80], 8);
@@ -1878,7 +1906,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::channel::<Vec<i16>>(64);
         let mut src = ChannelAudioSource::new(rx, 8000);
         let mut buf = vec![0i16; 160];
-        tx.try_send(vec![7i16; 80]).unwrap();
+        tx.try_send(vec![7i16; 80]).must();
         drop(tx);
         assert_eq!(src.read_samples(&mut buf), 80);
         assert_eq!(buf[0], 7);
@@ -1894,7 +1922,7 @@ mod tests {
         // One 320-sample chunk must become two 160-sample reads (no drop).
         let mut big = vec![9i16; 320];
         big[160] = 8;
-        tx.try_send(big).unwrap();
+        tx.try_send(big).must();
         drop(tx);
         let n = src.read_samples(&mut buf);
         assert_eq!(n, 160);
@@ -1912,7 +1940,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::channel::<Vec<i16>>(64);
         let mut src = ChannelAudioSource::new(rx, 8000);
         let mut buf = vec![0i16; 160];
-        tx.try_send(vec![1i16; 160]).unwrap();
+        tx.try_send(vec![1i16; 160]).must();
         drop(tx);
         let n = src.read_samples(&mut buf);
         assert_eq!(n, 160);

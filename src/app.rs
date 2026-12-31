@@ -585,7 +585,16 @@ impl AppStateBuilder {
             for hook in addon_registry.get_call_record_hooks(&config, &db_conn) {
                 builder = builder.with_hook(hook);
             }
-            if let Some(campaign_config) = config.campaign.as_ref().filter(|campaign| campaign.enabled)
+            if let Some(billing_config) = config.billing.as_ref().filter(|billing| billing.enabled)
+            {
+                builder = builder.with_hook(Box::new(
+                    crate::callrecord::billing_hook::PbxBillingHook::from_billing_config(
+                        billing_config,
+                        config.campaign.as_ref(),
+                    )?,
+                ));
+            } else if let Some(campaign_config) =
+                config.campaign.as_ref().filter(|campaign| campaign.enabled)
             {
                 builder = builder.with_hook(Box::new(
                     crate::callrecord::billing_hook::PbxBillingHook::new(campaign_config)?,
@@ -1744,27 +1753,6 @@ pub fn create_router_with_access_log(
         );
     }
 
-    // CORS configuration to allow cross-origin requests
-    let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::any())
-        .allow_methods([
-            axum::http::Method::GET,
-            axum::http::Method::POST,
-            axum::http::Method::PUT,
-            axum::http::Method::PATCH,
-            axum::http::Method::DELETE,
-            axum::http::Method::HEAD,
-            axum::http::Method::OPTIONS,
-        ])
-        .allow_headers([
-            axum::http::header::CONTENT_TYPE,
-            axum::http::header::AUTHORIZATION,
-            axum::http::header::ACCEPT,
-            axum::http::header::ORIGIN,
-            axum::http::header::RANGE,
-            axum::http::HeaderName::from_static("x-request-id"),
-        ]);
-
     // Read paths from proxy config (fallback to hardcoded defaults)
     let proxy_cfg = &state.config().proxy;
     let ice_servers_path = proxy_cfg
@@ -1870,8 +1858,11 @@ pub fn create_router_with_access_log(
 
     // Apply CORS after merging console/API/SSO routers so preflight OPTIONS
     // requests are answered before auth middleware runs, and responses carry
-    // CORS headers.
-    router = router.layer(cors);
+    // CORS headers. Empty `http_cors_allowed_origins` (default) means no CORS
+    // layer at all (same-origin only).
+    if let Some(cors) = build_cors_layer(&state.config().http_cors_allowed_origins) {
+        router = router.layer(cors);
+    }
 
     // Rolling handover endpoints (hello/manifest/relay_egress/relay_ingress/
     // handoff_registrations). Loopback-guarded internal endpoints kept outside
@@ -1915,7 +1906,123 @@ pub fn create_router_with_access_log(
         router = router.layer(CompressionLayer::new().gzip(true));
     }
 
+    if state.config().http_security_headers {
+        router = router.layer(middleware::from_fn(security_headers));
+    }
+
     router
+}
+
+/// Build the CORS layer from `http_cors_allowed_origins`.
+///
+/// Empty list → `None` (no cross-origin requests allowed; same-origin only).
+/// `"*"` → any origin (never combined with credentials). Otherwise an explicit
+/// allow-list of origins.
+fn build_cors_layer(allowed_origins: &[String]) -> Option<CorsLayer> {
+    if allowed_origins.is_empty() {
+        return None;
+    }
+    let allow_origin = if allowed_origins.iter().any(|origin| origin.trim() == "*") {
+        AllowOrigin::any()
+    } else {
+        let origins: Vec<axum::http::HeaderValue> = allowed_origins
+            .iter()
+            .filter_map(|origin| axum::http::HeaderValue::from_str(origin.trim().trim_end_matches('/')).ok())
+            .collect();
+        if origins.is_empty() {
+            return None;
+        }
+        AllowOrigin::list(origins)
+    };
+    Some(
+        CorsLayer::new()
+            .allow_origin(allow_origin)
+            .allow_methods([
+                axum::http::Method::GET,
+                axum::http::Method::POST,
+                axum::http::Method::PUT,
+                axum::http::Method::PATCH,
+                axum::http::Method::DELETE,
+                axum::http::Method::HEAD,
+                axum::http::Method::OPTIONS,
+            ])
+            .allow_headers([
+                axum::http::header::CONTENT_TYPE,
+                axum::http::header::AUTHORIZATION,
+                axum::http::header::ACCEPT,
+                axum::http::header::ORIGIN,
+                axum::http::header::RANGE,
+                axum::http::HeaderName::from_static("x-request-id"),
+                axum::http::HeaderName::from_static("x-csrf-token"),
+            ]),
+    )
+}
+
+/// Was this request received over TLS? Mirrors `console::handlers::user::is_secure_request`:
+/// the in-process HTTPS listener marks requests with `x-rustpbx-tls`, and a
+/// trusted reverse proxy may advertise `x-forwarded-proto: https`.
+fn request_is_https(headers: &axum::http::HeaderMap) -> bool {
+    if headers
+        .get("x-rustpbx-tls")
+        .is_some_and(|value| value == "1")
+    {
+        return true;
+    }
+    if !crate::handler::middleware::clientaddr::forwarded_headers_trusted() {
+        return false;
+    }
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|proto| proto.eq_ignore_ascii_case("https"))
+}
+
+/// Baseline security response headers applied to every route. Uses conservative
+/// values that do not restrict console inline scripts/styles; existing headers
+/// set by handlers are left untouched.
+async fn security_headers(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let is_https = request_is_https(req.headers());
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+    let defaults: [(&'static str, axum::http::HeaderValue); 4] = [
+        (
+            "x-content-type-options",
+            axum::http::HeaderValue::from_static("nosniff"),
+        ),
+        (
+            "x-frame-options",
+            axum::http::HeaderValue::from_static("SAMEORIGIN"),
+        ),
+        (
+            "referrer-policy",
+            axum::http::HeaderValue::from_static("strict-origin-when-cross-origin"),
+        ),
+        (
+            "content-security-policy",
+            axum::http::HeaderValue::from_static(
+                "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+            ),
+        ),
+    ];
+    for (name, value) in defaults {
+        let header_name = axum::http::HeaderName::from_static(name);
+        if !headers.contains_key(&header_name) {
+            headers.insert(header_name, value);
+        }
+    }
+    if is_https {
+        let hsts = axum::http::HeaderName::from_static("strict-transport-security");
+        if !headers.contains_key(&hsts) {
+            headers.insert(
+                hsts,
+                axum::http::HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+            );
+        }
+    }
+    response
 }
 
 /// Collect all IP addresses bound to local network interfaces.
@@ -1926,6 +2033,28 @@ fn get_local_ips() -> std::collections::HashSet<String> {
 
 #[cfg(test)]
 mod ice_servers_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use axum::body::{Body, to_bytes};
     use axum::http::Request;
@@ -1947,10 +2076,10 @@ mod ice_servers_tests {
             addr = "127.0.0.1"
         "#,
         )
-        .unwrap();
+        .must();
         let before = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .must()
             .as_secs();
         let app = Router::new().route(
             "/iceservers",
@@ -1961,38 +2090,38 @@ mod ice_servers_tests {
                 Request::builder()
                     .uri("/iceservers")
                     .body(Body::empty())
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers()[axum::http::header::CACHE_CONTROL],
             "no-store"
         );
-        let body = to_bytes(response.into_body(), 4096).await.unwrap();
-        let text = std::str::from_utf8(&body).unwrap();
+        let body = to_bytes(response.into_body(), 4096).await.must();
+        let text = std::str::from_utf8(&body).must();
         assert!(!text.contains("server-only-secret"));
         assert!(!text.contains("secrete"));
         assert!(!text.contains("lifetime"));
-        let servers: Vec<rustrtc::IceServer> = serde_json::from_slice(&body).unwrap();
+        let servers: Vec<rustrtc::IceServer> = serde_json::from_slice(&body).must();
         assert_eq!(servers.len(), 2);
         assert_eq!(servers[0].urls, vec!["stun:example.com:3478"]);
         let (expires, user) = servers[1]
             .username
             .as_ref()
-            .unwrap()
+            .must()
             .split_once(':')
-            .unwrap();
+            .must();
         let after = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .must()
             .as_secs();
-        assert!((before + 120..=after + 120).contains(&expires.parse::<u64>().unwrap()));
+        assert!((before + 120..=after + 120).contains(&expires.parse::<u64>().must()));
         assert_eq!(user, "agent");
-        let credential = servers[1].credential.as_ref().unwrap();
+        let credential = servers[1].credential.as_ref().must();
         assert_eq!(credential.len(), 28);
-        assert_eq!(STANDARD.decode(credential).unwrap().len(), 20);
+        assert_eq!(STANDARD.decode(credential).must().len(), 20);
     }
 
     #[tokio::test]
@@ -2006,20 +2135,42 @@ mod ice_servers_tests {
             addr = "127.0.0.1"
         "#,
         )
-        .unwrap();
+        .must();
         let response = iceservers_handler(State(Arc::new(config))).await;
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(
             response.headers()[axum::http::header::CACHE_CONTROL],
             "no-store"
         );
-        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        let body = to_bytes(response.into_body(), 4096).await.must();
         assert_eq!(&body[..], b"Invalid TURN REST configuration");
     }
 }
 
 #[cfg(test)]
 mod cors_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use axum::body::Body;
     use axum::http::{Method, Request, header};
@@ -2027,9 +2178,9 @@ mod cors_tests {
 
     fn free_udp_port() -> u16 {
         std::net::UdpSocket::bind("127.0.0.1:0")
-            .expect("bind ephemeral udp socket")
+            .must()
             .local_addr()
-            .expect("local addr")
+            .must()
             .port()
     }
 
@@ -2038,6 +2189,8 @@ mod cors_tests {
         let mut config = Config {
             http_addr: "127.0.0.1:0".to_string(),
             database_url: "sqlite::memory:".to_string(),
+            // These tests exercise the permissive CORS mode; make it explicit.
+            http_cors_allowed_origins: vec!["*".to_string()],
             proxy: crate::config::ProxyConfig {
                 addr: "127.0.0.1".to_string(),
                 udp_port: Some(free_udp_port()),
@@ -2070,7 +2223,7 @@ mod cors_tests {
             ));
         }
 
-        let state = builder.build().await.expect("build test app state");
+        let state = builder.build().await.must();
         create_router(state)
     }
 
@@ -2093,15 +2246,15 @@ mod cors_tests {
                         "authorization, content-type",
                     )
                     .body(Body::empty())
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(resp.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
         let methods = resp.headers()[header::ACCESS_CONTROL_ALLOW_METHODS]
             .to_str()
-            .unwrap();
+            .must();
         for expected in ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] {
             assert!(
                 methods.contains(expected),
@@ -2110,7 +2263,7 @@ mod cors_tests {
         }
         let allow_headers = resp.headers()[header::ACCESS_CONTROL_ALLOW_HEADERS]
             .to_str()
-            .unwrap()
+            .must()
             .to_ascii_lowercase();
         for expected in [
             "authorization",
@@ -2137,10 +2290,10 @@ mod cors_tests {
                         .header(header::ORIGIN, "http://localhost:5173")
                         .header(header::ACCESS_CONTROL_REQUEST_METHOD, req_method)
                         .body(Body::empty())
-                        .unwrap(),
+                        .must(),
                 )
                 .await
-                .unwrap();
+                .must();
             assert_eq!(resp.status(), StatusCode::OK, "preflight failed for {uri}");
             assert_eq!(resp.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
         }
@@ -2155,10 +2308,10 @@ mod cors_tests {
                     .header(header::ORIGIN, "http://localhost:5173")
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from("{}"))
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(resp.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
 
@@ -2173,10 +2326,10 @@ mod cors_tests {
                     .header(header::AUTHORIZATION, "Bearer test-cors-token")
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(r#"{"extension":"1001"}"#))
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(resp.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
 
@@ -2190,10 +2343,10 @@ mod cors_tests {
                     .header(header::AUTHORIZATION, "Bearer test-cors-token")
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(r#"{"page":1,"per_page":20}"#))
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(resp.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
 
@@ -2207,10 +2360,10 @@ mod cors_tests {
                     .header(header::AUTHORIZATION, "Bearer test-cors-token")
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(r#"{"display_name":"Updated"}"#))
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(resp.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
     }
@@ -2230,10 +2383,10 @@ mod cors_tests {
                     .header(header::ORIGIN, "http://evil.example")
                     .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
                     .body(Body::empty())
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
         assert!(
             resp.headers()
@@ -2249,10 +2402,10 @@ mod cors_tests {
                     .uri(&hello_uri)
                     .header(header::ORIGIN, "http://evil.example")
                     .body(Body::empty())
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::OK);
         assert!(
             resp.headers()
@@ -2269,10 +2422,10 @@ mod cors_tests {
                     .uri(&manifest_uri)
                     .header(header::ORIGIN, "http://evil.example")
                     .body(Body::empty())
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
         assert!(
             resp.headers()
@@ -2289,10 +2442,10 @@ mod cors_tests {
                     .uri("/api/config/phone")
                     .header(header::ORIGIN, "http://localhost:5173")
                     .body(Body::empty())
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(resp.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
 
@@ -2305,11 +2458,105 @@ mod cors_tests {
                     .uri("/api/does-not-exist")
                     .header(header::ORIGIN, "http://localhost:5173")
                     .body(Body::empty())
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
         assert_eq!(resp.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    }
+
+    #[tokio::test]
+    async fn cors_default_is_same_origin_and_allow_list_is_enforced() {
+        let default_config = Config::default();
+        assert!(default_config.http_cors_allowed_origins.is_empty());
+        assert!(default_config.http_security_headers);
+        assert!(build_cors_layer(&[]).is_none());
+
+        let Some(cors) = build_cors_layer(&["https://app.example.com/".to_string()]) else {
+            panic!("cors layer for configured origin");
+        };
+        let app = Router::new()
+            .route("/ping", get(|| async { "pong" }))
+            .layer(cors);
+
+        let Ok(allowed_request) = Request::builder()
+            .uri("/ping")
+            .header(header::ORIGIN, "https://app.example.com")
+            .body(Body::empty())
+        else {
+            panic!("build allowed CORS request");
+        };
+        let resp = app
+            .clone()
+            .oneshot(allowed_request)
+            .await
+            .unwrap_or_else(|never| match never {});
+        assert_eq!(
+            resp.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+            "https://app.example.com"
+        );
+
+        let Ok(denied_request) = Request::builder()
+            .uri("/ping")
+            .header(header::ORIGIN, "https://evil.example")
+            .body(Body::empty())
+        else {
+            panic!("build denied CORS request");
+        };
+        let resp = app
+            .clone()
+            .oneshot(denied_request)
+            .await
+            .unwrap_or_else(|never| match never {});
+        assert!(
+            resp.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn security_headers_are_added_and_hsts_only_on_https() {
+        let app = Router::new()
+            .route("/ping", get(|| async { "pong" }))
+            .layer(middleware::from_fn(security_headers));
+
+        let Ok(plain_request) = Request::builder().uri("/ping").body(Body::empty()) else {
+            panic!("build plain request");
+        };
+        let resp = app
+            .clone()
+            .oneshot(plain_request)
+            .await
+            .unwrap_or_else(|never| match never {});
+        assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(resp.headers()["x-frame-options"], "SAMEORIGIN");
+        assert_eq!(
+            resp.headers()["referrer-policy"],
+            "strict-origin-when-cross-origin"
+        );
+        let Ok(csp) = resp.headers()["content-security-policy"].to_str() else {
+            panic!("content-security-policy header");
+        };
+        assert!(csp.contains("frame-ancestors 'self'"));
+        assert!(resp.headers().get("strict-transport-security").is_none());
+
+        let Ok(tls_request) = Request::builder()
+            .uri("/ping")
+            .header("x-rustpbx-tls", "1")
+            .body(Body::empty())
+        else {
+            panic!("build TLS request");
+        };
+        let resp = app
+            .clone()
+            .oneshot(tls_request)
+            .await
+            .unwrap_or_else(|never| match never {});
+        assert_eq!(
+            resp.headers()["strict-transport-security"],
+            "max-age=31536000; includeSubDomains"
+        );
     }
 }

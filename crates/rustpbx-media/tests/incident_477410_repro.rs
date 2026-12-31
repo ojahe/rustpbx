@@ -16,6 +16,28 @@
 //! pre-answer capture produces ≈ 3.2 s with voice offset ≈ 1.2 s — the
 //! incident shape.
 
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use rustpbx_media::ingress_tap::PacketDirection;
 use rustpbx_media::media_recorder::RecordingSession;
 use rustpbx_media::negotiate::{NegotiatedCodec, NegotiatedLegProfile};
@@ -53,7 +75,7 @@ fn data_chunk(wav: &[u8]) -> &[u8] {
     let mut pos = 12usize; // skip RIFF header
     while pos + 8 <= wav.len() {
         let id = &wav[pos..pos + 4];
-        let size = u32::from_le_bytes(wav[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let size = u32::from_le_bytes(wav[pos + 4..pos + 8].try_into().must()) as usize;
         if id == b"data" {
             return &wav[pos + 8..(pos + 8 + size).min(wav.len())];
         }
@@ -76,8 +98,8 @@ fn first_voice_offset_ms(data: &[u8], channel: usize) -> f64 {
 #[tokio::test]
 async fn incident_477410_answer_time_segment_is_not_inflated_by_ringing_media() {
     let mut session = RecordingSession::default();
-    let capture = session.setup_recorder_task().unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let capture = session.setup_recorder_task().must();
+    let dir = tempfile::tempdir().must();
     let path = dir.path().join("incident_repro.wav");
 
     // Dial → ringing (the incident's 23.7 s, scaled to 1.2 s): both
@@ -99,7 +121,7 @@ async fn incident_477410_answer_time_segment_is_not_inflated_by_ringing_media() 
             None,
         )
         .await
-        .unwrap();
+        .must();
 
     // Conversation (the incident's ~60 s, scaled to 2.0 s): both parties
     // speak.
@@ -109,8 +131,8 @@ async fn incident_477410_answer_time_segment_is_not_inflated_by_ringing_media() 
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    let result = session.stop_recording().await.unwrap().unwrap();
-    let wav = std::fs::read(&path).unwrap();
+    let result = session.stop_recording().await.must().must();
+    let wav = std::fs::read(&path).must();
     let data = data_chunk(&wav);
     let left_voice_ms = first_voice_offset_ms(data, 0);
     let right_voice_ms = first_voice_offset_ms(data, 1);

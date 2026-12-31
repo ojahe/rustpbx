@@ -220,12 +220,36 @@ pub fn send_call_record(
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use crate::callrecord::CallDetails;
     use chrono::TimeZone;
 
     fn sample_record(call_id: &str) -> CallRecord {
-        let start = chrono::Utc.with_ymd_and_hms(2026, 12, 2, 12, 30, 0).unwrap();
+        let start = chrono::Utc.with_ymd_and_hms(2026, 12, 2, 12, 30, 0).single().must();
         CallRecord {
             call_id: call_id.to_string(),
             session_id: Some(call_id.to_string()),
@@ -249,17 +273,17 @@ mod tests {
 
     #[test]
     fn default_overflow_handler_writes_per_call_json_file() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = tempfile::tempdir().must();
         let handler = LocalFileOverflowHandler::new(tmp.path().to_path_buf());
 
         let (tx, _rx) = tokio::sync::mpsc::channel::<CallRecord>(1);
-        tx.try_send(sample_record("queued-1")).unwrap();
+        tx.try_send(sample_record("queued-1")).must();
 
         send_call_record(&tx, Some(handler.as_ref()), sample_record("overflow-1"));
 
         let path = tmp.path().join("20261202").join("overflow-1.json");
-        let content = std::fs::read_to_string(&path).expect("per-call json file written");
-        let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
+        let content = std::fs::read_to_string(&path).must();
+        let parsed: serde_json::Value = serde_json::from_str(&content).must();
         assert_eq!(parsed["callId"], "overflow-1");
         assert_eq!(parsed["callerPeer"], "10.0.0.12:5060");
         assert_eq!(parsed["outboundSipTrunkId"], 22);
@@ -271,28 +295,28 @@ mod tests {
         impl CallRecordOverflowHandler for CaptureExt {
             fn on_overflow(&self, record: CallRecord) {
                 if let Some(&v) = record.extensions.get::<u32>() {
-                    self.0.lock().unwrap().push(v);
+                    self.0.lock().must().push(v);
                 }
             }
         }
 
         let handler = CaptureExt(std::sync::Mutex::new(Vec::new()));
         let (tx, _rx) = tokio::sync::mpsc::channel::<CallRecord>(1);
-        tx.try_send(sample_record("queued-1")).unwrap();
+        tx.try_send(sample_record("queued-1")).must();
 
         let mut rec = sample_record("ext-1");
         rec.extensions.insert(42u32);
         send_call_record(&tx, Some(&handler), rec);
 
-        assert_eq!(*handler.0.lock().unwrap(), vec![42]);
+        assert_eq!(*handler.0.lock().must(), vec![42]);
     }
 
     #[test]
     fn filename_conflict_appends_numeric_suffix_without_overwrite() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = tempfile::tempdir().must();
         let handler = LocalFileOverflowHandler::new(tmp.path().to_path_buf());
         let (tx, _rx) = tokio::sync::mpsc::channel::<CallRecord>(1);
-        tx.try_send(sample_record("queued-1")).unwrap();
+        tx.try_send(sample_record("queued-1")).must();
 
         // "call:1", "call/1", and "call.1" all sanitize to "call_1".
         send_call_record(&tx, Some(handler.as_ref()), sample_record("call:1"));
@@ -301,14 +325,14 @@ mod tests {
 
         let dir = tmp.path().join("20261202");
         let p0: CallRecord =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("call_1.json")).unwrap())
-                .unwrap();
+            serde_json::from_str(&std::fs::read_to_string(dir.join("call_1.json")).must())
+                .must();
         let p1: CallRecord =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("call_1_1.json")).unwrap())
-                .unwrap();
+            serde_json::from_str(&std::fs::read_to_string(dir.join("call_1_1.json")).must())
+                .must();
         let p2: CallRecord =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("call_1_2.json")).unwrap())
-                .unwrap();
+            serde_json::from_str(&std::fs::read_to_string(dir.join("call_1_2.json")).must())
+                .must();
 
         assert_eq!(p0.call_id, "call:1");
         assert_eq!(p1.call_id, "call/1");
@@ -317,10 +341,10 @@ mod tests {
 
     #[test]
     fn empty_and_overlong_call_ids_are_handled_safely() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = tempfile::tempdir().must();
         let handler = LocalFileOverflowHandler::new(tmp.path().to_path_buf());
         let (tx, _rx) = tokio::sync::mpsc::channel::<CallRecord>(1);
-        tx.try_send(sample_record("queued-1")).unwrap();
+        tx.try_send(sample_record("queued-1")).must();
 
         // Empty and whitespace-only call_ids fall back to "unknown" with conflict suffixing.
         send_call_record(&tx, Some(handler.as_ref()), sample_record(""));
@@ -328,11 +352,11 @@ mod tests {
 
         let dir = tmp.path().join("20261202");
         let u0: CallRecord =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("unknown.json")).unwrap())
-                .unwrap();
+            serde_json::from_str(&std::fs::read_to_string(dir.join("unknown.json")).must())
+                .must();
         let u1: CallRecord =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("unknown_1.json")).unwrap())
-                .unwrap();
+            serde_json::from_str(&std::fs::read_to_string(dir.join("unknown_1.json")).must())
+                .must();
         assert_eq!(u0.call_id, "");
         assert_eq!(u1.call_id, "   ");
 
@@ -341,7 +365,7 @@ mod tests {
         send_call_record(&tx, Some(handler.as_ref()), sample_record(&long_ascii));
         let ascii_path = dir.join(format!("{}.json", "x".repeat(200)));
         let parsed_ascii: CallRecord =
-            serde_json::from_str(&std::fs::read_to_string(&ascii_path).unwrap()).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(&ascii_path).must()).must();
         assert_eq!(parsed_ascii.call_id, long_ascii);
 
         // >255-byte multi-byte UTF-8 call_id truncates on a valid char boundary.
@@ -350,16 +374,16 @@ mod tests {
         let expected_utf8_stem = "电".repeat(66); // 198 bytes <= 200
         let utf8_path = dir.join(format!("{expected_utf8_stem}.json"));
         let parsed_utf8: CallRecord =
-            serde_json::from_str(&std::fs::read_to_string(&utf8_path).unwrap()).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(&utf8_path).must()).must();
         assert_eq!(parsed_utf8.call_id, long_utf8);
     }
 
     #[tokio::test]
     async fn concurrent_filename_collisions_preserve_all_records() {
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = tempfile::tempdir().must();
         let handler = LocalFileOverflowHandler::new(tmp.path().to_path_buf());
         let (tx, _rx) = tokio::sync::mpsc::channel::<CallRecord>(1);
-        tx.try_send(sample_record("queued-1")).unwrap();
+        tx.try_send(sample_record("queued-1")).must();
 
         let mut handles = Vec::new();
         for _ in 0..8 {
@@ -370,18 +394,18 @@ mod tests {
             }));
         }
         for h in handles {
-            h.await.unwrap();
+            h.await.must();
         }
 
         let dir = tmp.path().join("20261202");
         let files: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
+            .must()
+            .map(|e| e.must().path())
             .collect();
         assert_eq!(files.len(), 8);
         for path in files {
             let parsed: CallRecord =
-                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+                serde_json::from_str(&std::fs::read_to_string(&path).must()).must();
             assert_eq!(parsed.call_id, "same-id");
         }
     }
@@ -409,14 +433,14 @@ mod tests {
         }
         impl CallRecordOverflowHandler for RecordingOverflow {
             fn on_overflow(&self, record: CallRecord) {
-                self.records.lock().unwrap().push(record);
+                self.records.lock().must().push(record);
             }
             fn flush(&self) {
                 self.flushes.fetch_add(1, Ordering::SeqCst);
             }
         }
 
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = tempfile::tempdir().must();
         let primary_dir = tmp.path().join("primary");
         let cancel = CancellationToken::new();
         let overflow = Arc::new(RecordingOverflow {
@@ -439,7 +463,7 @@ mod tests {
             .with_overflow_handler(overflow.clone())
             .build()
             .await
-            .unwrap();
+            .must();
 
         let sender = manager.sender.clone();
         let serve_handle = tokio::spawn(async move {
@@ -458,8 +482,8 @@ mod tests {
 
         tokio::time::timeout(std::time::Duration::from_secs(10), serve_handle)
             .await
-            .expect("serve did not exit after shutdown timeout")
-            .unwrap();
+            .must()
+            .must();
         drop(sender);
 
         let primary_ids: Vec<&str> = all_ids
@@ -467,14 +491,14 @@ mod tests {
             .copied()
             .filter(|id| primary_dir.join(format!("20261202/{id}.json")).exists())
             .collect();
-        let overflow_records = overflow.records.lock().unwrap();
+        let overflow_records = overflow.records.lock().must();
         let overflow_ids: Vec<String> = overflow_records.iter().map(|r| r.call_id.clone()).collect();
         for rec in overflow_records.iter() {
             let meta = rec
                 .details
                 .metadata
                 .as_ref()
-                .expect("shutdown-drained overflow record should have metadata");
+                .must();
             assert!(
                 meta.get("self_ip")
                     .and_then(|v| v.as_str())
@@ -514,7 +538,7 @@ mod tests {
         struct Capture(std::sync::Mutex<Vec<CallRecord>>);
         impl CallRecordOverflowHandler for Capture {
             fn on_overflow(&self, record: CallRecord) {
-                self.0.lock().unwrap().push(record);
+                self.0.lock().must().push(record);
             }
         }
 
@@ -522,7 +546,7 @@ mod tests {
 
         // Full channel path
         let (tx_full, _rx_full) = tokio::sync::mpsc::channel::<CallRecord>(1);
-        tx_full.try_send(sample_record("queued-1")).unwrap();
+        tx_full.try_send(sample_record("queued-1")).must();
         send_call_record(&tx_full, Some(&handler), sample_record("overflow-full"));
 
         // Closed channel path
@@ -530,14 +554,14 @@ mod tests {
         drop(rx_closed);
         send_call_record(&tx_closed, Some(&handler), sample_record("overflow-closed"));
 
-        let captured = handler.0.lock().unwrap();
+        let captured = handler.0.lock().must();
         assert_eq!(captured.len(), 2);
         for rec in captured.iter() {
             let meta = rec
                 .details
                 .metadata
                 .as_ref()
-                .expect("overflowed record should have metadata");
+                .must();
             assert!(
                 meta.get("self_ip")
                     .and_then(|v| v.as_str())

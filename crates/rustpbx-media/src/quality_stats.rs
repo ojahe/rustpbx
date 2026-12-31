@@ -233,6 +233,29 @@ impl QualityWindow {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
 
     #[test]
@@ -265,26 +288,26 @@ mod tests {
         // Logging was delayed past the nominal window: none of those observations may expire.
         let summary = window
             .summary(start + Duration::from_secs(5))
-            .expect("unpublished data must survive");
+            .must();
         assert_eq!(summary.window_ms, 5000);
         assert_eq!(summary.observed_ms, 1000);
-        assert_eq!(summary.rx_packets_per_second.as_ref().unwrap().min, 20.0);
-        assert_eq!(summary.rx_packets_per_second.as_ref().unwrap().max, 200.0);
-        assert_eq!(summary.rx_packets_per_second.as_ref().unwrap().avg, 110.0);
-        assert_eq!(summary.tx_packets_per_second.as_ref().unwrap().avg, 70.0);
+        assert_eq!(summary.rx_packets_per_second.as_ref().must().min, 20.0);
+        assert_eq!(summary.rx_packets_per_second.as_ref().must().max, 200.0);
+        assert_eq!(summary.rx_packets_per_second.as_ref().must().avg, 110.0);
+        assert_eq!(summary.tx_packets_per_second.as_ref().must().avg, 70.0);
         assert_eq!(
             summary
                 .recording_queue_drops_per_second
                 .as_ref()
-                .unwrap()
+                .must()
                 .avg,
             5.0
         );
         assert_eq!(
-            summary.reports[0].jitter_ms.as_ref().unwrap().sample_count,
+            summary.reports[0].jitter_ms.as_ref().must().sample_count,
             2
         );
-        assert_eq!(summary.reports[0].jitter_ms.as_ref().unwrap().avg, 4.0);
+        assert_eq!(summary.reports[0].jitter_ms.as_ref().must().avg, 4.0);
         assert_eq!(summary.reports[0].coalesced_reports, 1);
         assert!(summary.reports[0].rtt_ms.is_none());
         assert!(
@@ -297,11 +320,11 @@ mod tests {
             Duration::from_secs(7),
             [140, 70, 7],
         );
-        let late = window.summary(start + Duration::from_secs(8)).unwrap();
+        let late = window.summary(start + Duration::from_secs(8)).must();
         assert_eq!(late.window_ms, 7000);
         assert_eq!(late.observed_ms, 7000);
         assert_eq!(late.sampling_gaps, 1);
-        assert_eq!(late.rx_packets_per_second.unwrap().avg, 20.0);
+        assert_eq!(late.rx_packets_per_second.must().avg, 20.0);
         assert!(
             late.reports[0].jitter_ms.is_none(),
             "reports from a published group must not repeat"
@@ -331,11 +354,11 @@ mod tests {
             Duration::from_millis(500),
             [0, 0, 0],
         );
-        let summary = window.summary(start + Duration::from_secs(4)).unwrap();
+        let summary = window.summary(start + Duration::from_secs(4)).must();
         assert_eq!(summary.observed_ms, 1000);
         assert_eq!(summary.counter_resets, 1);
-        assert_eq!(summary.rx_packets_per_second.unwrap().avg, 20.0);
-        assert_eq!(summary.reports[0].jitter_ms.as_ref().unwrap().avg, 4.0);
+        assert_eq!(summary.rx_packets_per_second.must().avg, 20.0);
+        assert_eq!(summary.reports[0].jitter_ms.as_ref().must().avg, 4.0);
         assert!(summary.reports[1].loss_percent.is_none());
         assert!(window.summary(start + Duration::from_secs(6)).is_none());
         window.observe(
@@ -343,8 +366,8 @@ mod tests {
             Duration::from_millis(500),
             [0, 0, 0],
         );
-        let zero = window.summary(start + Duration::from_secs(7)).unwrap();
-        assert_eq!(zero.rx_packets_per_second.unwrap().avg, 0.0);
+        let zero = window.summary(start + Duration::from_secs(7)).must();
+        assert_eq!(zero.rx_packets_per_second.must().avg, 0.0);
         assert_eq!(zero.observed_ms, 500);
         assert_eq!(zero.counter_resets, 0);
     }

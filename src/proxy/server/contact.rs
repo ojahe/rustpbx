@@ -3,6 +3,28 @@ use super::*;
 
 #[cfg(test)]
 mod contact_uri_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::config::{ClusterPeer, SipContactConfig};
     use rsipstack::sip::HostWithPort;
@@ -20,22 +42,22 @@ mod contact_uri_tests {
         let mut request = create_test_request(rsipstack::sip::Method::Options, "alice", None, "example.test", None);
         request.headers.unique_push(rsipstack::sip::Header::To(
             rsipstack::sip::headers::To::new("<sip:alice@example.test>;tag=remote-tag")));
-        let call_id = request.call_id_header().unwrap().value().to_string();
+        let call_id = request.call_id_header().must().value().to_string();
         let (tx, _endpoint) = create_transaction(request).await;
         let (sender, incoming) = tokio::sync::mpsc::unbounded_channel();
-        sender.send(tx).unwrap();
+        sender.send(tx).must();
         drop(sender);
-        proxy.handle_incoming(incoming).await.unwrap();
+        proxy.handle_incoming(incoming).await.must();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             while !logs.text().contains("transaction processed in") {
                 tokio::task::yield_now().await;
             }
-        }).await.expect("transaction must finish");
+        }).await.must();
         let text = logs.text();
         for message in ["call transaction begin", "transaction processed in"] {
-            let line = text.lines().find(|line| line.contains(message)).unwrap();
+            let line = text.lines().find(|line| line.contains(message)).must();
             let actual = line.split_whitespace()
-                .find_map(|field| field.strip_prefix("call_id=")).unwrap();
+                .find_map(|field| field.strip_prefix("call_id=")).must();
             assert_eq!(actual.trim_matches('"'), call_id, "{line}");
         }
         let found = logs.search(&call_id).await;
@@ -63,7 +85,7 @@ mod contact_uri_tests {
         let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
         let event = tokio::select! {
             result = connection.serve_loop(sender) => panic!("UDP receive loop stopped: {result:?}"),
-            event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv()) => event?.unwrap(),
+            event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv()) => event?.must(),
         };
         let TransportEvent::Incoming(rsipstack::sip::SipMessage::Request(request), connection, _) = event else {
             panic!("expected incoming UDP INVITE");
@@ -87,7 +109,7 @@ mod contact_uri_tests {
                 sip_contact_always_bind: always_bind,
                 ..Default::default()
             }));
-            let contact = server.contact_uri_for_transaction(&tx).unwrap();
+            let contact = server.contact_uri_for_transaction(&tx).must();
             assert_eq!(contact.host_with_port.host.to_string(), expected);
             assert_eq!(contact.host_with_port.port, Some(local.port().into()));
         }
@@ -112,7 +134,7 @@ mod contact_uri_tests {
                 destination: Some(sip_addr("127.0.0.1:25070", Some(transport))),
                 ..Default::default()
             };
-            let contact = server.contact_uri_for_location(&target).unwrap();
+            let contact = server.contact_uri_for_location(&target).must();
             assert_eq!(contact.host_with_port.to_string(), "127.0.0.1:15070");
         }
         server.proxy_config.store(Arc::new(ProxyConfig {
@@ -135,7 +157,7 @@ mod contact_uri_tests {
                 destination: Some(sip_addr("127.0.0.1:25070", Some(transport))),
                 ..Default::default()
             };
-            let contact = server.contact_uri_for_location(&target).unwrap();
+            let contact = server.contact_uri_for_location(&target).must();
             assert_eq!(contact.host_with_port.to_string(), format!("127.0.0.1:{port}"));
         }
         Ok(())
@@ -144,7 +166,7 @@ mod contact_uri_tests {
     fn sip_addr(value: &str, transport: Option<Transport>) -> SipAddr {
         SipAddr {
             r#type: transport,
-            addr: HostWithPort::try_from(value).expect("valid SIP address"),
+            addr: HostWithPort::try_from(value).must(),
         }
     }
 
@@ -190,9 +212,9 @@ mod contact_uri_tests {
             &contact,
             Some("203.0.113.10"),
             Transport::Tls,
-            Some("127.0.0.1".parse().unwrap()),
+            Some("127.0.0.1".parse().must()),
         )
-        .unwrap();
+        .must();
         assert_eq!(addr.addr.to_string(), "192.168.10.252:5061");
         assert_eq!(addr.r#type, Some(Transport::Tls));
     }
@@ -356,7 +378,7 @@ mod contact_uri_tests {
             "192.0.2.247:15060".to_string(),
         ];
 
-        let result = resolve_cluster_self_addr(&peers, &local_addrs).unwrap();
+        let result = resolve_cluster_self_addr(&peers, &local_addrs).must();
 
         assert_eq!(result.addr.to_string(), "172.25.224.232:15060");
         assert!(result.r#type.is_none());
@@ -403,7 +425,7 @@ mod contact_uri_tests {
             ["172.25.225.2".to_string()].into_iter().collect();
 
         let result =
-            resolve_cluster_self_addr_with_interfaces(&peers, &local_addrs, &interfaces).unwrap();
+            resolve_cluster_self_addr_with_interfaces(&peers, &local_addrs, &interfaces).must();
 
         assert_eq!(result.addr.to_string(), "172.25.225.2:15060");
     }
@@ -450,9 +472,9 @@ mod contact_uri_tests {
 
         let (server, _) = create_test_server().await;
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("rustpbx.toml");
-        let mut file = std::fs::File::create(&path).expect("create config file");
+        let mut file = std::fs::File::create(&path).must();
         let toml = r#"
 [proxy]
 addr = "0.0.0.0"
@@ -462,13 +484,13 @@ dos_enabled = true
 session_timer = true
 max_ring_time = 45
 "#;
-        file.write_all(toml.as_bytes()).expect("write config");
+        file.write_all(toml.as_bytes()).must();
         drop(file);
 
         let msg = server
-            .reload_proxy_config(path.to_str().unwrap())
+            .reload_proxy_config(path.to_str().must())
             .await
-            .expect("reload should succeed");
+            .must();
 
         assert!(
             msg.contains("rtp_timeout"),
@@ -494,25 +516,25 @@ max_ring_time = 45
 
         let (server, config) = create_test_server().await;
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("rustpbx.toml");
-        let mut file = std::fs::File::create(&path).expect("create config file");
+        let mut file = std::fs::File::create(&path).must();
         let toml = format!(
             "\n[proxy]\naddr = \"0.0.0.0\"\nrtp_timeout = {}\n",
             config.rtp_timeout.unwrap_or(15)
         );
-        file.write_all(toml.as_bytes()).expect("write config");
+        file.write_all(toml.as_bytes()).must();
         drop(file);
 
         // First reload applies, second is a no-change.
         server
-            .reload_proxy_config(path.to_str().unwrap())
+            .reload_proxy_config(path.to_str().must())
             .await
-            .expect("reload should succeed");
+            .must();
         let msg = server
-            .reload_proxy_config(path.to_str().unwrap())
+            .reload_proxy_config(path.to_str().must())
             .await
-            .expect("reload should succeed");
+            .must();
         assert!(
             msg.contains("no changes detected"),
             "expected no-op message, got: {msg}"
@@ -530,9 +552,9 @@ max_ring_time = 45
         let (server, _) = create_test_server().await;
         assert!(server.sipflow_config.load().as_ref().is_none());
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("rustpbx.toml");
-        let mut file = std::fs::File::create(&path).expect("create config file");
+        let mut file = std::fs::File::create(&path).must();
         let toml = r#"
 [proxy]
 addr = "0.0.0.0"
@@ -547,13 +569,13 @@ url = "https://archive.example.com/upload"
 signaling = true
 media = false
 "#;
-        file.write_all(toml.as_bytes()).expect("write config");
+        file.write_all(toml.as_bytes()).must();
         drop(file);
 
         server
-            .reload_sipflow(path.to_str().unwrap())
+            .reload_sipflow(path.to_str().must())
             .await
-            .expect("reload should succeed");
+            .must();
 
         let cfg = server.sipflow_config.load();
         let upload = match cfg.as_ref() {

@@ -86,6 +86,28 @@ pub fn apply_log_level(level: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use std::io::{self, Write};
     use tracing_subscriber::prelude::*;
@@ -121,13 +143,13 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || {
             media_diagnostic();
             assert!(output.0.lock().is_empty());
-            apply_log_level("info,rustrtc::peer_connection=debug").unwrap();
+            apply_log_level("info,rustrtc::peer_connection=debug").must();
             media_diagnostic();
-            let enabled = String::from_utf8(output.0.lock().clone()).unwrap();
+            let enabled = String::from_utf8(output.0.lock().clone()).must();
             assert!(enabled.contains("media handshake diagnostic"), "{enabled}");
-            apply_log_level("info").unwrap();
+            apply_log_level("info").must();
             media_diagnostic();
-            assert_eq!(String::from_utf8(output.0.lock().clone()).unwrap(), enabled);
+            assert_eq!(String::from_utf8(output.0.lock().clone()).must(), enabled);
         });
     }
 }

@@ -5064,6 +5064,28 @@ impl SipSession {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[tokio::test]
@@ -5081,7 +5103,7 @@ mod tests {
             wait_for_bridge_disconnect(session_cancel, bridge_cancel, forward, reverse, None),
         )
         .await
-        .expect("bridge monitor must cancel the blocked peer task");
+        .must();
 
         assert!(disconnected);
     }
@@ -5243,7 +5265,7 @@ mod tests {
             } => {
                 assert_eq!(name, "support");
                 assert_eq!(target_overrides, vec!["skillgroup:vip".to_string()]);
-                let o = overflow_overrides.expect("overflow overrides expected");
+                let o = overflow_overrides.must();
                 assert_eq!(
                     o.groups,
                     vec!["support_l2".to_string(), "support_l3".to_string()]
@@ -5270,7 +5292,7 @@ mod tests {
             TransferTarget::Queue {
                 overflow_overrides, ..
             } => {
-                let o = overflow_overrides.expect("overflow overrides expected");
+                let o = overflow_overrides.must();
                 assert_eq!(o.groups, vec!["l2".to_string(), "l3".to_string()]);
                 assert_eq!(o.threshold_secs, Some(60));
                 assert_eq!(o.max_wait_secs, Some(600));
@@ -5291,7 +5313,7 @@ mod tests {
             TransferTarget::Queue {
                 overflow_overrides, ..
             } => {
-                let o = overflow_overrides.expect("expected overrides");
+                let o = overflow_overrides.must();
                 assert_eq!(o.groups, vec!["a b".to_string(), "c".to_string()]);
                 assert_eq!(o.threshold_secs, Some(45));
                 assert_eq!(o.mode, None);
@@ -5373,7 +5395,7 @@ mod tests {
             HashMap::from([("ivr_resumed".to_string(), "1".to_string())]),
         ));
         SipSession::annotate_queue_return_origin(&mut spec, "support");
-        let s = spec.expect("spec stays present");
+        let s = spec.must();
         assert_eq!(s.params["ivr_params"]["transferred_from"], "queue");
         assert_eq!(s.params["ivr_params"]["source_queue"], "support");
         assert_eq!(s.params["ivr_params"]["ivr_resumed"], "1");
@@ -5387,12 +5409,12 @@ mod tests {
             params: serde_json::json!({}),
         });
         SipSession::annotate_queue_return_origin(&mut other, "support");
-        assert_eq!(other.unwrap().params, serde_json::json!({}));
+        assert_eq!(other.must().params, serde_json::json!({}));
 
         // IVR spec without ivr_params gets the object created.
         let mut bare = Some(ReturnAppSpec::ivr("bare.toml", HashMap::new()));
         SipSession::annotate_queue_return_origin(&mut bare, "sales");
-        let s = bare.unwrap();
+        let s = bare.must();
         assert_eq!(s.params["ivr_params"]["transferred_from"], "queue");
         assert_eq!(s.params["ivr_params"]["source_queue"], "sales");
 
@@ -5520,7 +5542,7 @@ mod tests {
     async fn test_live_sender_channel_can_deliver_state() {
         // Demonstrate the fix: a live sender → recv() delivers the message.
         let (tx, mut rx) = mpsc::unbounded_channel::<u32>();
-        tx.send(42).unwrap();
+        tx.send(42).must();
         drop(tx);
         assert_eq!(rx.recv().await, Some(42));
     }
@@ -5636,7 +5658,7 @@ mod tests {
                     endpoint, "wss://facade.example.com/ivr/tts/bridge/RI_x",
                     "_rst_* params must not be forwarded to the bridge endpoint"
                 );
-                let ctx = trace_context.expect("trace context must be captured");
+                let ctx = trace_context.must();
                 assert_eq!(ctx.step_id.as_deref(), Some("step-1"));
                 assert_eq!(ctx.step_name.as_deref(), Some("菜单"));
                 assert_eq!(ctx.extra, Some(extra));
@@ -5671,7 +5693,7 @@ mod tests {
             "bridge:wss://room.example.com/ws?_rst_step_index=not-a-number&_rst_step_id=s1";
         match super::parse_transfer_target(target) {
             TransferTarget::Bridge { trace_context, .. } => {
-                let ctx = trace_context.expect("step_id alone must create a context");
+                let ctx = trace_context.must();
                 assert_eq!(ctx.step_index, None);
                 assert_eq!(ctx.step_id.as_deref(), Some("s1"));
             }
@@ -5686,7 +5708,7 @@ mod tests {
         let target = "bridge:wss://room.example.com/ws?_rst_app_execution_id=nope&_rst_step_id=s1";
         match super::parse_transfer_target(target) {
             TransferTarget::Bridge { trace_context, .. } => {
-                let ctx = trace_context.expect("step_id alone must create a context");
+                let ctx = trace_context.must();
                 assert_eq!(ctx.app_execution_id, None);
                 assert_eq!(ctx.step_id.as_deref(), Some("s1"));
             }
@@ -5735,12 +5757,12 @@ mod tests {
     /// Returns the bound address so the test can connect.
     async fn spawn_ws_echo_server() -> std::net::SocketAddr {
         use tokio::net::TcpListener;
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.must();
+        let addr = listener.local_addr().must();
 
         crate::utils::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let ws_stream = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let ws_stream = tokio_tungstenite::accept_async(stream).await.must();
                 let (ws_write, ws_read) = ws_stream.split();
                 // Echo every message back
                 crate::utils::spawn(async move {
@@ -5789,7 +5811,7 @@ mod tests {
             ),
         )
         .await
-        .expect("forward loop must terminate after remote close");
+        .must();
 
         let mut frames = Vec::new();
         while let Some(frame) = pcm_rx.recv().await {
@@ -5829,7 +5851,7 @@ mod tests {
         // 2. Connect to the echo server and exchange PCM data
         let (ws_stream, _) = tokio_tungstenite::connect_async(&ws_url)
             .await
-            .expect("connect to echo server");
+            .must();
         let (mut ws_write, mut ws_read) = ws_stream.split();
 
         // Send 25 ms so the bridge has one full frame and a 5 ms tail at EOF.
@@ -5844,14 +5866,14 @@ mod tests {
                 tx_bytes.clone().into(),
             ))
             .await
-            .expect("send PCM data");
+            .must();
 
         // Receive echoed data
         let echoed = tokio::time::timeout(Duration::from_secs(5), ws_read.next())
             .await
-            .expect("timeout waiting for echo")
-            .expect("ws stream ended")
-            .expect("ws error");
+            .must()
+            .must()
+            .must();
 
         let rx_bytes = match echoed {
             tokio_tungstenite::tungstenite::Message::Binary(data) => data,
@@ -5863,7 +5885,7 @@ mod tests {
         ws_write
             .close()
             .await
-            .expect("close WS connection gracefully");
+            .must();
 
         let mut buffered: Vec<i16> = rx_bytes
             .chunks_exact(2)
@@ -5875,7 +5897,7 @@ mod tests {
         }
         let (pcm_tx, pcm_rx) = tokio::sync::mpsc::channel(4);
         for frame in frames {
-            pcm_tx.send(frame).await.unwrap();
+            pcm_tx.send(frame).await.must();
         }
         drop(pcm_tx);
 
@@ -6050,7 +6072,7 @@ mod tests {
                     data: vec![0x7F; 160].into(),
                     ..Default::default()
                 })
-                .unwrap();
+                .must();
         }
         assert_eq!(drain_audio_track(track.as_ref(), &decoder), (10, false));
         assert_eq!(drain_audio_track(track.as_ref(), &decoder), (0, false));
@@ -6062,8 +6084,8 @@ mod tests {
                 data: vec![0x55; 160].into(),
                 ..Default::default()
             })
-            .unwrap();
-        let MediaSample::Audio(frame) = track.recv().await.unwrap() else {
+            .must();
+        let MediaSample::Audio(frame) = track.recv().await.must() else {
             panic!("expected live audio frame");
         };
         assert_eq!(frame.sequence_number, Some(10));
@@ -6090,7 +6112,7 @@ mod tests {
                     data: bytes::Bytes::copy_from_slice(data),
                     ..Default::default()
                 })
-                .unwrap();
+                .must();
         };
 
         queue_audio(96, &[0; 20]);

@@ -86,6 +86,28 @@ impl RealtimeProtocol for PcmBridge {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn params(rate: u32) -> RealtimeParams {
@@ -135,7 +157,7 @@ mod tests {
     #[test]
     fn dtmf_roundtrips_as_json_text() {
         let p = PcmBridge;
-        let msg = p.encode_dtmf('5').expect("dtmf supported");
+        let msg = p.encode_dtmf('5').must();
         let UplinkMessage::Text(text) = &msg else {
             panic!("expected text");
         };

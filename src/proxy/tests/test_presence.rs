@@ -1,3 +1,25 @@
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use super::common::*;
 use crate::call::TransactionCookie;
 use crate::proxy::ProxyAction;
@@ -22,7 +44,7 @@ async fn test_presence_workflow() {
     );
     let to_bob = rsipstack::sip::typed::To {
         display_name: None,
-        uri: "sip:bob@rustpbx.com".try_into().unwrap(),
+        uri: "sip:bob@rustpbx.com".try_into().must(),
         params: vec![],
     };
     alice_subscribe
@@ -32,7 +54,7 @@ async fn test_presence_workflow() {
         .headers
         .push(rsipstack::sip::Header::To(to_bob.into()));
 
-    let module = PresenceModule::create(server.clone(), config.clone()).unwrap();
+    let module = PresenceModule::create(server.clone(), config.clone()).must();
 
     let (mut tx_sub, _) = create_transaction(alice_subscribe).await;
     let result = module
@@ -42,7 +64,7 @@ async fn test_presence_workflow() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert!(matches!(result, ProxyAction::Abort));
 
     // Verify Alice is a subscriber
@@ -68,7 +90,7 @@ async fn test_presence_workflow() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert!(matches!(result, ProxyAction::Abort));
 
     // 4. Verify Bob status in manager
@@ -79,23 +101,23 @@ async fn test_presence_workflow() {
 async fn test_presence_locator_sync() {
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let mut module = PresenceModule::create(server.clone(), config.clone()).unwrap();
+    let mut module = PresenceModule::create(server.clone(), config.clone()).must();
 
     // Start module to listen for events
-    module.on_start().await.unwrap();
+    module.on_start().await.must();
 
     // Initially offline
     assert_eq!(manager.get_state("alice").status, PresenceStatus::Offline);
 
     // Mock a Registration event
     let location = crate::call::Location {
-        aor: "sip:alice@rustpbx.com".try_into().unwrap(),
+        aor: "sip:alice@rustpbx.com".try_into().must(),
         ..Default::default()
     };
 
     if let Some(tx) = &server.locator_events {
         tx.send(crate::proxy::locator::LocatorEvent::Registered(location))
-            .unwrap();
+            .must();
     }
 
     // Give some time for event processing
@@ -215,7 +237,7 @@ async fn test_presence_notify_body_generation() {
 async fn test_presence_publish_away_with_detail() {
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let module = PresenceModule::create(server, config).unwrap();
+    let module = PresenceModule::create(server, config).must();
 
     // cc-phone PIDF PUBLISH: away with "meeting" detail
     let mut publish = create_test_request(
@@ -235,7 +257,7 @@ async fn test_presence_publish_away_with_detail() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert!(matches!(result, ProxyAction::Abort));
 
     let state = manager.get_state("bob");
@@ -251,7 +273,7 @@ async fn test_presence_publish_away_with_detail() {
 async fn test_presence_publish_away_to_idle_transition() {
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let module = PresenceModule::create(server, config).unwrap();
+    let module = PresenceModule::create(server, config).must();
 
     // First go away
     let mut away_pub = create_test_request(
@@ -271,7 +293,7 @@ async fn test_presence_publish_away_to_idle_transition() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     assert!(matches!(manager.get_state("bob").status, PresenceStatus::Away(ref d) if d == "lunch"));
 
@@ -293,7 +315,7 @@ async fn test_presence_publish_away_to_idle_transition() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     assert_eq!(manager.get_state("bob").status, PresenceStatus::Idle);
     assert_eq!(manager.get_state("bob").note.as_deref(), Some("idle"));
@@ -303,7 +325,7 @@ async fn test_presence_publish_away_to_idle_transition() {
 async fn test_presence_publish_away_custom_detail_legacy() {
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let module = PresenceModule::create(server, config).unwrap();
+    let module = PresenceModule::create(server, config).must();
 
     // Legacy bare detail (no "away:" prefix) — cc-phone may send custom break names
     let mut publish = create_test_request(
@@ -323,7 +345,7 @@ async fn test_presence_publish_away_custom_detail_legacy() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     let state = manager.get_state("bob");
     assert!(
@@ -343,7 +365,7 @@ async fn test_presence_publish_bodyless_renewal() {
 
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let module = PresenceModule::create(server, config).unwrap();
+    let module = PresenceModule::create(server, config).must();
     let now = chrono::Utc::now().timestamp();
     let (notify_tx, mut notifications) = tokio::sync::mpsc::channel(16);
     manager.set_notify_tx(notify_tx);
@@ -399,8 +421,8 @@ async fn test_presence_publish_bodyless_renewal() {
                 TransactionCookie::default(),
             )
             .await
-            .unwrap();
-        let response = tx.last_response.as_ref().expect("PUBLISH must send a response");
+            .must();
+        let response = tx.last_response.as_ref().must();
         assert_eq!(response.status_code, StatusCode::OK);
         let after = manager.get_state("bob");
         assert_eq!(after.status, before.status);
@@ -408,7 +430,7 @@ async fn test_presence_publish_bodyless_renewal() {
         assert_eq!(after.activity, before.activity);
         assert_eq!(after.last_updated, before.last_updated);
         assert_eq!(after.offline_reason, before.offline_reason);
-        assert!(after.expires_at.unwrap() >= now + 300);
+        assert!(after.expires_at.must() >= now + 300);
         assert!(
             notifications.try_recv().is_err(),
             "renewal emitted a state NOTIFY"
@@ -451,8 +473,8 @@ async fn test_presence_publish_bodyless_renewal() {
                 TransactionCookie::default(),
             )
             .await
-            .unwrap();
-        let response = tx.last_response.as_ref().expect("PUBLISH must send a response");
+            .must();
+        let response = tx.last_response.as_ref().must();
         assert_eq!(response.status_code, StatusCode::ConditionalRequestFailed);
         let after = manager.get_state("bob");
         assert_eq!(after.status, status);

@@ -199,6 +199,29 @@ pub async fn ensure_parent_dir(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use crate::video_recorder::assembler::H264FrameAssembler;
 
@@ -224,55 +247,55 @@ mod tests {
         let nal_bytes = nal(if keyframe { 5 } else { 1 }, &body);
         assembler
             .push_nal(&nal_bytes, ts, true)
-            .expect("single-NAL frame")
+            .must()
     }
 
     #[tokio::test]
     async fn writes_valid_mp4_with_frames() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("leg.mp4");
         let sps_nal = test_sps();
         let mut muxer =
-            Mp4Muxer::create(&path, &sps_nal, &test_pps(), 0).expect("muxer created");
+            Mp4Muxer::create(&path, &sps_nal, &test_pps(), 0).must();
 
         let mut asm = H264FrameAssembler::new();
         // IDR + two inter frames at 30 fps.
-        muxer.write_frame(&frame_at(&mut asm, 3000, true)).expect("frame 1");
-        muxer.write_frame(&frame_at(&mut asm, 6000, false)).expect("frame 2");
-        muxer.write_frame(&frame_at(&mut asm, 9000, false)).expect("frame 3");
-        let artifact = muxer.finalize().await.expect("finalize");
+        muxer.write_frame(&frame_at(&mut asm, 3000, true)).must();
+        muxer.write_frame(&frame_at(&mut asm, 6000, false)).must();
+        muxer.write_frame(&frame_at(&mut asm, 9000, false)).must();
+        let artifact = muxer.finalize().await.must();
 
         assert_eq!(artifact.frame_count, 3);
         assert!(artifact.file_size > 0, "file has bytes");
-        let meta = tokio::fs::metadata(&artifact.path).await.expect("file exists");
+        let meta = tokio::fs::metadata(&artifact.path).await.must();
         assert_eq!(meta.len(), artifact.file_size);
 
         // The mp4 crate's reader must accept the file back: 3 video samples,
         // first one marked as sync.
-        let file = std::fs::File::open(&artifact.path).expect("open for read");
-        let mut readable = mp4::read_mp4(file).expect("reader parses");
-        let (_, track) = readable.tracks().iter().next().expect("video track");
-        assert_eq!(track.track_type().expect("track type"), TrackType::Video);
-        assert_eq!(readable.sample_count(1).expect("count"), 3);
+        let file = std::fs::File::open(&artifact.path).must();
+        let mut readable = mp4::read_mp4(file).must();
+        let (_, track) = readable.tracks().iter().next().must();
+        assert_eq!(track.track_type().must(), TrackType::Video);
+        assert_eq!(readable.sample_count(1).must(), 3);
         let first = readable
             .read_sample(1, 1)
-            .expect("sample 0")
-            .expect("present");
+            .must()
+            .must();
         assert!(first.is_sync);
     }
 
     #[tokio::test]
     async fn timestamp_gap_clamps_duration() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("leg-gap.mp4");
-        let mut muxer = Mp4Muxer::create(&path, &test_sps(), &test_pps(), 0).expect("muxer");
+        let mut muxer = Mp4Muxer::create(&path, &test_sps(), &test_pps(), 0).must();
         let mut asm = H264FrameAssembler::new();
-        muxer.write_frame(&frame_at(&mut asm, 3000, true)).expect("f1");
+        muxer.write_frame(&frame_at(&mut asm, 3000, true)).must();
         // Huge gap (stream discontinuity): duration clamps, timeline stays
         // consistent for players.
         muxer.write_frame(&frame_at(&mut asm, 3000 + 10 * VIDEO_CLOCK_RATE, false))
-            .expect("f2");
-        let artifact = muxer.finalize().await.expect("finalize");
+            .must();
+        let artifact = muxer.finalize().await.must();
         assert_eq!(artifact.frame_count, 2);
     }
 }

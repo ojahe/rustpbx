@@ -1414,25 +1414,48 @@ pub use rustpbx_record_common::DtmfGenerator;
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use audio_codec::{CodecType, create_decoder, create_encoder};
 
     #[test]
     fn stereo_mode_serializes_snake_case_and_defaults_to_caller_left() {
         assert_eq!(
-            serde_json::to_value(StereoChannelMode::CallerLeft).unwrap(),
+            serde_json::to_value(StereoChannelMode::CallerLeft).must(),
             serde_json::json!("caller_left")
         );
         assert_eq!(
-            serde_json::to_value(StereoChannelMode::CalleeLeft).unwrap(),
+            serde_json::to_value(StereoChannelMode::CalleeLeft).must(),
             serde_json::json!("callee_left")
         );
         assert_eq!(
-            serde_json::to_value(StereoChannelMode::ExternalLeft).unwrap(),
+            serde_json::to_value(StereoChannelMode::ExternalLeft).must(),
             serde_json::json!("external_left")
         );
         assert_eq!(
-            serde_json::to_value(StereoChannelMode::ExternalRight).unwrap(),
+            serde_json::to_value(StereoChannelMode::ExternalRight).must(),
             serde_json::json!("external_right")
         );
         for (text, expected) in [
@@ -1443,11 +1466,11 @@ mod tests {
         ] {
             let option: RecorderOption =
                 serde_json::from_str(&format!("{{\"recorder_file\":\"\",\"stereo_mode\":\"{text}\"}}"))
-                    .unwrap();
+                    .must();
             assert_eq!(option.stereo_mode, Some(expected));
         }
         let legacy: RecorderOption =
-            serde_json::from_str("{\"recorder_file\":\"\",\"stereoSwap\":true}").unwrap();
+            serde_json::from_str("{\"recorder_file\":\"\",\"stereoSwap\":true}").must();
         assert_eq!(legacy.stereo_swap, Some(true));
         assert_eq!(legacy.stereo_mode, None);
         assert_eq!(StereoChannelMode::default(), StereoChannelMode::CallerLeft);
@@ -1455,7 +1478,7 @@ mod tests {
 
     #[tokio::test]
     async fn file_output_ptime_controls_flushing() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         for ptime in [20, 500] {
             let path = dir.path().join(format!("flush-{ptime}.wav"));
             let mut recorder = Recorder::new_with_channels(
@@ -1465,7 +1488,7 @@ mod tests {
                     ..Default::default()
                 },
                 CodecType::PCMU, 2, false,
-            ).await.unwrap();
+            ).await.must();
             recorder.last_flush = Instant::now() - Duration::from_millis(100);
             let frame = rustrtc::media::AudioFrame {
                 rtp_timestamp: 0,
@@ -1476,7 +1499,7 @@ mod tests {
             for leg in [Leg::A, Leg::B] {
                 recorder.write_sample_with_profile(
                     leg, &MediaSample::Audio(frame.clone()), None, None, Some(CodecType::PCMU), None, 0,
-                ).await.unwrap();
+                ).await.must();
             }
             // Tokio's file write may still be queued on its blocking worker;
             // measure dispatched recording bytes, then verify the finalized file.
@@ -1485,8 +1508,8 @@ mod tests {
             } else {
                 assert_eq!(recorder.written_bytes, 0, "long ptime must keep audio buffered");
             }
-            recorder.finalize().await.unwrap();
-            assert!(std::fs::metadata(&path).unwrap().len() > 44);
+            recorder.finalize().await.must();
+            assert!(std::fs::metadata(&path).must().len() > 44);
         }
     }
 
@@ -1504,7 +1527,7 @@ mod tests {
         let data_b = encoder.encode(&pcm_silent);
 
         // Mix the data
-        let mixed = recorder.mix(&data_a, &data_b).unwrap();
+        let mixed = recorder.mix(&data_a, &data_b).must();
 
         // Decode and verify
         let mut decoder = create_decoder(CodecType::PCMU);
@@ -1537,7 +1560,7 @@ mod tests {
         let data_b = encoder_b.encode(&pcm_active);
 
         // Mix the data
-        let mixed = recorder.mix(&data_a, &data_b).unwrap();
+        let mixed = recorder.mix(&data_a, &data_b).must();
 
         // Decode and verify
         let mut decoder = create_decoder(CodecType::PCMU);
@@ -1604,7 +1627,7 @@ mod tests {
         let data_b = encoder_b.encode(&pcm_b);
 
         // Mix the data
-        let mixed = recorder.mix(&data_a, &data_b).unwrap();
+        let mixed = recorder.mix(&data_a, &data_b).must();
 
         // Verify the output length is correct (same as inputs for PCMU)
         assert_eq!(mixed.len(), data_a.len());
@@ -1646,7 +1669,7 @@ mod tests {
         let data_b: Vec<u8> = (0..160).map(|i| ((i + 128) % 256) as u8).collect();
 
         // Interleave the data
-        let interleaved = recorder.interleave(&data_a, &data_b).unwrap();
+        let interleaved = recorder.interleave(&data_a, &data_b).must();
 
         // Verify length is double
         assert_eq!(interleaved.len(), data_a.len() + data_b.len());
@@ -1703,7 +1726,7 @@ mod tests {
         let data_b = encoder_b.encode(&pcm_high);
 
         // Mix the data
-        let mixed = recorder.mix(&data_a, &data_b).unwrap();
+        let mixed = recorder.mix(&data_a, &data_b).must();
 
         // Decode and verify no clipping
         let mut decoder = create_decoder(CodecType::PCMU);
@@ -1745,7 +1768,7 @@ mod tests {
             next_flush_ts: 0,
             written_samples: 0,
             writer: CodecWavWriter::new(
-                tokio::fs::File::from_std(tempfile::tempfile().unwrap()),
+                tokio::fs::File::from_std(tempfile::tempfile().must()),
                 sample_rate,
                 channels,
                 Some(codec),

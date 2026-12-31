@@ -310,7 +310,7 @@ async fn update_settings(
     Json(payload): Json<UpdateSettingsRequest>,
 ) -> Response {
     // Writes backend credentials into the main config — system:write only.
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     // Get config file path
@@ -918,6 +918,28 @@ fn parse_datetime(s: &str) -> Option<DateTime<chrono::Local>> {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn apply(config: serde_json::Value) -> Result<toml_edit::Table, String> {
@@ -947,7 +969,7 @@ mod tests {
                 }
             }),
         )
-        .expect("apply");
+        .must();
 
         let text = table.to_string();
         assert!(!text.contains("access_key"), "unexpected credential: {text}");
@@ -961,7 +983,7 @@ mod tests {
         doc["sipflow"] = toml_edit::Item::Table(table);
         let parsed: crate::config::SipFlowConfig =
             toml::from_str::<Wrapper>(&doc.to_string())
-                .expect("roundtrip")
+                .must()
                 .sipflow;
         let crate::config::SipFlowConfig::Local {
             upload: Some(upload),
@@ -996,7 +1018,7 @@ mod tests {
                 "secret_key": "sk",
             }
         }))
-        .expect("apply");
+        .must();
 
         let text = table.to_string();
         assert!(text.contains("access_key = \"ak\""), "{text}");
@@ -1008,7 +1030,7 @@ mod tests {
         let mut table = toml_edit::Table::new();
         table["upload"] = toml_edit::value(toml_edit::InlineTable::new());
 
-        apply_sipflow_upload(&mut table, &json!({})).expect("apply");
+        apply_sipflow_upload(&mut table, &json!({})).must();
 
         assert!(!table.contains_key("upload"));
     }

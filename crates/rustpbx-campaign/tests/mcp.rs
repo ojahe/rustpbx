@@ -1,3 +1,25 @@
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -52,14 +74,14 @@ async fn post_raw(
     if let Some(token) = token {
         builder = builder.header("x-campaign-token", token);
     }
-    let request = builder.body(Body::from(body.to_string())).unwrap();
+    let request = builder.body(Body::from(body.to_string())).must();
     send(app, request).await
 }
 
 async fn send(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
-    let response = app.clone().oneshot(request).await.unwrap();
+    let response = app.clone().oneshot(request).await.must();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.must();
     let value = if bytes.is_empty() {
         Value::Null
     } else {
@@ -83,7 +105,7 @@ async fn rest_call(
         builder = builder.header("content-type", "application/json");
     }
     let payload = body.map(|value| value.to_string()).unwrap_or_default();
-    send(app, builder.body(Body::from(payload)).unwrap()).await
+    send(app, builder.body(Body::from(payload)).must()).await
 }
 
 async fn rpc(
@@ -117,9 +139,9 @@ async fn tool_call(
 fn tool_names(response: &Value) -> Vec<String> {
     response["result"]["tools"]
         .as_array()
-        .unwrap()
+        .must()
         .iter()
-        .map(|tool| tool["name"].as_str().unwrap().to_string())
+        .map(|tool| tool["name"].as_str().must().to_string())
         .collect()
 }
 
@@ -253,7 +275,7 @@ async fn mcp_tools_are_tenant_scoped_and_enforce_scopes() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let script_id = script["id"].as_str().unwrap();
+    let script_id = script["id"].as_str().must();
     let (status, detail) = rest_call(
         &app,
         "GET",
@@ -263,7 +285,7 @@ async fn mcp_tools_are_tenant_scoped_and_enforce_scopes() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let script_version_id = detail["versions"][0]["id"].as_str().unwrap();
+    let script_version_id = detail["versions"][0]["id"].as_str().must();
 
     let (status, flow) = rest_call(
         &app,
@@ -286,7 +308,7 @@ async fn mcp_tools_are_tenant_scoped_and_enforce_scopes() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let flow_id = flow["id"].as_str().unwrap();
+    let flow_id = flow["id"].as_str().must();
 
     let (status, campaign) = rest_call(
         &app,
@@ -301,7 +323,7 @@ async fn mcp_tools_are_tenant_scoped_and_enforce_scopes() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let campaign_id = campaign["id"].as_str().unwrap();
+    let campaign_id = campaign["id"].as_str().must();
 
     let (status, _) = rest_call(
         &app,
@@ -316,7 +338,7 @@ async fn mcp_tools_are_tenant_scoped_and_enforce_scopes() {
     // Read tools operate on the authenticated tenant.
     let (status, list) = tool_call(&app, "read-t2", "list_campaigns", json!({})).await;
     assert_eq!(status, StatusCode::OK);
-    let campaigns = tool_structured(&list)["campaigns"].as_array().unwrap();
+    let campaigns = tool_structured(&list)["campaigns"].as_array().must();
     assert_eq!(campaigns.len(), 1);
     assert_eq!(campaigns[0]["id"], campaign_id);
 
@@ -330,7 +352,7 @@ async fn mcp_tools_are_tenant_scoped_and_enforce_scopes() {
     assert_eq!(status, StatusCode::OK);
     let structured = tool_structured(&got);
     assert_eq!(structured["campaign"]["id"], campaign_id);
-    assert_eq!(structured["targets"].as_array().unwrap().len(), 1);
+    assert_eq!(structured["targets"].as_array().must().len(), 1);
 
     let (status, stats) = tool_call(
         &app,
@@ -354,7 +376,7 @@ async fn mcp_tools_are_tenant_scoped_and_enforce_scopes() {
 
     let (status, flows) = tool_call(&app, "read-t2", "list_flows", json!({})).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(tool_structured(&flows)["flows"].as_array().unwrap().len(), 1);
+    assert_eq!(tool_structured(&flows)["flows"].as_array().must().len(), 1);
 
     let (status, simulated) = tool_call(
         &app,
@@ -481,7 +503,7 @@ async fn mcp_tools_are_tenant_scoped_and_enforce_scopes() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let campaign2_id = campaign2["id"].as_str().unwrap();
+    let campaign2_id = campaign2["id"].as_str().must();
     let (status, resumed) = tool_call(
         &app,
         "write-t2",

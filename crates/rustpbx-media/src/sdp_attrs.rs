@@ -239,6 +239,29 @@ pub fn strip_custom_attrs_sdp(sdp: &str, sdp_type: rustrtc::SdpType) -> String {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
 
     const OFFER_WITH_CUSTOM: &str = "v=0\r\n\
@@ -260,7 +283,7 @@ a=rtpmap:34 H264/90000\r\n\
 a=x-video-marking:iso\r\n";
 
     fn parse(sdp: &str, sdp_type: rustrtc::SdpType) -> SessionDescription {
-        SessionDescription::parse(sdp_type, sdp).expect("parse sdp")
+        SessionDescription::parse(sdp_type, sdp).must()
     }
 
     #[test]
@@ -323,7 +346,7 @@ a=sendrecv\r\n",
             !text.contains("a=b:AS:64"),
             "non-attribute prefix never copied"
         );
-        let audio_section = text.split("m=video").next().unwrap();
+        let audio_section = text.split("m=video").next().must();
         assert!(
             audio_section.contains("a=x-leg-color:red"),
             "audio attr in audio section"
@@ -333,7 +356,7 @@ a=sendrecv\r\n",
             "video attr in video section"
         );
         // Attribute placement: x-video-marking must live in the video section.
-        let video_section = text.split("m=video").nth(1).unwrap();
+        let video_section = text.split("m=video").nth(1).must();
         assert!(video_section.contains("a=x-video-marking:iso"));
         assert!(!audio_section.contains("x-video-marking"));
     }
@@ -408,7 +431,7 @@ m=application 50004 DTLS/SCTP 5000\r\n",
         let text = to.to_sdp_string();
         assert!(text.contains("a=x-audio-tag:a"));
         assert!(text.contains("a=x-data-tag:d"));
-        let audio_section = text.split("m=application").next().unwrap();
+        let audio_section = text.split("m=application").next().must();
         assert!(audio_section.contains("x-audio-tag"));
         assert!(!audio_section.contains("x-data-tag"));
     }

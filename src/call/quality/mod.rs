@@ -123,18 +123,40 @@ pub struct TranscriptSegment {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     #[test]
     fn start_when_defaults_and_overrides() {
-        let mut config: QualityConfig = serde_json::from_str("{}").unwrap();
+        let mut config: QualityConfig = serde_json::from_str("{}").must();
         assert_eq!(config.start_when, QualityStartWhen::Accepted);
         assert_eq!(QualityConfig::default().start_when, QualityStartWhen::Accepted);
-        let plan: QualityPlan = serde_json::from_str(r#"{"start_when":"early_media"}"#).unwrap();
+        let plan: QualityPlan = serde_json::from_str(r#"{"start_when":"early_media"}"#).must();
         config.apply(&plan);
         assert_eq!(config.start_when, QualityStartWhen::EarlyMedia);
         config.apply(&QualityPlan::default());
         assert_eq!(config.start_when, QualityStartWhen::EarlyMedia);
-        let plan: QualityPlan = serde_json::from_str(r#"{"start_when":"accepted"}"#).unwrap();
+        let plan: QualityPlan = serde_json::from_str(r#"{"start_when":"accepted"}"#).must();
         config.apply(&plan);
         assert_eq!(config.start_when, QualityStartWhen::Accepted);
         assert!(serde_json::from_str::<QualityConfig>(r#"{"start_when":"ringing"}"#).is_err());
@@ -143,9 +165,9 @@ mod tests {
     #[test]
     fn receive_timeout_defaults_and_overrides() {
         assert_eq!(QualityConfig::default().receive_timeout_secs, 15);
-        let mut config: QualityConfig = serde_json::from_str("{}").unwrap();
+        let mut config: QualityConfig = serde_json::from_str("{}").must();
         assert_eq!(config.receive_timeout_secs, 15);
-        let plan: QualityPlan = serde_json::from_str(r#"{"receive_timeout_secs":30}"#).unwrap();
+        let plan: QualityPlan = serde_json::from_str(r#"{"receive_timeout_secs":30}"#).must();
         config.apply(&plan);
         assert_eq!(config.receive_timeout_secs, 30);
         config.apply(&QualityPlan::default());

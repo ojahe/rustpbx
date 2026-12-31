@@ -1154,6 +1154,28 @@ pub fn validate_saml_response(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::config::{OidcProviderConfig, SamlProviderConfig};
 
@@ -1182,20 +1204,20 @@ mod tests {
         if let Some(kid) = kid {
             header["kid"] = Value::String(kid.to_string());
         }
-        let h = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap());
-        let p = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap());
+        let h = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).must());
+        let p = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).must());
         let signing = format!("{h}.{p}");
         let sig = match alg {
             "HS256" => {
-                let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+                let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).must();
                 mac.update(signing.as_bytes());
                 mac.finalize().into_bytes().to_vec()
             }
             "RS256" => {
                 let key_der = base64::engine::general_purpose::STANDARD
                     .decode(include_str!("../../tests/fixtures/oidc_test_rsa_pkcs8.b64"))
-                    .unwrap();
-                let keypair = ring::signature::RsaKeyPair::from_pkcs8(&key_der).unwrap();
+                    .must();
+                let keypair = ring::signature::RsaKeyPair::from_pkcs8(&key_der).must();
                 let rng = ring::rand::SystemRandom::new();
                 let mut sig = vec![0u8; keypair.public().modulus_len()];
                 keypair
@@ -1205,7 +1227,7 @@ mod tests {
                         signing.as_bytes(),
                         &mut sig,
                     )
-                    .unwrap();
+                    .must();
                 sig
             }
             _ => vec![1, 2, 3],
@@ -1214,13 +1236,13 @@ mod tests {
     }
 
     fn test_jwks() -> Value {
-        serde_json::from_str(include_str!("../../tests/fixtures/oidc_test_jwk.json")).unwrap()
+        serde_json::from_str(include_str!("../../tests/fixtures/oidc_test_jwk.json")).must()
     }
 
     #[test]
     fn oidc_authorize_url_carries_pkce_and_nonce() {
         let provider = oidc_provider("secret", "corp");
-        let url = oidc_authorize_url(&provider, "state-1", "nonce-1", "verifier-1").unwrap();
+        let url = oidc_authorize_url(&provider, "state-1", "nonce-1", "verifier-1").must();
         assert!(url.starts_with("https://idp.example.com/authorize?response_type=code"));
         assert!(url.contains("client_id=rustpbx-web"));
         assert!(url.contains("state=state-1"));
@@ -1244,7 +1266,7 @@ mod tests {
             "email": "alice@example.com"
         });
         let token = sign_jwt(&claims, "s3cret", "HS256", None);
-        let identity = validate_oidc_id_token(&token, &provider, None, "nonce-1", now).unwrap();
+        let identity = validate_oidc_id_token(&token, &provider, None, "nonce-1", now).must();
         assert_eq!(identity.subject, "user-123");
         assert_eq!(identity.username.as_deref(), Some("alice"));
         assert_eq!(identity.email.as_deref(), Some("alice@example.com"));
@@ -1271,7 +1293,7 @@ mod tests {
         let none_header = format!(
             "{}.{}.{}",
             URL_SAFE_NO_PAD.encode(b"{\"alg\":\"none\"}"),
-            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap()),
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).must()),
             ""
         );
         assert!(validate_oidc_id_token(&none_header, &provider, None, "nonce-1", now).is_err());
@@ -1291,7 +1313,7 @@ mod tests {
         });
         let token = sign_jwt(&claims, "", "RS256", Some("test-key"));
         let jwks = test_jwks();
-        let identity = validate_oidc_id_token(&token, &provider, Some(&jwks), "n-rsa", now).unwrap();
+        let identity = validate_oidc_id_token(&token, &provider, Some(&jwks), "n-rsa", now).must();
         assert_eq!(identity.subject, "rsa-user");
         assert_eq!(identity.username.as_deref(), Some("bob"));
 
@@ -1309,7 +1331,7 @@ mod tests {
         tampered_claims["sub"] = json!("mallory");
         let tampered = sign_jwt(&tampered_claims, "", "RS256", Some("test-key"));
         let parts: Vec<&str> = other_token.split('.').collect();
-        let forged = format!("{}.{}.{}", parts[0], tampered.split('.').nth(1).unwrap(), parts[2]);
+        let forged = format!("{}.{}.{}", parts[0], tampered.split('.').nth(1).must(), parts[2]);
         assert!(
             validate_oidc_id_token(&forged, &provider, Some(&jwks), "n-rsa", now).is_err()
         );
@@ -1323,7 +1345,7 @@ mod tests {
             "corp",
             json!({"nonce": "n1", "verifier": "v1", "next": "/"}),
         );
-        let decoded = unseal_flow_state("console-secret", "oidc", "corp", &sealed).unwrap();
+        let decoded = unseal_flow_state("console-secret", "oidc", "corp", &sealed).must();
         assert_eq!(decoded["verifier"], "v1");
         assert!(unseal_flow_state("console-secret", "saml", "corp", &sealed).is_err());
         assert!(unseal_flow_state("wrong-secret", "oidc", "corp", &sealed).is_err());
@@ -1355,7 +1377,7 @@ mod tests {
             .flat_map(|line| line.chars())
             .filter(|c| !c.is_whitespace())
             .collect();
-        STANDARD.decode(body).unwrap()
+        STANDARD.decode(body).must()
     }
 
     fn saml_response_xml(
@@ -1369,7 +1391,7 @@ mod tests {
     ) -> String {
         let fmt = |ts: i64| {
             chrono::DateTime::from_timestamp(ts, 0)
-                .unwrap()
+                .must()
                 .format("%Y-%m-%dT%H:%M:%SZ")
                 .to_string()
         };
@@ -1401,8 +1423,8 @@ mod tests {
             "",
             method,
         );
-        let tree = parse_xml_tree(&placeholder).unwrap();
-        let (assertion, assertion_scope) = find_with_scope(&tree, &HashMap::new(), "Assertion").unwrap();
+        let tree = parse_xml_tree(&placeholder).must();
+        let (assertion, assertion_scope) = find_with_scope(&tree, &HashMap::new(), "Assertion").must();
         let mut canonical_assertion = String::new();
         canonicalize_element(
             assertion,
@@ -1423,9 +1445,9 @@ mod tests {
             "",
             method,
         );
-        let tree = parse_xml_tree(&with_digest).unwrap();
+        let tree = parse_xml_tree(&with_digest).must();
         let (signed_info, signed_info_scope) =
-            find_with_scope(&tree, &HashMap::new(), "SignedInfo").unwrap();
+            find_with_scope(&tree, &HashMap::new(), "SignedInfo").must();
         let mut canonical_info = String::new();
         canonicalize_element(
             signed_info,
@@ -1435,7 +1457,7 @@ mod tests {
             &mut canonical_info,
         );
         let key_der = pem_der(SAML_TEST_KEY_PEM);
-        let keypair = ring::signature::RsaKeyPair::from_pkcs8(&key_der).unwrap();
+        let keypair = ring::signature::RsaKeyPair::from_pkcs8(&key_der).must();
         let rng = ring::rand::SystemRandom::new();
         let mut sig = vec![0u8; keypair.public().modulus_len()];
         keypair
@@ -1445,7 +1467,7 @@ mod tests {
                 canonical_info.as_bytes(),
                 &mut sig,
             )
-            .unwrap();
+            .must();
         let signature_b64 = STANDARD.encode(&sig);
         saml_response_xml(
             not_before,
@@ -1465,17 +1487,17 @@ mod tests {
     #[test]
     fn saml_redirect_contains_deflated_request() {
         let provider = saml_provider();
-        let url = saml_redirect_url(&provider, "_req1", "2026-01-01T00:00:00Z", "relay").unwrap();
+        let url = saml_redirect_url(&provider, "_req1", "2026-01-01T00:00:00Z", "relay").must();
         assert!(url.starts_with("https://idp.example.com/sso?SAMLRequest="));
         assert!(url.contains("RelayState=relay"));
 
-        let query = url.split_once("SAMLRequest=").unwrap().1;
-        let encoded = query.split('&').next().unwrap();
-        let decoded = urlencoding::decode(encoded).unwrap();
-        let compressed = STANDARD.decode(decoded.as_bytes()).unwrap();
+        let query = url.split_once("SAMLRequest=").must().1;
+        let encoded = query.split('&').next().must();
+        let decoded = urlencoding::decode(encoded).must();
+        let compressed = STANDARD.decode(decoded.as_bytes()).must();
         let mut decoder = flate2::read::DeflateDecoder::new(compressed.as_slice());
         let mut xml = String::new();
-        std::io::Read::read_to_string(&mut decoder, &mut xml).unwrap();
+        std::io::Read::read_to_string(&mut decoder, &mut xml).must();
         assert!(xml.contains("<samlp:AuthnRequest"));
         assert!(xml.contains("ID=\"_req1\""));
         assert!(xml.contains("AssertionConsumerServiceURL=\"https://pbx.example.com/login/saml/corp/acs\""));
@@ -1497,7 +1519,7 @@ mod tests {
             Some("_req-1"),
             now,
         )
-        .unwrap();
+        .must();
         assert_eq!(identity.subject, "alice-subject");
         assert_eq!(identity.username.as_deref(), Some("alice"));
         assert_eq!(identity.email.as_deref(), Some("alice@example.com"));

@@ -84,12 +84,34 @@ impl DialplanInspector for EmergencyInspector {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::proxy::call::DialplanInspector;
 
     fn emg_request(callee: &str) -> Request {
         let hp = rsipstack::sip::HostWithPort {
-            host: "127.0.0.1".parse().unwrap(),
+            host: "127.0.0.1".parse().must(),
             port: Some(5060.into()),
         };
 

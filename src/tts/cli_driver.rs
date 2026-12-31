@@ -48,11 +48,33 @@ pub async fn synthesize_cli(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[tokio::test]
     async fn test_cli_tts() {
-        let output = tempfile::NamedTempFile::with_suffix(".wav").unwrap();
+        let output = tempfile::NamedTempFile::with_suffix(".wav").must();
         let path = output.path().to_string_lossy().to_string();
 
         let cfg = CliTtsConfig {

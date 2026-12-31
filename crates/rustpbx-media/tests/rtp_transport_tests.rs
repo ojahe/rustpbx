@@ -17,6 +17,28 @@
 //! test_a sends audio → leg_a receives → bridge forwards → leg_b → test_b
 //! receives. For transcoding the payload type changes to the target codec.
 
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use std::time::Duration;
 
 use audio_codec::CodecType;
@@ -47,7 +69,7 @@ impl TestPeer {
         let cfg = rtc_config(transport, &codec);
         let pc = PeerConnection::new(cfg);
         let (tx, track, _) = sample_track(rustrtc::media::MediaKind::Audio, 500);
-        pc.add_track(track, codec.to_params()).unwrap();
+        pc.add_track(track, codec.to_params()).must();
         Self {
             pc,
             tx,
@@ -68,7 +90,7 @@ impl TestPeer {
         cfg.media_capabilities = Some(caps);
         let pc = PeerConnection::new(cfg);
         let (tx, track, _) = sample_track(rustrtc::media::MediaKind::Audio, 500);
-        pc.add_track(track, codec.to_params()).unwrap();
+        pc.add_track(track, codec.to_params()).must();
         Self {
             pc,
             tx,
@@ -82,11 +104,11 @@ impl TestPeer {
     /// PC is rebuilt with video capabilities so the offer carries a video m-line.
     fn with_video(mut self, caps: &[rustrtc::config::VideoCapability]) -> Self {
         let mut cfg = rtc_config(TransportMode::of(self.pc.config()), &self.codec);
-        cfg.media_capabilities.as_mut().unwrap().video = caps.to_vec();
+        cfg.media_capabilities.as_mut().must().video = caps.to_vec();
         self.pc.close();
         self.pc = PeerConnection::new(cfg);
         let (tx, track, _) = sample_track(rustrtc::media::MediaKind::Audio, 500);
-        self.pc.add_track(track, self.codec.to_params()).unwrap();
+        self.pc.add_track(track, self.codec.to_params()).must();
         self.tx = tx;
         if let Some(first) = caps.first() {
             let (vtx, vtrack, _) = sample_track(rustrtc::media::MediaKind::Video, 100);
@@ -96,7 +118,7 @@ impl TestPeer {
                 clock_rate: first.clock_rate,
                 channels: 0,
             };
-            self.pc.add_track(vtrack, vparams).unwrap();
+            self.pc.add_track(vtrack, vparams).must();
             self.video_tx = Some(vtx);
         }
         self
@@ -112,7 +134,7 @@ impl TestPeer {
                 clock_rate: self.codec.clock_rate,
                 ..Default::default()
             }))
-            .unwrap();
+            .must();
     }
 
     /// Receive one audio frame from the remote peer (via the bridge).
@@ -153,7 +175,7 @@ impl TestPeer {
                 source_addr: None,
                 raw_packet: None,
             }))
-            .unwrap();
+            .must();
         }
     }
 
@@ -190,7 +212,7 @@ impl RtpObserver for DtmfCapture {
         let payload = packet.payload.as_ref();
         if payload.len() == 4 && matches!(payload[0], 0..=15) {
             let end = payload[1] & 0x80 != 0;
-            self.events.lock().unwrap().push((
+            self.events.lock().must().push((
                 packet.header.payload_type,
                 payload[0],
                 end,
@@ -203,7 +225,7 @@ impl RtpObserver for DtmfCapture {
         let payload = packet.payload.as_ref();
         if payload.len() == 4 && matches!(payload[0], 0..=15) {
             let end = payload[1] & 0x80 != 0;
-            self.events.lock().unwrap().push((
+            self.events.lock().must().push((
                 packet.header.payload_type,
                 payload[0],
                 end,
@@ -248,7 +270,7 @@ fn rtc_config(transport: TransportMode, codec: &CodecInfo) -> RtcConfiguration {
         media_caps.audio = vec![audio_cap];
     }
     RtcConfiguration {
-        bind_ips: vec!["127.0.0.1".parse().unwrap()],
+        bind_ips: vec!["127.0.0.1".parse().must()],
         // host-only ICE: no STUN/TURN → fast localhost gathering
         ice_servers: vec![],
         enable_latching: true,
@@ -265,10 +287,10 @@ fn rtc_config(transport: TransportMode, codec: &CodecInfo) -> RtcConfiguration {
 /// Follows rustrtc's gathering pattern: prime → wait → re-create → set local.
 async fn negotiate(test_peer: &TestPeer, leg: &LegInner) {
     // ── Offer side (TestPeer) ──
-    let _ = test_peer.pc.create_offer().await.unwrap();
+    let _ = test_peer.pc.create_offer().await.must();
     test_peer.pc.wait_for_gathering_complete().await;
-    let offer = test_peer.pc.create_offer().await.unwrap();
-    test_peer.pc.set_local_description(offer.clone()).unwrap();
+    let offer = test_peer.pc.create_offer().await.must();
+    test_peer.pc.set_local_description(offer.clone()).must();
     let mut offer_sdp = offer.to_sdp_string();
     // RTP and SRTP test peers stand for SIP phones without BUNDLE: they
     // ignore the group (RFC 8843), so the leg gives each m-line a transport.
@@ -281,9 +303,9 @@ async fn negotiate(test_peer: &TestPeer, leg: &LegInner) {
     }
 
     // ── Answer side (Leg) — leg.answer() does its own gathering ──
-    let answer_sdp = leg.answer(&offer_sdp).await.unwrap();
-    let answer = SessionDescription::parse(SdpType::Answer, &answer_sdp).unwrap();
-    test_peer.pc.set_remote_description(answer).await.unwrap();
+    let answer_sdp = leg.answer(&offer_sdp).await.must();
+    let answer = SessionDescription::parse(SdpType::Answer, &answer_sdp).must();
+    test_peer.pc.set_remote_description(answer).await.must();
 
     // RTP / SRTP use a direct transport (no ICE) → wait for the RTP transport
     // to be ready. WebRTC needs ICE+DTLS → wait for Connected.
@@ -309,8 +331,8 @@ async fn negotiate(test_peer: &TestPeer, leg: &LegInner) {
                     .wait_for_rtp_transport_ready(Duration::from_secs(10)),
             )
             .await
-            .expect("transport ready timeout")
-            .expect("transport ready error");
+            .must()
+            .must();
         }
     }
 }
@@ -347,7 +369,7 @@ impl TestMediaHarness {
         let mut mb = MediaBridge::new("rtp-test");
         let mut recording = rustpbx_media::media_recorder::RecordingSession::default();
         let recorder_sender = if recorder.is_some() {
-            Some(recording.setup_recorder_task().unwrap())
+            Some(recording.setup_recorder_task().must())
         } else {
             None
         };
@@ -361,7 +383,7 @@ impl TestMediaHarness {
             None,
             recorder_sender,
         )
-        .unwrap();
+        .must();
         let leg_b = LegInner::from_rtc_config(
             "b",
             rtc_config(transport_b.clone(), &codec_b),
@@ -371,7 +393,7 @@ impl TestMediaHarness {
             None,
             None,
         )
-        .unwrap();
+        .must();
 
         // test_a ↔ leg_a, test_b ↔ leg_b
         let test_a = TestPeer::new(transport_a.clone(), codec_a.clone());
@@ -398,7 +420,7 @@ impl TestMediaHarness {
         mb.replace_leg(LegSide::A, leg_a.clone()).await;
         mb.replace_leg(LegSide::B, leg_b.clone()).await;
         if let Some(recorder) = recorder {
-            recording.set_recorder(recorder, None).await.unwrap();
+            recording.set_recorder(recorder, None).await.must();
         }
 
         Self {
@@ -435,7 +457,7 @@ impl TestMediaHarness {
     /// Assert both legs are (or are not) on the zero-copy fast-path relay.
     fn assert_relay(&self, expected: bool) {
         for side in [LegSide::A, LegSide::B] {
-            let leg = self.mb.leg(side).expect("leg");
+            let leg = self.mb.leg(side).must();
             assert_eq!(
                 leg.egress_is_relay(),
                 expected,
@@ -588,7 +610,7 @@ async fn fast_path_rtp_pcmu_rtp_pcmu() {
     let frame = h
         .send_and_receive(CodecType::PCMU, 5000)
         .await
-        .expect("B must receive audio");
+        .must();
     assert_eq!(frame.payload_type, Some(0), "same codec → PT 0");
     assert!(!frame.data.is_empty());
     h.close();
@@ -611,7 +633,7 @@ async fn fast_path_rtp_g722_rtp_g722() {
     let frame = h
         .send_and_receive(CodecType::G722, 5000)
         .await
-        .expect("B must receive audio");
+        .must();
     assert!(!frame.data.is_empty());
     h.close();
     // Let background tasks (ICE/DTLS/sender loops) drain before the test
@@ -633,7 +655,7 @@ async fn fast_path_srtp_pcmu_srtp_pcmu() {
     let frame = h
         .send_and_receive(CodecType::PCMU, 5000)
         .await
-        .expect("B must receive audio over SDES-SRTP");
+        .must();
     assert_eq!(frame.payload_type, Some(0));
     assert!(!frame.data.is_empty());
     h.close();
@@ -656,7 +678,7 @@ async fn fast_path_webrtc_pcmu_webrtc_pcmu() {
     let frame = h
         .send_and_receive(CodecType::PCMU, 8000)
         .await
-        .expect("B must receive audio over DTLS-SRTP");
+        .must();
     assert_eq!(frame.payload_type, Some(0));
     assert!(!frame.data.is_empty());
     h.close();
@@ -679,7 +701,7 @@ async fn fast_path_cross_transport_rtp_to_webrtc() {
     let frame = h
         .send_and_receive(CodecType::PCMU, 8000)
         .await
-        .expect("B must receive audio across RTP→WebRTC");
+        .must();
     assert_eq!(frame.payload_type, Some(0));
     assert!(!frame.data.is_empty());
     h.close();
@@ -706,10 +728,10 @@ async fn local_playback_to_webrtc_carries_mid() {
     assert_eq!(playback_ssrc, relay_ssrc);
 
     h.mb.leg(LegSide::A)
-        .unwrap()
+        .must()
         .play(Box::new(TestBeep::new(8000)), true, None)
         .await
-        .expect("play beep on WebRTC leg");
+        .must();
     let control_track = h
         .test_a
         .pc
@@ -718,15 +740,15 @@ async fn local_playback_to_webrtc_carries_mid() {
         .find(|t| t.kind() == rustrtc::MediaKind::Audio)
         .and_then(|t| t.receiver())
         .map(|r| r.track())
-        .expect("test_a audio receiver track");
+        .must();
     let frame = tokio::time::timeout(Duration::from_secs(2), control_track.recv())
         .await
-        .expect("playback frame timeout")
-        .expect("playback frame");
+        .must()
+        .must();
     let MediaSample::Audio(frame) = frame else {
         panic!("expected audio");
     };
-    let raw = frame.raw_packet.as_ref().expect("raw packet");
+    let raw = frame.raw_packet.as_ref().must();
     assert_eq!(
         raw.header.ssrc, playback_ssrc,
         "local playback must stay on the sender SSRC"
@@ -758,10 +780,10 @@ async fn webrtc_ivr_then_relay_keeps_outbound_timeline() {
     h.mb.accept(LegSide::A).await;
 
     h.mb.leg(LegSide::A)
-        .unwrap()
+        .must()
         .play(Box::new(TestBeep::new(8000)), true, None)
         .await
-        .expect("IVR play");
+        .must();
 
     let control_track = h
         .test_a
@@ -771,19 +793,19 @@ async fn webrtc_ivr_then_relay_keeps_outbound_timeline() {
         .find(|t| t.kind() == rustrtc::MediaKind::Audio)
         .and_then(|t| t.receiver())
         .map(|r| r.track())
-        .expect("test_a audio track");
+        .must();
 
     let mut last_seq: Option<u16> = None;
     let mut last_ts: Option<u32> = None;
     for _ in 0..5 {
         let frame = tokio::time::timeout(Duration::from_secs(2), control_track.recv())
             .await
-            .expect("IVR frame timeout")
-            .expect("IVR frame");
+            .must()
+            .must();
         let MediaSample::Audio(frame) = frame else {
             panic!("expected audio");
         };
-        let raw = frame.raw_packet.as_ref().expect("raw");
+        let raw = frame.raw_packet.as_ref().must();
         assert_eq!(raw.header.ssrc, a_playback);
         if let (Some(seq), Some(ts)) = (last_seq, last_ts) {
             assert_eq!(
@@ -811,14 +833,14 @@ async fn webrtc_ivr_then_relay_keeps_outbound_timeline() {
     let relay_frame = h
         .send_b_to_a_receive(CodecType::PCMU, 8000)
         .await
-        .expect("relay after IVR");
-    let raw = relay_frame.raw_packet.as_ref().expect("raw");
+        .must();
+    let raw = relay_frame.raw_packet.as_ref().must();
     assert_eq!(
         raw.header.ssrc, a_playback,
         "relay to WebRTC must keep the IVR/SDP SSRC"
     );
-    let ivr_seq = last_seq.expect("ivr seq");
-    let ivr_ts = last_ts.expect("ivr ts");
+    let ivr_seq = last_seq.must();
+    let ivr_ts = last_ts.must();
     let seq_delta = raw.header.sequence_number.wrapping_sub(ivr_seq);
     assert!(
         (1..=500).contains(&seq_delta),
@@ -861,7 +883,7 @@ async fn webrtc_opus_fastpath_timestamp_steps_are_ptime() {
         .find(|t| t.kind() == rustrtc::MediaKind::Audio)
         .and_then(|t| t.receiver())
         .map(|r| r.track())
-        .expect("track");
+        .must();
 
     // Prime the relay with a few frames, then sample consecutive timestamps.
     let _ = h.send_b_to_a_receive(CodecType::Opus, 5000).await;
@@ -941,10 +963,10 @@ async fn webrtc_local_playback_ssrc_matches_sdp_advertised() {
         .test_a
         .pc
         .remote_description()
-        .expect("test_a has remote answer")
+        .must()
         .to_sdp_string();
     let advertised = first_audio_ssrc_from_sdp(&answer_sdp)
-        .expect("WebRTC answer must advertise a=ssrc for audio");
+        .must();
     let playback = playback_ssrc(&h, LegSide::A);
     let relay = relay_ssrc(&h, LegSide::A);
     assert_eq!(advertised, playback, "SDP a=ssrc must be the playback SSRC");
@@ -954,10 +976,10 @@ async fn webrtc_local_playback_ssrc_matches_sdp_advertised() {
     );
 
     h.mb.leg(LegSide::A)
-        .unwrap()
+        .must()
         .play(Box::new(TestBeep::new(8000)), true, None)
         .await
-        .expect("play beep on WebRTC leg");
+        .must();
 
     let control_track = h
         .test_a
@@ -967,15 +989,15 @@ async fn webrtc_local_playback_ssrc_matches_sdp_advertised() {
         .find(|t| t.kind() == rustrtc::MediaKind::Audio)
         .and_then(|t| t.receiver())
         .map(|r| r.track())
-        .expect("test_a audio receiver track");
+        .must();
     let frame = tokio::time::timeout(Duration::from_secs(2), control_track.recv())
         .await
-        .expect("playback frame timeout")
-        .expect("playback frame");
+        .must()
+        .must();
     let MediaSample::Audio(frame) = frame else {
         panic!("expected audio");
     };
-    let raw = frame.raw_packet.as_ref().expect("raw packet");
+    let raw = frame.raw_packet.as_ref().must();
 
     assert_eq!(
         raw.header.ssrc, advertised,
@@ -1008,8 +1030,8 @@ async fn webrtc_fastpath_relay_uses_playback_ssrc() {
     let a_to_b = h
         .send_and_receive(CodecType::PCMU, 10000)
         .await
-        .expect("A→B into WebRTC");
-    let raw = a_to_b.raw_packet.as_ref().expect("raw packet");
+        .must();
+    let raw = a_to_b.raw_packet.as_ref().must();
     assert_eq!(
         raw.header.ssrc, b_playback,
         "relay→WebRTC must use playback/SDP SSRC"
@@ -1038,7 +1060,7 @@ async fn fast_path_webrtc_opus_webrtc_opus() {
     let frame = h
         .send_and_receive(CodecType::Opus, 8000)
         .await
-        .expect("B must receive Opus audio");
+        .must();
     assert!(!frame.data.is_empty());
     h.close();
     // Let background tasks (ICE/DTLS/sender loops) drain before the test
@@ -1060,7 +1082,7 @@ async fn fast_path_webrtc_opus_rtp_opus() {
     let frame = h
         .send_and_receive(CodecType::Opus, 8000)
         .await
-        .expect("B must receive Opus audio across WebRTC→RTP");
+        .must();
     assert!(!frame.data.is_empty());
     h.close();
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
@@ -1102,7 +1124,7 @@ impl VideoTestHarness {
     /// Assert both legs are on the zero-copy fast-path relay.
     fn assert_relay(&self, expected: bool) {
         for side in [LegSide::A, LegSide::B] {
-            let leg = self.mb.leg(side).expect("leg");
+            let leg = self.mb.leg(side).must();
             assert_eq!(
                 leg.egress_is_relay(),
                 expected,
@@ -1119,7 +1141,7 @@ fn media_transports_are_bundled(pc: &PeerConnection) -> bool {
             .find(|transceiver| transceiver.kind() == kind)
             .and_then(|transceiver| transceiver.sender())
             .and_then(|sender| sender.transport())
-            .expect("negotiated media transport")
+            .must()
     };
     let audio = transport_for(rustrtc::MediaKind::Audio);
     let video = transport_for(rustrtc::MediaKind::Video);
@@ -1137,8 +1159,8 @@ async fn create_video_harness(
                   transport: TransportMode,
                   caps: Vec<rustrtc::config::VideoCapability>| {
         let mut cfg = rtc_config(transport, &codec);
-        cfg.media_capabilities.as_mut().unwrap().video = caps;
-        LegInner::from_rtc_config(name, cfg, vec![codec.clone()], true, -35.0, None, None).unwrap()
+        cfg.media_capabilities.as_mut().must().video = caps;
+        LegInner::from_rtc_config(name, cfg, vec![codec.clone()], true, -35.0, None, None).must()
     };
     let leg_a = mk_leg("a", transport_a.clone(), caps_a.clone());
     let leg_b = mk_leg("b", transport_b.clone(), caps_b.clone());
@@ -1421,7 +1443,7 @@ async fn transcode_rtp_pcmu_to_rtp_pcma() {
     let frame = h
         .send_and_receive(CodecType::PCMU, 8000)
         .await
-        .expect("B must receive transcoded audio");
+        .must();
     assert_eq!(frame.payload_type, Some(8), "PCMU→PCMA must emit PT 8");
     assert!(
         !frame.data.is_empty(),
@@ -1447,8 +1469,8 @@ async fn transcode_rtp_pcmu_to_webrtc_opus() {
     let frame = h
         .send_and_receive(CodecType::PCMU, 8000)
         .await
-        .expect("B must receive PCMU→Opus transcoded audio");
-    let pt = frame.payload_type.expect("frame must carry a payload type");
+        .must();
+    let pt = frame.payload_type.must();
     assert!(
         pt != 0,
         "transcoded audio must NOT be PCMU (PT 0); got PT {pt}"
@@ -1474,7 +1496,7 @@ async fn transcode_webrtc_opus_to_rtp_pcmu() {
     let frame = h
         .send_and_receive(CodecType::Opus, 8000)
         .await
-        .expect("B must receive Opus→PCMU transcoded audio");
+        .must();
     assert_eq!(frame.payload_type, Some(0), "Opus→PCMU must emit PT 0");
     assert!(!frame.data.is_empty());
     h.close();
@@ -1497,8 +1519,8 @@ async fn transcode_rtp_g722_to_webrtc_opus() {
     let frame = h
         .send_and_receive(CodecType::G722, 8000)
         .await
-        .expect("B must receive G722→Opus transcoded audio");
-    let pt = frame.payload_type.expect("frame must carry a payload type");
+        .must();
+    let pt = frame.payload_type.must();
     assert_ne!(pt, 9, "G722→Opus must not keep G722 PT 9; got PT {pt}");
     assert!(!frame.data.is_empty());
     h.close();
@@ -1524,7 +1546,7 @@ async fn fast_path_rtp_g729_rtp_g729() {
     let frame = h
         .send_and_receive(CodecType::G729, 8000)
         .await
-        .expect("B must receive G729 audio");
+        .must();
     assert_eq!(frame.payload_type, Some(18), "G729 must keep PT 18");
     assert!(!frame.data.is_empty());
     h.close();
@@ -1548,7 +1570,7 @@ async fn fast_path_rtp_g729_to_webrtc_g729() {
     let frame = h
         .send_and_receive(CodecType::G729, 8000)
         .await
-        .expect("WebRTC leg must receive G729 audio");
+        .must();
     assert_eq!(
         frame.payload_type,
         Some(18),
@@ -1573,7 +1595,7 @@ async fn transcode_rtp_g729_to_rtp_pcmu() {
     let frame = h
         .send_and_receive(CodecType::G729, 8000)
         .await
-        .expect("B must receive G729→PCMU transcoded audio");
+        .must();
     assert_eq!(frame.payload_type, Some(0), "G729→PCMU must emit PT 0");
     assert!(!frame.data.is_empty());
     h.close();
@@ -1594,8 +1616,8 @@ async fn transcode_rtp_g729_to_webrtc_opus() {
     let frame = h
         .send_and_receive(CodecType::G729, 8000)
         .await
-        .expect("B must receive G729→Opus transcoded audio");
-    let pt = frame.payload_type.expect("frame must carry a payload type");
+        .must();
+    let pt = frame.payload_type.must();
     assert_ne!(pt, 18, "G729→Opus must not keep G729 PT 18; got PT {pt}");
     assert!(!frame.data.is_empty());
     h.close();
@@ -1613,24 +1635,24 @@ async fn fast_path_rtp_pcmu_uses_sender_ssrc() {
     .await;
     let playback_ssrc =
         h.mb.leg(LegSide::B)
-            .unwrap()
+            .must()
             .pc()
             .get_transceivers()
             .into_iter()
             .find(|t| t.kind() == rustrtc::MediaKind::Audio)
             .and_then(|t| t.sender())
             .map(|s| s.ssrc())
-            .expect("leg B audio sender");
+            .must();
     h.bridge_and_accept().await;
     h.assert_relay(true);
     let frame = h
         .send_and_receive(CodecType::PCMU, 8000)
         .await
-        .expect("B must receive audio");
+        .must();
     let raw = frame
         .raw_packet
         .as_ref()
-        .expect("received frame must carry the raw RTP packet");
+        .must();
     assert_eq!(
         raw.header.ssrc, playback_ssrc,
         "playback and relay share the destination sender SSRC"
@@ -1666,9 +1688,9 @@ async fn relay_full_duplex_rtp_rtp() {
     let a_to_b = h
         .send_and_receive(CodecType::PCMU, 8000)
         .await
-        .expect("A→B");
+        .must();
     assert!(!a_to_b.data.is_empty(), "A→B: agent must receive audio");
-    let raw_a_b = a_to_b.raw_packet.as_ref().expect("raw packet");
+    let raw_a_b = a_to_b.raw_packet.as_ref().must();
     assert_eq!(raw_a_b.header.payload_type, 0, "A→B: PT must be PCMU");
     assert_eq!(
         raw_a_b.header.ssrc, b_playback,
@@ -1680,9 +1702,9 @@ async fn relay_full_duplex_rtp_rtp() {
     let b_to_a = h
         .send_b_to_a_receive(CodecType::PCMU, 8000)
         .await
-        .expect("B→A");
+        .must();
     assert!(!b_to_a.data.is_empty(), "B→A: caller must receive audio");
-    let raw_b_a = b_to_a.raw_packet.as_ref().expect("raw packet");
+    let raw_b_a = b_to_a.raw_packet.as_ref().must();
     assert_eq!(raw_b_a.header.payload_type, 0, "B→A: PT must be PCMU");
     assert_eq!(
         raw_b_a.header.ssrc, a_playback,
@@ -1717,9 +1739,9 @@ async fn relay_full_duplex_webrtc_webrtc() {
     let a_to_b = h
         .send_and_receive(CodecType::PCMU, 10000)
         .await
-        .expect("A→B");
+        .must();
     assert!(!a_to_b.data.is_empty());
-    let raw = a_to_b.raw_packet.as_ref().expect("raw packet");
+    let raw = a_to_b.raw_packet.as_ref().must();
     assert_eq!(raw.header.ssrc, b_playback);
     assert_eq!(raw.header.ssrc, b_relay);
     assert_has_mid(
@@ -1730,9 +1752,9 @@ async fn relay_full_duplex_webrtc_webrtc() {
     let b_to_a = h
         .send_b_to_a_receive(CodecType::PCMU, 10000)
         .await
-        .expect("B→A");
+        .must();
     assert!(!b_to_a.data.is_empty());
-    let raw = b_to_a.raw_packet.as_ref().expect("raw packet");
+    let raw = b_to_a.raw_packet.as_ref().must();
     assert_eq!(raw.header.ssrc, a_playback);
     assert_eq!(raw.header.ssrc, a_relay);
     assert_has_mid(
@@ -1766,9 +1788,9 @@ async fn relay_full_duplex_webrtc_rtp() {
     let a_to_b = h
         .send_and_receive(CodecType::PCMU, 10000)
         .await
-        .expect("A→B");
+        .must();
     assert!(!a_to_b.data.is_empty());
-    let raw = a_to_b.raw_packet.as_ref().expect("raw packet");
+    let raw = a_to_b.raw_packet.as_ref().must();
     assert_eq!(
         raw.header.ssrc, b_playback,
         "RTP destination: relay must use playback SSRC"
@@ -1779,9 +1801,9 @@ async fn relay_full_duplex_webrtc_rtp() {
     let b_to_a = h
         .send_b_to_a_receive(CodecType::PCMU, 10000)
         .await
-        .expect("B→A");
+        .must();
     assert!(!b_to_a.data.is_empty());
-    let raw = b_to_a.raw_packet.as_ref().expect("raw packet");
+    let raw = b_to_a.raw_packet.as_ref().must();
     assert_eq!(raw.header.ssrc, a_playback);
     assert_eq!(raw.header.ssrc, a_relay);
     assert_has_mid(
@@ -1815,9 +1837,9 @@ async fn relay_full_duplex_rtp_webrtc() {
     let a_to_b = h
         .send_and_receive(CodecType::PCMU, 10000)
         .await
-        .expect("A→B");
+        .must();
     assert!(!a_to_b.data.is_empty());
-    let raw = a_to_b.raw_packet.as_ref().expect("raw packet");
+    let raw = a_to_b.raw_packet.as_ref().must();
     assert_eq!(raw.header.ssrc, b_playback);
     assert_eq!(raw.header.ssrc, b_relay);
     assert_has_mid(raw, "WebRTC destination: relay must stamp MID");
@@ -1826,9 +1848,9 @@ async fn relay_full_duplex_rtp_webrtc() {
     let b_to_a = h
         .send_b_to_a_receive(CodecType::PCMU, 10000)
         .await
-        .expect("B→A");
+        .must();
     assert!(!b_to_a.data.is_empty());
-    let raw = b_to_a.raw_packet.as_ref().expect("raw packet");
+    let raw = b_to_a.raw_packet.as_ref().must();
     assert_eq!(
         raw.header.ssrc, a_playback,
         "RTP destination: relay must use playback SSRC"
@@ -1859,13 +1881,13 @@ fn assert_no_mid(raw: &rustrtc::rtp::RtpPacket) {
 
 fn playback_ssrc(h: &TestMediaHarness, side: LegSide) -> u32 {
     rustpbx_media::leg::sender_ssrc_for_kind(
-        h.mb.leg(side).unwrap().pc(),
+        h.mb.leg(side).must().pc(),
         rustrtc::MediaKind::Audio,
     )
 }
 
 fn relay_ssrc(h: &TestMediaHarness, side: LegSide) -> u32 {
-    h.mb.leg(side).unwrap().outbound_audio_ssrc()
+    h.mb.leg(side).must().outbound_audio_ssrc()
 }
 
 /// Outbound RFC 2833 telephone-event (DTMF) from a leg must reach the facing
@@ -1910,7 +1932,7 @@ async fn leg_send_dtmf_emits_telephone_events_to_peer() {
     };
     let mut leg_cfg = rtc_config(TransportMode::Rtp, &pcmu);
     leg_cfg.media_capabilities = Some(leg_caps);
-    let leg = LegInner::from_rtc_config("a", leg_cfg, codecs.clone(), true, -35.0, None, None).unwrap();
+    let leg = LegInner::from_rtc_config("a", leg_cfg, codecs.clone(), true, -35.0, None, None).must();
 
     // Peer: offer PCMU + telephone-event so the leg's DTMF PT gets negotiated.
     let mut caps = rustrtc::config::MediaCapabilities::default();
@@ -1940,7 +1962,7 @@ async fn leg_send_dtmf_emits_telephone_events_to_peer() {
     leg.pc()
         .wait_for_rtp_transport_ready(Duration::from_secs(10))
         .await
-        .expect("leg transport ready");
+        .must();
     assert!(
         leg.negotiated().is_some_and(|p| p.dtmf.is_some()),
         "leg must negotiate a telephone-event codec"
@@ -1950,12 +1972,12 @@ async fn leg_send_dtmf_emits_telephone_events_to_peer() {
     let cap = std::sync::Arc::new(DtmfCapture::default());
     test_a.pc.add_observer(cap.clone());
 
-    leg.send_dtmf("12").await.expect("send_dtmf must succeed");
+    leg.send_dtmf("12").await.must();
 
     // Give the packets time to traverse the loopback transport.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
-        let events = cap.events.lock().unwrap();
+        let events = cap.events.lock().must();
         if events.len() >= 4 {
             break;
         }
@@ -1966,7 +1988,7 @@ async fn leg_send_dtmf_emits_telephone_events_to_peer() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    let events = cap.events.lock().unwrap();
+    let events = cap.events.lock().must();
     // 2 digits × (start + end) = 4 telephone-event packets, all on PT 101.
     assert!(
         events.len() >= 4,
@@ -2073,7 +2095,7 @@ async fn drain_sipflow_items(
                     .payload
                     .get(1)
                     .map(|value| value & 0x7f)
-                    .expect("captured item must contain an RTP header");
+                    .must();
                 out.push((direction, payload_type));
             }
             Ok(None) => break,
@@ -2196,7 +2218,7 @@ async fn ivr_playback_is_recorded_as_a_leg_egress() {
         .join("sample.wav");
     let audio = FileAudioSource::new(wav_path.to_string_lossy().to_string(), false)
         .await
-        .expect("load sample.wav");
+        .must();
     let _handle = h.mb.play(LegSide::A, Box::new(audio), false).await;
 
     let captured = drain_sipflow_items(&mut rx, 600).await;
@@ -2249,15 +2271,15 @@ async fn reinvite_profile_resyncs_egress_codec_and_sender_pt() {
         "a=sendrecv\r\n",
     )
     .to_string();
-    let leg_a = h.mb.leg(LegSide::A).expect("leg A");
+    let leg_a = h.mb.leg(LegSide::A).must();
     leg_a
         .apply_profile_from_sdp(&pcma_answer_sdp)
         .await
-        .expect("apply_profile_from_sdp");
+        .must();
 
     // The negotiated profile is renegotiated to PCMA...
-    let profile = leg_a.negotiated().expect("negotiated profile");
-    let audio = profile.audio.as_ref().expect("audio codec");
+    let profile = leg_a.negotiated().must();
+    let audio = profile.audio.as_ref().must();
     assert_eq!(audio.codec, CodecType::PCMA);
     assert_eq!(audio.payload_type, 8);
 
@@ -2280,7 +2302,7 @@ async fn reinvite_profile_resyncs_egress_codec_and_sender_pt() {
     let _handle =
         h.mb.play(LegSide::A, Box::new(TestBeep::new(8000)), true)
             .await
-            .expect("play");
+            .must();
     let captured = drain_sipflow_items(&mut rx, 600).await;
     h.close();
     tokio::time::sleep(Duration::from_millis(80)).await;
@@ -2308,26 +2330,26 @@ async fn reinvite_with_same_codec_rebuilds_relay_payload_mapping() {
     let codec = MediaNegotiator::codec_info_for_type(CodecType::Opus);
     let config = LegConfig {
         codecs: vec![codec.clone()],
-        bind_ips: vec!["127.0.0.1".parse().unwrap()],
+        bind_ips: vec!["127.0.0.1".parse().must()],
         ..LegConfig::rtp_pcmu()
     };
-    let leg_a = LegInner::new("a", &config, None).unwrap();
-    let leg_b = LegInner::new("b", &config, None).unwrap();
+    let leg_a = LegInner::new("a", &config, None).must();
+    let leg_b = LegInner::new("b", &config, None).must();
     let test_a = TestPeer::new(TransportMode::Rtp, codec.clone());
     let test_b = TestPeer::new(TransportMode::Rtp, codec);
     negotiate(&test_a, &leg_a).await;
     negotiate(&test_b, &leg_b).await;
     let mut bridge = MediaBridge::new("rtp-reinvite");
-    bridge.select_pair(leg_a.clone(), leg_b.clone()).await.unwrap();
+    bridge.select_pair(leg_a.clone(), leg_b.clone()).await.must();
     bridge.accept(LegSide::A).await;
     bridge.accept(LegSide::B).await;
     assert!(leg_a.egress_is_relay());
     assert!(leg_b.egress_is_relay());
 
-    let original = leg_b.negotiated().unwrap().audio.unwrap();
+    let original = leg_b.negotiated().must().audio.must();
     let voice = encode_codec_frames(CodecType::Opus, 20);
     test_a.send_audio(voice[0].clone(), 0);
-    let initial = test_b.recv_audio(2000).await.expect("original relay packet");
+    let initial = test_b.recv_audio(2000).await.must();
     assert_eq!(initial.payload_type, Some(original.payload_type));
 
     // A rearm that adds video can wait for its transport even though the
@@ -2349,17 +2371,17 @@ async fn reinvite_with_same_codec_rebuilds_relay_payload_mapping() {
             _ = tokio::task::yield_now() => {}
         }
         test_a.send_audio(voice[0].clone(), 960);
-        let during = test_b.recv_audio(2000).await.expect("relay packet while video is pending");
+        let during = test_b.recv_audio(2000).await.must();
         assert_eq!(during.payload_type, initial.payload_type);
         assert_eq!(during.sequence_number, initial.sequence_number.map(|seq| seq.wrapping_add(1)));
         during
     };
 
     let new_pt = 109;
-    let mut offer = test_b.pc.create_offer().await.unwrap();
-    let audio = offer.media_sections.iter_mut().find(|m| m.kind == rustrtc::MediaKind::Audio).unwrap();
+    let mut offer = test_b.pc.create_offer().await.must();
+    let audio = offer.media_sections.iter_mut().find(|m| m.kind == rustrtc::MediaKind::Audio).must();
     let old_format = original.payload_type.to_string();
-    let format = audio.formats.iter_mut().find(|f| **f == old_format).unwrap();
+    let format = audio.formats.iter_mut().find(|f| **f == old_format).must();
     *format = new_pt.to_string();
     for attr in &mut audio.attributes {
         if matches!(attr.key.as_str(), "rtpmap" | "fmtp" | "rtcp-fb")
@@ -2370,22 +2392,22 @@ async fn reinvite_with_same_codec_rebuilds_relay_payload_mapping() {
             *value = format!("{new_pt} {params}");
         }
     }
-    test_b.pc.set_local_description(offer.clone()).unwrap();
-    let answer = leg_b.answer(&offer.to_sdp_string()).await.unwrap();
-    let audio = leg_b.negotiated().unwrap().audio.unwrap();
+    test_b.pc.set_local_description(offer.clone()).must();
+    let answer = leg_b.answer(&offer.to_sdp_string()).await.must();
+    let audio = leg_b.negotiated().must().audio.must();
     assert_eq!(audio.codec, original.codec);
     assert_eq!(audio.payload_type, new_pt);
     test_b.pc
-        .set_remote_description(SessionDescription::parse(SdpType::Answer, &answer).unwrap())
-        .await.unwrap();
-    bridge.bridge().await.unwrap();
+        .set_remote_description(SessionDescription::parse(SdpType::Answer, &answer).must())
+        .await.must();
+    bridge.bridge().await.must();
 
     test_a.send_audio(voice[0].clone(), 1920);
-    let after = test_b.recv_audio(2000).await.expect("relay packet after re-INVITE");
+    let after = test_b.recv_audio(2000).await.must();
     assert_eq!(after.payload_type, Some(new_pt));
     assert_eq!(after.sequence_number, before.sequence_number.map(|seq| seq.wrapping_add(1)));
     assert_eq!(after.rtp_timestamp.wrapping_sub(before.rtp_timestamp), 960);
-    assert_eq!(after.raw_packet.unwrap().header.ssrc, before.raw_packet.unwrap().header.ssrc);
+    assert_eq!(after.raw_packet.must().header.ssrc, before.raw_packet.must().header.ssrc);
     bridge.close();
 }
 
@@ -2525,24 +2547,24 @@ fn temp_wav_silence(sample_rate: u32, frames: u32) -> String {
         "rtp_canary_{}.wav",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .must()
             .as_nanos()
     ));
     let data_len = frames * 2; // 16-bit mono
-    let mut f = std::fs::File::create(&path).unwrap();
-    f.write_all(b"RIFF").unwrap();
-    f.write_all(&(36 + data_len).to_le_bytes()).unwrap();
-    f.write_all(b"WAVEfmt ").unwrap();
-    f.write_all(&16u32.to_le_bytes()).unwrap();
-    f.write_all(&1u16.to_le_bytes()).unwrap();
-    f.write_all(&1u16.to_le_bytes()).unwrap();
-    f.write_all(&sample_rate.to_le_bytes()).unwrap();
-    f.write_all(&(sample_rate * 2).to_le_bytes()).unwrap();
-    f.write_all(&2u16.to_le_bytes()).unwrap();
-    f.write_all(&16u16.to_le_bytes()).unwrap();
-    f.write_all(b"data").unwrap();
-    f.write_all(&data_len.to_le_bytes()).unwrap();
-    f.write_all(&vec![0u8; data_len as usize]).unwrap();
+    let mut f = std::fs::File::create(&path).must();
+    f.write_all(b"RIFF").must();
+    f.write_all(&(36 + data_len).to_le_bytes()).must();
+    f.write_all(b"WAVEfmt ").must();
+    f.write_all(&16u32.to_le_bytes()).must();
+    f.write_all(&1u16.to_le_bytes()).must();
+    f.write_all(&1u16.to_le_bytes()).must();
+    f.write_all(&sample_rate.to_le_bytes()).must();
+    f.write_all(&(sample_rate * 2).to_le_bytes()).must();
+    f.write_all(&2u16.to_le_bytes()).must();
+    f.write_all(&16u16.to_le_bytes()).must();
+    f.write_all(b"data").must();
+    f.write_all(&data_len.to_le_bytes()).must();
+    f.write_all(&vec![0u8; data_len as usize]).must();
     path.to_string_lossy().to_string()
 }
 
@@ -2583,16 +2605,16 @@ async fn canary_media_resumes_bidirectionally_after_play_file_both() {
     // Baseline: bidirectional media flows before the announcement.
     h.send_and_receive(CodecType::PCMU, 3000)
         .await
-        .expect("A→B must flow before playback");
+        .must();
     h.send_b_to_a_receive(CodecType::PCMU, 3000)
         .await
-        .expect("B→A must flow before playback");
+        .must();
 
     // ~300ms prompt on both legs.
     let wav = temp_wav_silence(8000, 2400);
-    let mut handles = h.mb.play_file_both(&wav, false).await.expect("play both");
-    let ha = handles.pop().expect("leg A handle");
-    let hb = handles.pop().expect("leg B handle");
+    let mut handles = h.mb.play_file_both(&wav, false).await.must();
+    let ha = handles.pop().must();
+    let hb = handles.pop().must();
     assert!(!h.mb.is_bridged(), "play_file_both must tear the route");
 
     // During playback the peers may only see the local (silent) prompt —
@@ -2613,12 +2635,12 @@ async fn canary_media_resumes_bidirectionally_after_play_file_both() {
 
     let ra = tokio::time::timeout(Duration::from_secs(5), ha.done)
         .await
-        .expect("leg A handle must finish")
-        .expect("done channel must resolve");
+        .must()
+        .must();
     let rb = tokio::time::timeout(Duration::from_secs(5), hb.done)
         .await
-        .expect("leg B handle must finish")
-        .expect("done channel must resolve");
+        .must()
+        .must();
     assert!(
         !ra.interrupted && !rb.interrupted,
         "both-leg prompt must run to natural EOF"
@@ -2626,14 +2648,14 @@ async fn canary_media_resumes_bidirectionally_after_play_file_both() {
 
     // What the session layer does on ResumeMedia. Without it (the original
     // bug) this test's final canaries fail.
-    h.mb.resume().await.expect("resume");
+    h.mb.resume().await.must();
 
     h.send_and_receive(CodecType::PCMU, 5000)
         .await
-        .expect("A→B must flow again after resume (no self-heal re-bridge)");
+        .must();
     h.send_b_to_a_receive(CodecType::PCMU, 5000)
         .await
-        .expect("B→A must flow again after resume (no self-heal re-bridge)");
+        .must();
     assert!(h.mb.is_bridged());
 
     h.close();
@@ -2657,35 +2679,35 @@ async fn canary_media_resumes_after_stop_play_loop() {
 
     h.send_and_receive(CodecType::PCMU, 3000)
         .await
-        .expect("A→B must flow before playback");
+        .must();
 
     // Tiny looping prompt on both legs.
     let wav = temp_wav_silence(8000, 160); // 20ms, loops
-    let mut handles = h.mb.play_file_both(&wav, true).await.expect("play both");
-    let ha = handles.pop().expect("leg A handle");
-    let hb = handles.pop().expect("leg B handle");
+    let mut handles = h.mb.play_file_both(&wav, true).await.must();
+    let ha = handles.pop().must();
+    let hb = handles.pop().must();
     assert!(!h.mb.is_bridged());
     tokio::time::sleep(Duration::from_millis(150)).await;
 
-    h.mb.stop_play(LegSide::A).await.expect("stop A");
-    h.mb.stop_play(LegSide::B).await.expect("stop B");
+    h.mb.stop_play(LegSide::A).await.must();
+    h.mb.stop_play(LegSide::B).await.must();
     let ra = tokio::time::timeout(Duration::from_secs(5), ha.done)
         .await
-        .expect("leg A handle must resolve on stop")
-        .expect("done channel must resolve");
+        .must()
+        .must();
     let rb = tokio::time::timeout(Duration::from_secs(5), hb.done)
         .await
-        .expect("leg B handle must resolve on stop")
-        .expect("done channel must resolve");
+        .must()
+        .must();
     assert!(ra.interrupted && rb.interrupted);
 
-    h.mb.resume().await.expect("resume");
+    h.mb.resume().await.must();
     h.send_and_receive(CodecType::PCMU, 5000)
         .await
-        .expect("A→B must flow again after stop+resume");
+        .must();
     h.send_b_to_a_receive(CodecType::PCMU, 5000)
         .await
-        .expect("B→A must flow again after stop+resume");
+        .must();
 
     h.close();
     tokio::time::sleep(Duration::from_millis(80)).await;
@@ -2708,9 +2730,9 @@ async fn canary_media_resumes_after_hold_resume() {
 
     h.send_and_receive(CodecType::PCMU, 3000)
         .await
-        .expect("A→B must flow before hold");
+        .must();
 
-    h.mb.hold(LegSide::A, None).await.expect("hold");
+    h.mb.hold(LegSide::A, None).await.must();
     assert!(!h.mb.is_bridged(), "hold must tear the route");
     // While on hold, test_b may only see near-silence — a loud frame would
     // mean the relay leaked and test_a audio is still being forwarded.
@@ -2721,13 +2743,13 @@ async fn canary_media_resumes_after_hold_resume() {
         );
     }
 
-    h.mb.resume().await.expect("resume");
+    h.mb.resume().await.must();
     h.send_and_receive(CodecType::PCMU, 5000)
         .await
-        .expect("A→B must flow again after unhold");
+        .must();
     h.send_b_to_a_receive(CodecType::PCMU, 5000)
         .await
-        .expect("B→A must flow again after unhold");
+        .must();
 
     h.close();
     tokio::time::sleep(Duration::from_millis(80)).await;
@@ -2817,6 +2839,7 @@ async fn transcode_voiced_duration(
     };
 
     let mut ts = 0u32;
+    let mut next_deadline = tokio::time::Instant::now();
     for i in 0..total_frames {
         sender.send_audio(frames[i % frames.len()].clone(), ts);
         ts = ts.wrapping_add(rate * frame_ms as u32 / 1000);
@@ -2826,7 +2849,11 @@ async fn transcode_voiced_duration(
             while let Some(frame) = receiver.recv_audio(1).await {
                 count_chunk(&frame, &mut voiced_samples);
             }
-            tokio::time::sleep(Duration::from_millis(pace)).await;
+            // Wall-clock anchored pacing: every frame has its own deadline so
+            // a coarse OS timer (Windows ~15.6ms tick) cannot stretch the
+            // 20ms feed cadence and skew the voiced-duration measurement.
+            next_deadline += Duration::from_millis(pace);
+            tokio::time::sleep_until(next_deadline).await;
         }
     }
 
@@ -2963,7 +2990,7 @@ async fn transcode_recording_preserves_both_directions_g729_pcma() {
             .payload
             .get(1)
             .map(|value| value & 0x7f)
-            .expect("captured item must contain an RTP header");
+            .must();
         assert_eq!(
             pt, g729_pt,
             "recorded stream must stay in the recorded leg's codec (G729)"
@@ -3007,7 +3034,7 @@ async fn relay_late_tail_does_not_rewind_paced_hold_clock() {
         fn on_ingress(&self, packet: &RtpPacket, _: std::net::SocketAddr) {
             self.packets
                 .lock()
-                .unwrap()
+                .must()
                 .push((packet.header.clone(), packet.payload.to_vec()));
             self.changed.notify_one();
         }
@@ -3028,7 +3055,7 @@ async fn relay_late_tail_does_not_rewind_paced_hold_clock() {
     h.test_b.pc.add_observer(capture.clone());
     h.bridge_and_accept().await;
     h.assert_relay(true);
-    let leg = h.mb.leg(LegSide::B).unwrap().clone();
+    let leg = h.mb.leg(LegSide::B).must().clone();
     let output_ssrc = leg.outbound_audio_ssrc();
 
     let mut received = Vec::new();
@@ -3040,14 +3067,14 @@ async fn relay_late_tail_does_not_rewind_paced_hold_clock() {
                 vec![tag; 160],
             ))
             .await
-            .unwrap();
+            .must();
         let header = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 if let Some((header, _)) =
                     capture
                         .packets
                         .lock()
-                        .unwrap()
+                        .must()
                         .iter()
                         .find(|(header, payload)| {
                             header.ssrc == output_ssrc && payload == &vec![tag; 160]
@@ -3059,7 +3086,7 @@ async fn relay_late_tail_does_not_rewind_paced_hold_clock() {
             }
         })
         .await
-        .expect("each raw relayed payload reaches the real UDP receiver");
+        .must();
         received.push(header);
     }
     assert_eq!(
@@ -3072,20 +3099,20 @@ async fn relay_late_tail_does_not_rewind_paced_hold_clock() {
         "initial rewrite fix keeps the late packet's real sampling time"
     );
     let high_water = received[1].timestamp;
-    let count_before_hold = capture.packets.lock().unwrap().len();
-    h.mb.unbridge().await.unwrap();
+    let count_before_hold = capture.packets.lock().must().len();
+    h.mb.unbridge().await.must();
     leg.play_media(
-        Box::new(ToneAudioSource::new(660, Duration::from_secs(1), 8000).unwrap()),
+        Box::new(ToneAudioSource::new(660, Duration::from_secs(1), 8000).must()),
         true,
     )
     .await
-    .unwrap();
+    .must();
     let resumed = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if let Some((header, _)) = capture
                 .packets
                 .lock()
-                .unwrap()
+                .must()
                 .iter()
                 .skip(count_before_hold)
                 .find(|(header, _)| header.ssrc == output_ssrc)
@@ -3096,7 +3123,7 @@ async fn relay_late_tail_does_not_rewind_paced_hold_clock() {
         }
     })
     .await
-    .expect("paced hold output reaches the real UDP receiver");
+    .must();
     eprintln!(
         "relay currentTS={high_water} lateTS={} pacedTS={} seq={}->{}",
         received[2].timestamp,
@@ -3201,12 +3228,12 @@ async fn hold_unhold_route_rebuild_keeps_transcoded_audio_intact() {
     // state the rebuilt pipeline inherits. The held leg also plays looping
     // hold music during this window (propagate_hold_to_leg's play_media),
     // so the egress history is relay→silence→media→transcode_peer.
-    h.mb.unbridge().await.expect("unbridge");
-    let held_leg = h.mb.leg(LegSide::A).expect("caller leg").clone();
+    h.mb.unbridge().await.must();
+    let held_leg = h.mb.leg(LegSide::A).must().clone();
     held_leg
         .play_media(Box::new(TestHoldMusicSource { pos: 0 }), true)
         .await
-        .expect("hold music");
+        .must();
     let _hold_ab = transcode_voiced_duration(
         &h.test_a,
         CodecType::G729,
@@ -3227,7 +3254,7 @@ async fn hold_unhold_route_rebuild_keeps_transcoded_audio_intact() {
         Some(20),
     )
     .await;
-    held_leg.stop_playback().await.expect("stop hold music");
+    held_leg.stop_playback().await.must();
 
     // Resume: the session re-arms the route — fresh decoders attach to both
     // mid-stream flows.
@@ -3288,7 +3315,7 @@ async fn hold_unhold_rebuild_webrtc_leg_keeps_transcoded_audio_intact() {
     .await;
     assert_voiced_duration_preserved(1000, fed_ba, "baseline B→A PCMA→G729 (webrtc)");
 
-    h.mb.unbridge().await.expect("unbridge");
+    h.mb.unbridge().await.must();
     let _hold_ba = transcode_voiced_duration(
         &h.test_b,
         CodecType::PCMA,
@@ -3337,7 +3364,7 @@ async fn repeated_hold_unhold_cycles_keep_transcoded_audio_intact() {
     h.bridge_and_accept().await;
 
     for cycle in 0..2 {
-        h.mb.unbridge().await.expect("unbridge");
+        h.mb.unbridge().await.must();
         let _hold = transcode_voiced_duration(
             &h.test_a,
             CodecType::G729,
@@ -3451,7 +3478,7 @@ async fn jittered_frame_arrival_keeps_transcode_output_gap_free() {
         let mut previous_sequence: Option<u16> = None;
         while let Ok(received) = timeout_at(receive_until, h.test_a.recv_audio(50)).await {
             let Some(frame) = received else { continue };
-            let sequence = frame.sequence_number.expect("RTP audio sequence number");
+            let sequence = frame.sequence_number.must();
             if let Some(previous) = previous_sequence.replace(sequence) {
                 assert_eq!(sequence, previous.wrapping_add(1), "RTP audio packet gap");
             }
@@ -3474,8 +3501,8 @@ async fn jittered_frame_arrival_keeps_transcode_output_gap_free() {
 
     // The drain catches buffered tone after the last send. Count gaps only
     // inside the tone, and check its recovered duration independently.
-    let first = has_tone.iter().position(|&tone| tone).expect("received tone");
-    let last = has_tone.iter().rposition(|&tone| tone).unwrap();
+    let first = has_tone.iter().position(|&tone| tone).must();
+    let last = has_tone.iter().rposition(|&tone| tone).must();
     let active = &has_tone[first..=last];
     let tone_frames = active.iter().filter(|&&tone| tone).count();
     let expected_tone_frames = packet_count * (packet_ms / codec_frame_ms) as usize;
@@ -3501,7 +3528,7 @@ async fn video_feedback_translates_nack_gaps_and_keyframe_targets() {
         TransportMode::Rtp, TransportMode::Rtp, h264_caps(96), h264_caps(110),
     ).await;
     let video_sender = |pc: &PeerConnection| pc.get_transceivers().into_iter()
-        .find(|t| t.kind() == rustrtc::MediaKind::Video).unwrap().sender().unwrap();
+        .find(|t| t.kind() == rustrtc::MediaKind::Video).must().sender().must();
     let upstream = video_sender(&h.test_a.pc);
     let downstream = video_sender(&h.test_b.pc);
     let mut feedback = upstream.subscribe_rtcp();
@@ -3511,16 +3538,16 @@ async fn video_feedback_translates_nack_gaps_and_keyframe_targets() {
     for (ssrc, seq) in [(u32::MAX, 9), (upstream.ssrc(), 10), (upstream.ssrc(), 12)] {
         let mut header = RtpHeader::new(96, seq, 9000 + u32::from(seq - 9) * 3600, ssrc);
         header.marker = true;
-        upstream.transport().unwrap().send_rtp(
+        upstream.transport().must().send_rtp(
             RtpPacket::new(header, vec![0x65, 1, 2, 3]),
-        ).await.unwrap();
-        let frame = h.test_b.recv_video(2000).await.expect("relayed video");
+        ).await.must();
+        let frame = h.test_b.recv_video(2000).await.must();
         received.push(frame);
     }
-    let first = received[1].raw_packet.as_ref().unwrap().header.clone();
-    let last = received[2].raw_packet.as_ref().unwrap().header.clone();
+    let first = received[1].raw_packet.as_ref().must().header.clone();
+    let last = received[2].raw_packet.as_ref().must().header.clone();
     assert_eq!(last.sequence_number, first.sequence_number.wrapping_add(2));
-    downstream.transport().unwrap().send_rtcp(&[
+    downstream.transport().must().send_rtcp(&[
         RtcpPacket::GenericNack(GenericNack {
             sender_ssrc: downstream.ssrc(), media_ssrc: first.ssrc,
             lost_packets: vec![first.sequence_number.wrapping_add(1), last.sequence_number.wrapping_add(1000)],
@@ -3532,11 +3559,11 @@ async fn video_feedback_translates_nack_gaps_and_keyframe_targets() {
             sender_ssrc: downstream.ssrc(),
             requests: vec![FirRequest { ssrc: first.ssrc, sequence_number: 55 }],
         }),
-    ]).await.unwrap();
+    ]).await.must();
     let mut seen = [false; 3];
     tokio::time::timeout(Duration::from_secs(2), async {
         while seen != [true; 3] {
-            match feedback.recv().await.unwrap() {
+            match feedback.recv().await.must() {
                 RtcpPacket::GenericNack(nack) => {
                     assert_eq!(nack.media_ssrc, upstream.ssrc());
                     assert_eq!(nack.lost_packets, vec![11], "lost upstream packet must be reverse-mapped; unknown numbers omitted");
@@ -3555,7 +3582,7 @@ async fn video_feedback_translates_nack_gaps_and_keyframe_targets() {
                 _ => {}
             }
         }
-    }).await.expect("translated feedback reaches original producer");
+    }).await.must();
     h.close();
 }
 
@@ -3602,19 +3629,19 @@ async fn video_relay_translates_rtx_repairs_between_negotiated_streams() {
                 pc.get_transceivers()
                     .into_iter()
                     .find(|transceiver| transceiver.kind() == rustrtc::MediaKind::Video)
-                    .unwrap()
+                    .must()
             };
             let source_video = video(&source.pc);
-            let source_sender = source_video.sender().unwrap();
-            let target_sender = video(&target.pc).sender().unwrap();
-            let source_transport = source_sender.transport().unwrap();
-            let target_transport = target_sender.transport().unwrap();
-            let target_leg = h.mb.leg(target_side).unwrap();
+            let source_sender = source_video.sender().must();
+            let target_sender = video(&target.pc).sender().must();
+            let source_transport = source_sender.transport().must();
+            let target_transport = target_sender.transport().must();
+            let target_leg = h.mb.leg(target_side).must();
             let target_video = video(target_leg.pc());
-            let target_primary_ssrc = target_video.sender().unwrap().ssrc();
-            let target_rtx_ssrc = target_video.sender_rtx_ssrc().unwrap();
+            let target_primary_ssrc = target_video.sender().must().ssrc();
+            let target_rtx_ssrc = target_video.sender_rtx_ssrc().must();
             let source_rtx = RtxSenderConfig {
-                rtx_ssrc: source_video.sender_rtx_ssrc().unwrap(),
+                rtx_ssrc: source_video.sender_rtx_ssrc().must(),
                 rtx_payload_type: src_rtx_pt,
             };
             let (capture, mut received) = mpsc::unbounded_channel();
@@ -3636,11 +3663,11 @@ async fn video_relay_translates_rtx_repairs_between_negotiated_streams() {
                 RtpPacket::new(header, vec![0x65, 1, 2, seq as u8])
             };
             for seq in [100, 102, 104] {
-                source_transport.send_rtp(packet(seq)).await.unwrap();
+                source_transport.send_rtp(packet(seq)).await.must();
                 let received = tokio::time::timeout(Duration::from_secs(2), received.recv())
                     .await
-                    .expect("primary crosses the relay")
-                    .unwrap();
+                    .must()
+                    .must();
                 assert_eq!(received.header.payload_type, dst_pt);
                 assert_eq!(received.header.ssrc, target_primary_ssrc);
                 primary.push(received.header);
@@ -3655,10 +3682,10 @@ async fn video_relay_translates_rtx_repairs_between_negotiated_streams() {
                     lost_packets: vec![start.wrapping_add(1), start.wrapping_add(3)],
                 })])
                 .await
-                .unwrap();
+                .must();
             tokio::time::timeout(Duration::from_secs(2), async {
                 loop {
-                    if let RtcpPacket::GenericNack(nack) = upstream_feedback.recv().await.unwrap()
+                    if let RtcpPacket::GenericNack(nack) = upstream_feedback.recv().await.must()
                         && nack.lost_packets == [101, 103]
                     {
                         assert_eq!(nack.media_ssrc, source_sender.ssrc());
@@ -3667,16 +3694,16 @@ async fn video_relay_translates_rtx_repairs_between_negotiated_streams() {
                 }
             })
             .await
-            .expect("NACK is translated into the original sequence space");
+            .must();
 
             let mut repair_sequences = Vec::new();
             for (original, repair_seq) in [(101, 50), (103, 53)] {
                 let repair = wrap_rtx_packet(&packet(original), &source_rtx, repair_seq);
-                source_transport.send_rtp(repair).await.unwrap();
+                source_transport.send_rtp(repair).await.must();
                 let received = tokio::time::timeout(Duration::from_secs(2), received.recv())
                     .await
-                    .expect("RTX crosses the relay")
-                    .unwrap();
+                    .must()
+                    .must();
                 assert_eq!(received.header.payload_type, dst_rtx_pt);
                 assert_eq!(received.header.ssrc, target_rtx_ssrc);
                 assert_eq!(
@@ -3692,11 +3719,11 @@ async fn video_relay_translates_rtx_repairs_between_negotiated_streams() {
                 repair_sequences.push(received.header.sequence_number);
             }
             assert_eq!(repair_sequences[1], repair_sequences[0].wrapping_add(1));
-            source_transport.send_rtp(packet(105)).await.unwrap();
+            source_transport.send_rtp(packet(105)).await.must();
             let next = tokio::time::timeout(Duration::from_secs(2), received.recv())
                 .await
-                .expect("primary relay remains active after RTX")
-                .unwrap();
+                .must()
+                .must();
             assert_eq!(next.header.sequence_number, start.wrapping_add(5));
             assert_eq!(next.header.timestamp, primary[0].timestamp.wrapping_add(5 * 3_600));
         }
@@ -3726,8 +3753,8 @@ async fn transcode_g729_dtx_and_cn_do_not_spoof_dtmf_or_leak_cng() {
     let caps_for = |audio: &CodecInfo| {
         let mut caps = rustrtc::config::MediaCapabilities::default();
         caps.audio = vec![
-            audio.to_audio_capability().unwrap(),
-            dtmf.to_audio_capability().unwrap(),
+            audio.to_audio_capability().must(),
+            dtmf.to_audio_capability().must(),
         ];
         caps
     };
@@ -3747,7 +3774,7 @@ async fn transcode_g729_dtx_and_cn_do_not_spoof_dtmf_or_leak_cng() {
         None,
         None,
     )
-    .unwrap();
+    .must();
     let leg_b = LegInner::from_rtc_config(
         "b",
         cfg_b,
@@ -3757,7 +3784,7 @@ async fn transcode_g729_dtx_and_cn_do_not_spoof_dtmf_or_leak_cng() {
         None,
         None,
     )
-    .unwrap();
+    .must();
 
     let test_a = TestPeer::with_caps(TransportMode::Rtp, g729.clone(), caps_for(&g729));
     let test_b = TestPeer::with_caps(TransportMode::Rtp, pcmu.clone(), caps_for(&pcmu));
@@ -3769,7 +3796,7 @@ async fn transcode_g729_dtx_and_cn_do_not_spoof_dtmf_or_leak_cng() {
     mb.replace_leg(LegSide::B, leg_b).await;
     mb.accept(LegSide::A).await;
     mb.accept(LegSide::B).await;
-    assert!(!mb.leg(LegSide::B).unwrap().egress_is_relay());
+    assert!(!mb.leg(LegSide::B).must().egress_is_relay());
 
     let pcmu_silence: Vec<u8> = audio_codec::create_encoder(CodecType::PCMU).encode(&vec![0i16; 160]);
     let tone: Vec<i16> = (0..160)
@@ -3786,14 +3813,14 @@ async fn transcode_g729_dtx_and_cn_do_not_spoof_dtmf_or_leak_cng() {
         .into_iter()
         .find(|t| t.kind() == rustrtc::MediaKind::Audio)
         .and_then(|t| t.sender())
-        .unwrap()
+        .must()
         .ssrc();
     let send_raw = |pt: u8, seq: u16, ts: u32, payload: Vec<u8>| {
         let pc = test_a.pc.clone();
         async move {
             pc.send_raw_rtp(RtpPacket::new(RtpHeader::new(pt, seq, ts, ssrc), payload))
                 .await
-                .unwrap();
+                .must();
         }
     };
 
@@ -3872,7 +3899,7 @@ async fn relay_mismatched_voice_pt_preserves_pt13_cn_and_same_pt_dtmf() {
         fn on_ingress(&self, packet: &RtpPacket, _src: std::net::SocketAddr) {
             self.0
                 .lock()
-                .unwrap()
+                .must()
                 .push((packet.header.payload_type, packet.payload.to_vec()));
         }
     }
@@ -3901,8 +3928,8 @@ async fn relay_mismatched_voice_pt_preserves_pt13_cn_and_same_pt_dtmf() {
     let caps_for = |audio: &CodecInfo| {
         let mut caps = rustrtc::config::MediaCapabilities::default();
         caps.audio = vec![
-            audio.to_audio_capability().unwrap(),
-            dtmf.to_audio_capability().unwrap(),
+            audio.to_audio_capability().must(),
+            dtmf.to_audio_capability().must(),
         ];
         caps
     };
@@ -3912,8 +3939,8 @@ async fn relay_mismatched_voice_pt_preserves_pt13_cn_and_same_pt_dtmf() {
     let mut cfg_b = rtc_config(TransportMode::Rtp, &opus_b);
     cfg_b.media_capabilities = Some(caps_for(&opus_b));
 
-    let leg_a = LegInner::from_rtc_config("a", cfg_a, vec![opus_a.clone(), dtmf.clone()], false, -35.0, None, None).unwrap();
-    let leg_b = LegInner::from_rtc_config("b", cfg_b, vec![opus_b.clone(), dtmf.clone()], false, -35.0, None, None).unwrap();
+    let leg_a = LegInner::from_rtc_config("a", cfg_a, vec![opus_a.clone(), dtmf.clone()], false, -35.0, None, None).must();
+    let leg_b = LegInner::from_rtc_config("b", cfg_b, vec![opus_b.clone(), dtmf.clone()], false, -35.0, None, None).must();
     let test_a = TestPeer::with_caps(TransportMode::Rtp, opus_a.clone(), caps_for(&opus_a));
     let test_b = TestPeer::with_caps(TransportMode::Rtp, opus_b.clone(), caps_for(&opus_b));
     let capture_b = std::sync::Arc::new(WireCapture::default());
@@ -3927,7 +3954,7 @@ async fn relay_mismatched_voice_pt_preserves_pt13_cn_and_same_pt_dtmf() {
     mb.replace_leg(LegSide::B, leg_b).await;
     mb.accept(LegSide::A).await;
     mb.accept(LegSide::B).await;
-    assert!(mb.leg(LegSide::B).unwrap().egress_is_relay());
+    assert!(mb.leg(LegSide::B).must().egress_is_relay());
 
     let ssrc = test_a
         .pc
@@ -3935,7 +3962,7 @@ async fn relay_mismatched_voice_pt_preserves_pt13_cn_and_same_pt_dtmf() {
         .into_iter()
         .find(|t| t.kind() == rustrtc::MediaKind::Audio)
         .and_then(|t| t.sender())
-        .unwrap()
+        .must()
         .ssrc();
     let speech = audio_codec::create_encoder(CodecType::Opus).encode(&vec![1000i16; 960]);
     let dtx_marker = vec![0xF8];
@@ -3952,18 +3979,18 @@ async fn relay_mismatched_voice_pt_preserves_pt13_cn_and_same_pt_dtmf() {
             .pc
             .send_raw_rtp(RtpPacket::new(RtpHeader::new(pt, seq, ts, ssrc), payload))
             .await
-            .unwrap();
+            .must();
     }
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
-        if capture_b.0.lock().unwrap().len() >= 4 || tokio::time::Instant::now() >= deadline {
+        if capture_b.0.lock().must().len() >= 4 || tokio::time::Instant::now() >= deadline {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    let received = capture_b.0.lock().unwrap().clone();
+    let received = capture_b.0.lock().must().clone();
     assert!(
         received.contains(&(96, speech)),
         "Opus speech PT 111 must rewrite to PT 96; got {:?}",
@@ -4014,7 +4041,7 @@ async fn g729_annexb_mismatch_transcodes_and_strips_sid_while_matching_relays() 
     };
     let mk_leg_and_peer = |name: &str, codec: &CodecInfo| {
         let cfg = rtc_config(TransportMode::Rtp, codec);
-        let leg = LegInner::from_rtc_config(name, cfg, vec![codec.clone()], false, -35.0, None, None).unwrap();
+        let leg = LegInner::from_rtc_config(name, cfg, vec![codec.clone()], false, -35.0, None, None).must();
         let peer = TestPeer::new(TransportMode::Rtp, codec.clone());
         (leg, peer)
     };
@@ -4031,7 +4058,7 @@ async fn g729_annexb_mismatch_transcodes_and_strips_sid_while_matching_relays() 
         mb.accept(LegSide::A).await;
         mb.accept(LegSide::B).await;
         assert!(
-            mb.leg(LegSide::B).unwrap().egress_is_relay(),
+            mb.leg(LegSide::B).must().egress_is_relay(),
             "matching G.729 annexb=no on both legs must stay on pure relay"
         );
         mb.close();
@@ -4050,7 +4077,7 @@ async fn g729_annexb_mismatch_transcodes_and_strips_sid_while_matching_relays() 
     mb.accept(LegSide::A).await;
     mb.accept(LegSide::B).await;
     assert!(
-        !mb.leg(LegSide::B).unwrap().egress_is_relay(),
+        !mb.leg(LegSide::B).must().egress_is_relay(),
         "G.729 annexb=yes vs annexb=no must fall back to transcoding"
     );
 
@@ -4060,7 +4087,7 @@ async fn g729_annexb_mismatch_transcodes_and_strips_sid_while_matching_relays() 
         .into_iter()
         .find(|t| t.kind() == rustrtc::MediaKind::Audio)
         .and_then(|t| t.sender())
-        .unwrap()
+        .must()
         .ssrc();
     let mut enc = audio_codec::create_encoder(CodecType::G729);
     let tone: Vec<i16> = (0..160)
@@ -4081,7 +4108,7 @@ async fn g729_annexb_mismatch_transcodes_and_strips_sid_while_matching_relays() 
             .pc
             .send_raw_rtp(RtpPacket::new(RtpHeader::new(18, seq, ts, ssrc), payload))
             .await
-            .unwrap();
+            .must();
     }
 
     let mut received_frames = 0usize;
@@ -4127,24 +4154,24 @@ async fn single_side_prompt_excludes_peer_audio_and_keeps_reverse_relay() {
         );
         let playback = if phase == 1 {
             Some(h.mb.play_side_only(LegSide::A, Box::new(TestHoldMusicSource { pos: 0 }), true)
-                .await.unwrap())
+                .await.must())
         } else {
             None
         };
-        h.test_b.pc.send_raw_rtp(speech(222, tag)).await.unwrap();
+        h.test_b.pc.send_raw_rtp(speech(222, tag)).await.must();
         if playback.is_some() {
             // All packets routed to this audio output must yield to the prompt,
             // including an alternate PT arriving on the same RTP socket.
             let mut alternate = speech(222, tag);
             alternate.header.payload_type = 8;
             alternate.header.sequence_number += 1;
-            h.test_b.pc.send_raw_rtp(alternate).await.unwrap();
+            h.test_b.pc.send_raw_rtp(alternate).await.must();
         }
-        h.test_a.pc.send_raw_rtp(speech(111, tag + 100)).await.unwrap();
+        h.test_a.pc.send_raw_rtp(speech(111, tag + 100)).await.must();
         if let Some(playback) = playback {
             // Capture several prompt packets, and reject any fresh microphone
             // packet mixed into their SSRC.
-            let local_ssrc = h.mb.leg(LegSide::A).unwrap().outbound_audio_ssrc();
+            let local_ssrc = h.mb.leg(LegSide::A).must().outbound_audio_ssrc();
             for _ in 0..4 {
                 let packet = next_wire_packet(&mut caller, |p| p.header.ssrc == local_ssrc).await;
                 assert_ne!(packet.payload.as_ref(), &[tag; 160], "callee speech leaked into caller prompt");
@@ -4152,13 +4179,13 @@ async fn single_side_prompt_excludes_peer_audio_and_keeps_reverse_relay() {
                 last_prompt = Some(packet.header);
             }
             next_wire_packet(&mut callee, |p| p.payload.as_ref() == [tag + 100; 160]).await;
-            h.mb.stop_play(LegSide::A).await.unwrap();
-            assert!(playback.done.await.unwrap().interrupted);
-            h.mb.resume().await.unwrap();
+            h.mb.stop_play(LegSide::A).await.must();
+            assert!(playback.done.await.must().interrupted);
+            h.mb.resume().await.must();
         } else {
             let resumed = tokio::time::timeout(Duration::from_secs(2), async {
                 loop {
-                    let packet = caller.recv().await.expect("caller remains connected");
+                    let packet = caller.recv().await.must();
                     if packet.payload.as_ref() == [tag; 160] {
                         break packet;
                     }
@@ -4177,22 +4204,22 @@ async fn single_side_prompt_excludes_peer_audio_and_keeps_reverse_relay() {
     }
     // On a held call a second prompt must leave the first listener's
     // existing music running. The 500 Hz source repeats every 16 samples.
-    let held = h.mb.play_side_only(LegSide::B, Box::new(TestHoldMusicSource { pos: 0 }), true).await.unwrap();
+    let held = h.mb.play_side_only(LegSide::B, Box::new(TestHoldMusicSource { pos: 0 }), true).await.must();
     let music = next_wire_packet(&mut callee, |p| p.payload.windows(2).any(|w| w[0] != w[1])).await.payload;
-    let tone = rustpbx_media::audio_source::ToneAudioSource::new(880, Duration::from_secs(1), 8000).unwrap();
-    let _prompt = h.mb.play_side_only(LegSide::A, Box::new(tone), true).await.unwrap();
+    let tone = rustpbx_media::audio_source::ToneAudioSource::new(880, Duration::from_secs(1), 8000).must();
+    let _prompt = h.mb.play_side_only(LegSide::A, Box::new(tone), true).await.must();
     next_wire_packet(&mut caller, |p| p.payload != music && p.payload.windows(2).any(|w| w[0] != w[1])).await;
     for _ in 0..3 {
-        let next = callee.recv().await.expect("MOH continues while the other leg plays");
+        let next = callee.recv().await.must();
         assert_eq!(next.payload, music);
     }
-    h.mb.stop_play(LegSide::B).await.unwrap();
-    assert!(held.done.await.unwrap().interrupted);
+    h.mb.stop_play(LegSide::B).await.must();
+    assert!(held.done.await.must().interrupted);
 
     let mut prompt_recorded = false;
     let mut mic_recorded = false;
     while let Ok(item) = recorded.try_recv() {
-        let rtp = RtpPacket::parse(&item.payload).expect("recording contains the wire packet");
+        let rtp = RtpPacket::parse(&item.payload).must();
         if item.leg == Some(1) {
             assert_ne!(rtp.payload.as_ref(), &[0x23; 160], "recording leaked suppressed speech");
             prompt_recorded |= rtp.payload.windows(2).any(|w| w[0] != w[1]);
@@ -4218,18 +4245,18 @@ async fn single_side_prompt_keeps_ivr_digits_local_and_reverse_digits_live() {
     bridge.replace_leg(LegSide::B, b).await;
     bridge.accept(LegSide::A).await;
     bridge.accept(LegSide::B).await;
-    let _playback = bridge.play_side_only(LegSide::A, Box::new(TestHoldMusicSource { pos: 0 }), true).await.unwrap();
+    let _playback = bridge.play_side_only(LegSide::A, Box::new(TestHoldMusicSource { pos: 0 }), true).await.must();
     let mut digits = bridge.dtmf_bus();
     for (peer, pt, digit) in [(&bob, 110, 7), (&alice, 101, 4)] {
         let packet = RtpPacket::new(RtpHeader::new(pt, 500, 8000, 1234), vec![digit, 0x80, 0, 160]);
-        peer.pc.send_raw_rtp(packet).await.unwrap();
+        peer.pc.send_raw_rtp(packet).await.must();
     }
     tokio::time::timeout(Duration::from_secs(2), async {
-        while digits.recv().await.unwrap().0.as_str() != "callee" {}
-    }).await.expect("the suppressed event remains available to the local IVR");
+        while digits.recv().await.must().0.as_str() != "callee" {}
+    }).await.must();
     next_wire_packet(&mut callee, |p| p.header.payload_type == 110 && p.payload[0] == 4).await;
     for _ in 0..4 {
-        let packet = tokio::time::timeout(Duration::from_secs(2), caller.recv()).await.unwrap().unwrap();
+        let packet = tokio::time::timeout(Duration::from_secs(2), caller.recv()).await.must().must();
         assert_ne!(packet.header.payload_type, 101, "remote telephone-event leaked into prompt");
     }
     bridge.close();
@@ -4258,14 +4285,14 @@ async fn next_wire_packet(
 ) -> rustrtc::rtp::RtpPacket {
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let packet = rx.recv().await.expect("receiver still open");
+            let packet = rx.recv().await.must();
             if predicate(&packet) {
                 return packet;
             }
         }
     })
     .await
-    .expect("expected RTP packet at receiving peer")
+    .must()
 }
 
 async fn assert_wire_nack(
@@ -4279,14 +4306,14 @@ async fn assert_wire_nack(
     use std::collections::BTreeMap;
     sender
         .transport()
-        .unwrap()
+        .must()
         .send_rtcp(&[RtcpPacket::GenericNack(GenericNack {
             sender_ssrc: sender.ssrc(),
             media_ssrc,
             lost_packets,
         })])
         .await
-        .unwrap();
+        .must();
     let expected: BTreeMap<_, _> = expected
         .iter()
         .map(|(ssrc, pids)| (*ssrc, pids.to_vec()))
@@ -4294,7 +4321,7 @@ async fn assert_wire_nack(
     let received = tokio::time::timeout(Duration::from_secs(2), async {
         let mut received = BTreeMap::new();
         while received.len() < expected.len() {
-            for packet in rx.recv().await.expect("upstream peer open") {
+            for packet in rx.recv().await.must() {
                 if let RtcpPacket::GenericNack(mut nack) = packet {
                     assert_eq!(nack.sender_ssrc, sender.ssrc());
                     nack.lost_packets.sort_unstable();
@@ -4309,7 +4336,7 @@ async fn assert_wire_nack(
         received
     })
     .await
-    .expect("expected feedback on the source media transport");
+    .must();
     assert_eq!(received, expected);
 }
 
@@ -4331,15 +4358,15 @@ async fn audio_relay_preserves_sequence_gaps_and_translates_nacks_by_source() {
     let mut rx = observe_wire_packets(&h.test_b);
     let input_transport = h.test_a.pc.get_transceivers()[0]
         .sender()
-        .unwrap()
+        .must()
         .transport()
-        .unwrap();
-    let feedback_sender = h.test_b.pc.get_transceivers()[0].sender().unwrap();
+        .must();
+    let feedback_sender = h.test_b.pc.get_transceivers()[0].sender().must();
     let (rtcp_tx, mut feedback_rx) = mpsc::channel(16);
     input_transport.register_rtcp_listener(rtcp_tx);
     h.bridge_and_accept().await;
     h.assert_relay(true);
-    let destination_ssrc = h.mb.leg(LegSide::B).unwrap().outbound_audio_ssrc();
+    let destination_ssrc = h.mb.leg(LegSide::B).must().outbound_audio_ssrc();
     let first_ssrc = 22222;
     let second_ssrc = 11111;
     let mut received = Vec::new();
@@ -4357,7 +4384,7 @@ async fn audio_relay_preserves_sequence_gaps_and_translates_nacks_by_source() {
                 vec![0x55; 20],
             ))
             .await
-            .unwrap();
+            .must();
         let header = next_wire_packet(&mut rx, |p| p.payload.as_ref() == [0x55; 20])
             .await
             .header;
@@ -4400,7 +4427,7 @@ async fn audio_relay_preserves_sequence_gaps_and_translates_nacks_by_source() {
                 vec![tag; 20],
             ))
             .await
-            .unwrap();
+            .must();
         let repair = next_wire_packet(&mut rx, |p| p.payload.as_ref() == [tag; 20]).await;
         assert_eq!(repair.header.ssrc, destination_ssrc);
         assert_eq!(repair.header.sequence_number, base.wrapping_add(delta));
@@ -4410,9 +4437,9 @@ async fn audio_relay_preserves_sequence_gaps_and_translates_nacks_by_source() {
     // numbers nor intervening local playback belong to this new source.
     h.mb.play(LegSide::B, Box::new(TestBeep::new(8000)), true)
         .await
-        .unwrap();
+        .must();
     let local = next_wire_packet(&mut rx, |p| p.header.ssrc == destination_ssrc).await;
-    h.mb.resume().await.unwrap();
+    h.mb.resume().await.must();
     h.test_a
         .pc
         .send_raw_rtp(RtpPacket::new(
@@ -4420,7 +4447,7 @@ async fn audio_relay_preserves_sequence_gaps_and_translates_nacks_by_source() {
             vec![0x6a; 20],
         ))
         .await
-        .unwrap();
+        .must();
     let fresh = next_wire_packet(&mut rx, |p| p.payload.as_ref() == [0x6a; 20]).await;
     assert_wire_nack(
         &feedback_sender,
@@ -4448,8 +4475,8 @@ fn audio_event_peer(id: &str, audio_pt: u8, dtmf_pt: u8) -> (rustpbx_media::leg:
         fmtp: None,
     };
     let mut config = rtc_config(TransportMode::Rtp, &audio);
-    let mut caps = config.media_capabilities.take().unwrap();
-    caps.audio.push(event.to_audio_capability().unwrap());
+    let mut caps = config.media_capabilities.take().must();
+    caps.audio.push(event.to_audio_capability().must());
     config.media_capabilities = Some(caps.clone());
     let leg = LegInner::from_rtc_config(
         id,
@@ -4460,7 +4487,7 @@ fn audio_event_peer(id: &str, audio_pt: u8, dtmf_pt: u8) -> (rustpbx_media::leg:
         None,
         None,
     )
-    .unwrap();
+    .must();
     (leg, TestPeer::with_caps(TransportMode::Rtp, audio, caps))
 }
 
@@ -4504,7 +4531,7 @@ async fn remapping_audio_payload_type_preserves_negotiated_dtmf_and_its_sequence
                     payload.clone(),
                 ))
                 .await
-                .unwrap();
+                .must();
             let packet =
                 next_wire_packet(&mut rx, |p| p.payload.as_ref() == payload.as_slice()).await;
             assert_eq!(
@@ -4518,15 +4545,15 @@ async fn remapping_audio_payload_type_preserves_negotiated_dtmf_and_its_sequence
             assert_eq!(packet.header.sequence_number.wrapping_sub(s0), i as u16);
             assert_eq!(packet.header.timestamp.wrapping_sub(t0), ts - 10000);
         }
-        let (s0, t0) = origin.unwrap();
+        let (s0, t0) = origin.must();
         let (rtcp_tx, mut rtcp_rx) = tokio::sync::mpsc::channel(16);
         alice.pc.get_transceivers()[0]
             .sender()
-            .unwrap()
+            .must()
             .transport()
-            .unwrap()
+            .must()
             .register_rtcp_listener(rtcp_tx);
-        bridge.send_dtmf(LegSide::B, "7").await.unwrap();
+        bridge.send_dtmf(LegSide::B, "7").await.must();
         let mut event_timestamp = None;
         for delta in [4, 5] {
             let event =
@@ -4555,12 +4582,12 @@ async fn remapping_audio_payload_type_preserves_negotiated_dtmf_and_its_sequence
                 vec![0x66; 20],
             ))
             .await
-            .unwrap();
+            .must();
         let resumed = next_wire_packet(&mut rx, |p| p.payload.as_ref() == [0x66; 20]).await;
         // A local control packet ends the current peer run in the vendor timeline.
         // Resume at the next outbound number without inferring loss across runs.
         assert_eq!(resumed.header.sequence_number, s0.wrapping_add(6));
-        let feedback_sender = bob.pc.get_transceivers()[0].sender().unwrap();
+        let feedback_sender = bob.pc.get_transceivers()[0].sender().must();
         assert_wire_nack(
             &feedback_sender,
             dest_ssrc,
@@ -4578,8 +4605,8 @@ async fn remapping_audio_payload_type_preserves_negotiated_dtmf_and_its_sequence
                 "a=rtpmap:97 G729/8000\r\na=rtpmap:113 telephone-event/8000\r\n"
             ))
             .await
-            .unwrap();
-        bridge.bridge().await.unwrap();
+            .must();
+        bridge.bridge().await.must();
         let mut first_seq = None;
         for (pt, seq, tag, delta) in [(97, 400, 0x41, 0), (97, 402, 0x42, 2), (113, 403, 4, 3)] {
             let payload = if pt == 113 {
@@ -4594,7 +4621,7 @@ async fn remapping_audio_payload_type_preserves_negotiated_dtmf_and_its_sequence
                     payload.clone(),
                 ))
                 .await
-                .unwrap();
+                .must();
             let packet =
                 next_wire_packet(&mut rx, |p| p.payload.as_ref() == payload.as_slice()).await;
             assert_eq!(
@@ -4629,13 +4656,13 @@ async fn video_nack_uses_the_source_video_transport_and_original_packet_number()
                 .get_transceivers()
                 .into_iter()
                 .find(|t| t.kind() == rustrtc::MediaKind::Video)
-                .unwrap()
+                .must()
                 .sender()
-                .unwrap()
+                .must()
         };
         let src = video_sender(&h.test_a);
         let dst = video_sender(&h.test_b);
-        let source_transport = src.transport().unwrap();
+        let source_transport = src.transport().must();
         let (feedback_tx, mut feedback_rx) = mpsc::channel(16);
         source_transport.register_rtcp_listener(feedback_tx);
         let mut wire = observe_wire_packets(&h.test_b);
@@ -4644,7 +4671,7 @@ async fn video_nack_uses_the_source_video_transport_and_original_packet_number()
             let mut packet =
                 RtpPacket::new(RtpHeader::new(96, seq, ts, src.ssrc()), vec![0x10, tag]);
             packet.header.marker = true;
-            source_transport.send_rtp(packet).await.unwrap();
+            source_transport.send_rtp(packet).await.must();
             let received = next_wire_packet(&mut wire, |p| p.payload.as_ref() == [0x10, tag]).await;
             assert_eq!(received.header.payload_type, 97);
             outgoing.push(received.header);
@@ -4668,7 +4695,7 @@ async fn video_nack_uses_the_source_video_transport_and_original_packet_number()
             let mut retry =
                 RtpPacket::new(RtpHeader::new(96, 108, 93000, src.ssrc()), vec![0x10, 0x22]);
             retry.header.marker = true;
-            source_transport.send_rtp(retry).await.unwrap();
+            source_transport.send_rtp(retry).await.must();
             let repaired =
                 next_wire_packet(&mut wire, |p| p.payload.as_ref() == [0x10, 0x22]).await;
             assert_eq!(repaired.header, outgoing[1]);

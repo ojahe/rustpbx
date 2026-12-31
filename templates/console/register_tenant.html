@@ -1,0 +1,93 @@
+{% extends "console/auth_layout.html" %}
+
+{% block title %}Register a tenant · {{site_name|default('RustPBX')}}{% endblock %}
+
+{% block content %}
+<section class="flex items-center justify-center py-16 px-4">
+    <div class="w-full max-w-2xl overflow-hidden rounded-2xl bg-white/90 shadow-xl ring-1 ring-black/5 backdrop-blur">
+        <div class="grid gap-0 md:grid-cols-2">
+            <div class="hidden bg-gradient-to-br from-sky-500 via-blue-500 to-indigo-500 p-8 text-white md:block">
+                <h2 class="text-2xl font-semibold">Register your organisation</h2>
+                <p class="mt-4 text-sm text-sky-50/90">
+                    Create a dedicated tenant with its own extensions, trunks, routing rules and users.
+                    A platform administrator reviews every request before the tenant is activated.
+                </p>
+                <ul class="mt-6 space-y-3 text-sm text-sky-50/90">
+                    <li>1. Submit your organisation and administrator account.</li>
+                    <li>2. Platform administrator reviews the request.</li>
+                    <li>3. Sign in and manage only your own tenant data.</li>
+                </ul>
+            </div>
+            <div class="space-y-6 p-8">
+                <div>
+                    <h1 class="text-2xl font-semibold text-slate-900">Tenant registration</h1>
+                    <p class="mt-1 text-sm text-slate-500">
+                        Already have an account?
+                        <a href="{{ login_url }}" class="font-medium text-sky-600 hover:text-sky-500">Sign in</a>
+                    </p>
+                </div>
+                {% if error_message %}
+                <div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700">
+                    {{ error_message }}
+                </div>
+                {% endif %}
+                {% if success_message %}
+                <div class="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
+                    {{ success_message }}
+                </div>
+                {% endif %}
+                {% if registration_closed %}
+                <div class="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
+                    Tenant self-registration is disabled. Contact the platform administrator to create a tenant.
+                </div>
+                <div class="text-sm text-slate-500">
+                    <a href="{{ login_url }}" class="font-medium text-sky-600 hover:text-sky-500">Return to sign in</a>
+                </div>
+                {% elif not success_message %}
+                <form action="{{ register_action }}" method="post" class="space-y-4">
+                    <div class="space-y-2">
+                        <label class="block text-sm font-medium text-slate-700">Tenant / organisation name</label>
+                        <input type="text" name="tenant_name" value="{{ tenant_name }}" minlength="2" maxlength="200" required
+                            class="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm shadow-sm focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-200"
+                            placeholder="Acme Ltd" />
+                    </div>
+                    <div class="space-y-2">
+                        <label class="block text-sm font-medium text-slate-700">Administrator email</label>
+                        <input type="email" name="admin_email" value="{{ admin_email }}" required
+                            class="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm shadow-sm focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-200"
+                            placeholder="admin@acme.example" />
+                    </div>
+                    <div class="space-y-2">
+                        <label class="block text-sm font-medium text-slate-700">Administrator username</label>
+                        <input type="text" name="admin_username" value="{{ admin_username }}" minlength="3" required
+                            class="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm shadow-sm focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-200"
+                            placeholder="acme-admin" />
+                    </div>
+                    <div class="space-y-2">
+                        <label class="block text-sm font-medium text-slate-700">SIP domain (optional)</label>
+                        <input type="text" name="sip_domain" value="{{ sip_domain }}"
+                            class="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm shadow-sm focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-200"
+                            placeholder="acme.rustpbx.com" />
+                        <p class="text-xs text-slate-400">Used to select your tenant during SIP authentication.</p>
+                    </div>
+                    <div class="space-y-2">
+                        <label class="block text-sm font-medium text-slate-700">Password</label>
+                        <input type="password" name="password" minlength="8" required
+                            class="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm shadow-sm focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-200"
+                            placeholder="At least 8 characters" />
+                    </div>
+                    <div class="space-y-2">
+                        <label class="block text-sm font-medium text-slate-700">Confirm password</label>
+                        <input type="password" name="confirm_password" minlength="8" required
+                            class="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm shadow-sm focus:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-200"
+                            placeholder="Repeat the password" />
+                    </div>
+                    <button type="submit"
+                        class="w-full rounded-xl bg-sky-600 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-sky-200 transition hover:bg-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-300">Submit registration request</button>
+                </form>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</section>
+{% endblock %}

@@ -812,6 +812,28 @@ pub(crate) async fn run_tracked_migrations(
 
 #[cfg(test)]
 mod migration_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::run_tracked_migrations;
     use sea_orm::Statement;
     use sea_orm_migration::prelude::*;
@@ -844,15 +866,15 @@ mod migration_tests {
 
     #[tokio::test]
     async fn tracked_migrations_apply_exactly_once() {
-        let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+        let db = sea_orm::Database::connect("sqlite::memory:").await.must();
         let sql = "CREATE TABLE t_a (id INTEGER PRIMARY KEY)";
 
         run_tracked_migrations(&db, "testaddon", "TestAddon", one_migration("testaddon_m0001_t", sql))
             .await
-            .unwrap();
+            .must();
         run_tracked_migrations(&db, "testaddon", "TestAddon", one_migration("testaddon_m0001_t", sql))
             .await
-            .unwrap();
+            .must();
 
         let backend = db.get_database_backend();
         let rows = db
@@ -861,17 +883,17 @@ mod migration_tests {
                 "SELECT version FROM seaql_migrations_testaddon",
             ))
             .await
-            .unwrap();
+            .must();
         assert_eq!(rows.len(), 1);
         assert_eq!(
-            rows[0].try_get_by_index::<String>(0).unwrap(),
+            rows[0].try_get_by_index::<String>(0).must(),
             "testaddon_m0001_t"
         );
     }
 
     #[tokio::test]
     async fn unprefixed_migration_applies_with_warning() {
-        let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+        let db = sea_orm::Database::connect("sqlite::memory:").await.must();
 
         run_tracked_migrations(
             &db,
@@ -880,7 +902,7 @@ mod migration_tests {
             one_migration("legacy_name", "CREATE TABLE t_b (id INTEGER PRIMARY KEY)"),
         )
         .await
-        .unwrap();
+        .must();
 
         let backend = db.get_database_backend();
         let rows = db
@@ -889,7 +911,7 @@ mod migration_tests {
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='t_b'",
             ))
             .await
-            .unwrap();
+            .must();
         assert_eq!(rows.len(), 1);
     }
 
@@ -899,20 +921,20 @@ mod migration_tests {
             "rustpbx_mig_test_{}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir).must();
         let url = format!("{}?mode=rwc", rustpbx_models::sqlite_url(&dir.join("tracked.db")));
 
-        let db = sea_orm::Database::connect(&url).await.unwrap();
+        let db = sea_orm::Database::connect(&url).await.must();
         run_tracked_migrations(&db, "testaddon", "TestAddon", one_migration("testaddon_m0001_t", "CREATE TABLE t_c (id INTEGER PRIMARY KEY)"))
             .await
-            .unwrap();
-        db.close().await.unwrap();
+            .must();
+        db.close().await.must();
 
-        let db2 = sea_orm::Database::connect(&url).await.unwrap();
+        let db2 = sea_orm::Database::connect(&url).await.must();
         run_tracked_migrations(&db2, "testaddon", "TestAddon", one_migration("testaddon_m0001_t", "CREATE TABLE t_c (id INTEGER PRIMARY KEY)"))
             .await
-            .unwrap();
-        db2.close().await.unwrap();
+            .must();
+        db2.close().await.must();
         std::fs::remove_dir_all(&dir).ok();
     }
 }

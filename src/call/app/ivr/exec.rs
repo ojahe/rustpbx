@@ -260,6 +260,28 @@ pub(super) fn ivr_exec_status(reason: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::call::app::CallInfo;
     use crate::call::domain::LegId;
@@ -288,7 +310,7 @@ mod tests {
         let ctx = make_ctx();
         remember_ivr_start_file(&ctx, "config/ivr/main.toml");
         store_pending_return(&ctx, "ivr", Some("post_call"), None);
-        let spec = take_pending_return(&ctx).expect("pending return");
+        let spec = take_pending_return(&ctx).must();
         assert_eq!(spec.app_name, "ivr");
         assert_eq!(spec.params["file"], "config/ivr/main.toml");
         assert_eq!(spec.params["ivr_params"]["return_menu"], "post_call");
@@ -349,7 +371,7 @@ mod tests {
             &extensions,
             Some(2),
         )
-            .expect("resumed flow must publish one combined result");
+            .must();
         assert_eq!(result.status, "completed");
         assert_eq!(result.reason, "normal");
         assert_eq!(result.collected["dtmf_input"], "7");
@@ -411,7 +433,7 @@ mod tests {
             &extensions,
             Some(2),
         )
-            .expect("final result must combine both app generations");
+            .must();
         assert_eq!(result.status, "completed");
         assert_eq!(result.collected["dtmf_input"], "7");
         assert_eq!(result.collected["api_result"], "ok");
@@ -473,7 +495,7 @@ mod tests {
             &extensions,
             Some(2),
         )
-            .expect("successor completion must remain authoritative");
+            .must();
         assert_eq!(result.app_execution_id, Some(2));
         assert_eq!(result.status, "completed");
         assert_eq!(result.reason, "normal");
@@ -550,7 +572,7 @@ mod tests {
             &extensions,
             Some(3),
         )
-            .expect("all segments must produce one ordered result");
+            .must();
         assert_eq!(result.status, "completed");
         assert_eq!(result.collected["decision"], "new");
         assert_eq!(

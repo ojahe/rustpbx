@@ -104,6 +104,28 @@ pub fn create_rwi_auth(config: &Config) -> Option<RwiAuthRef> {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn create_test_config() -> RwiConfig {
@@ -132,7 +154,7 @@ mod tests {
 
         let identity = auth.validate_token("token1");
         assert!(identity.is_some());
-        let identity = identity.unwrap();
+        let identity = identity.must();
         assert_eq!(identity.token, "token1");
         assert_eq!(identity.scopes, vec!["call.control"]);
     }

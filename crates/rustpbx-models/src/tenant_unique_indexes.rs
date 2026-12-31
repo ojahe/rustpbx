@@ -110,6 +110,9 @@ impl MigrationTrait for Migration {
         }
 
         for (index_name, table, column) in COMPOSITE_COLUMNS {
+            if !manager.has_table(*table).await? {
+                continue;
+            }
             manager
                 .create_index(
                     Index::create()

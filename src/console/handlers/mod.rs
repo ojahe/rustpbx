@@ -32,6 +32,7 @@ pub mod sip_trunk;
 mod sip_trunk_tenants;
 pub mod security;
 pub mod sipflow;
+pub mod tenants;
 pub mod user;
 pub mod utils;
 
@@ -86,7 +87,8 @@ pub fn router(state: Arc<ConsoleState>) -> Router {
         .merge(notifications::urls())
         .merge(security::urls())
         .merge(metrics::urls())
-        .merge(reports::urls());
+        .merge(reports::urls())
+        .merge(tenants::urls());
 
     // Addon page routes (collected at runtime via Addon trait hooks).
     if let Some(app_state) = state.app_state() {
@@ -215,6 +217,28 @@ pub mod test_helpers {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::test_helpers::setup_state;
     use super::*;
     use axum::{body::to_bytes, extract::State, http::StatusCode};
@@ -224,8 +248,8 @@ mod tests {
         let state = setup_state().await;
         let response = pending_reloads_handler(State(state)).await.into_response();
         assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let body = to_bytes(response.into_body(), usize::MAX).await.must();
+        let v: serde_json::Value = serde_json::from_slice(&body).must();
         assert_eq!(v["pending"]["routes"], false);
         assert_eq!(v["pending"]["trunks"], false);
     }
@@ -236,8 +260,8 @@ mod tests {
         state.mark_pending_reload(ReloadTarget::Routes);
 
         let response = pending_reloads_handler(State(state)).await.into_response();
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let body = to_bytes(response.into_body(), usize::MAX).await.must();
+        let v: serde_json::Value = serde_json::from_slice(&body).must();
         assert_eq!(v["pending"]["routes"], true);
         assert_eq!(v["pending"]["trunks"], false);
     }

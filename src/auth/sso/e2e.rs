@@ -7,6 +7,27 @@
 //! what lets `/authorize`, `/callback` and `/token` run on different cluster
 //! nodes with no shared storage.
 
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use axum::body::Body;
 use base64::Engine;
 use http::{Request, StatusCode};
@@ -53,7 +74,7 @@ fn config_with_sso(sso: Option<SsoConfig>) -> Config {
 
 fn mounted_app() -> axum::Router {
     super::mount_router(&config_with_sso(Some(make_sso_config())))
-        .expect("enabled+valid [sso] must mount")
+        .must()
 }
 
 fn query_param(uri: &str, key: &str) -> String {
@@ -74,8 +95,8 @@ async fn run_get(app: axum::Router, path_and_query: &str) -> (StatusCode, String
     let req = Request::builder()
         .uri(path_and_query)
         .body(Body::empty())
-        .unwrap();
-    let resp = app.oneshot(req).await.unwrap();
+        .must();
+    let resp = app.oneshot(req).await.must();
     let status = resp.status();
     let location = resp
         .headers()
@@ -182,18 +203,18 @@ async fn passthrough_flow_across_handlers() {
             "application/x-www-form-urlencoded",
         )
         .body(Body::from(body))
-        .unwrap();
-    let resp = app.oneshot(req).await.unwrap();
+        .must();
+    let resp = app.oneshot(req).await.must();
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
-        .unwrap();
-    let json: Value = serde_json::from_slice(&bytes).unwrap();
+        .must();
+    let json: Value = serde_json::from_slice(&bytes).must();
     assert!(json["access_token"].as_str().is_some());
     assert_eq!(json["token_type"], "Bearer");
     assert!(json.get("refresh_token").is_none());
     // expires_in derives from the enterprise JWT exp (+600), never 0 here.
-    let expires_in = json["expires_in"].as_i64().unwrap();
+    let expires_in = json["expires_in"].as_i64().must();
     assert!((550..=600).contains(&expires_in), "expires_in={expires_in}");
 }
 
@@ -213,7 +234,7 @@ async fn invalid_base_path_is_rejected() {
     assert!(super::SsoState::from_sso_config(&cfg, None).is_err());
 
     cfg.base_path = "sso/".into(); // tolerated → normalized to /sso
-    let state = super::SsoState::from_sso_config(&cfg, None).expect("trailing slash ok");
+    let state = super::SsoState::from_sso_config(&cfg, None).must();
     assert_eq!(state.runtime.base_path, "/sso");
 }
 
@@ -271,8 +292,8 @@ async fn token_rejects_pkce_mismatch() {
             "application/x-www-form-urlencoded",
         )
         .body(Body::from(body))
-        .unwrap();
-    let resp = app.oneshot(req).await.unwrap();
+        .must();
+    let resp = app.oneshot(req).await.must();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
@@ -282,30 +303,30 @@ async fn token_rejects_pkce_mismatch() {
 #[tokio::test]
 async fn minted_token_validates_on_api_chain() {
     let mut cfg = make_sso_config();
-    cfg.jwt.as_mut().unwrap().token_mode = "minted".into();
+    cfg.jwt.as_mut().must().token_mode = "minted".into();
     let state = super::SsoState::from_sso_config(&cfg, Some("jwt-auth-secret".into()))
-        .expect("valid minted config");
+        .must();
 
     let claims = serde_json::json!({"userId": "1001", "email": "a@b.c"});
     let (token, _) = super::token::mint_access_token(
-        state.runtime.mint_secret.as_deref().unwrap(),
+        state.runtime.mint_secret.as_deref().must(),
         "1001",
         &state.runtime.user_id_claim,
         &claims,
         "sid-1",
         300,
     )
-    .unwrap();
+    .must();
 
     // The UPSTREAM validator rejects it...
     assert!(state.authenticate_token(&token).is_err());
     // ...but the API chain accepts both minted tokens ...
-    let (uid, decoded) = state.authenticate_api_token(&token).unwrap();
+    let (uid, decoded) = state.authenticate_api_token(&token).must();
     assert_eq!(uid, "1001");
     assert_eq!(decoded["iss"], "rustpbx");
     // ...and enterprise passthrough tokens.
     let (uid2, _) = state
         .authenticate_api_token(&mint_upstream_jwt(300))
-        .unwrap();
+        .must();
     assert_eq!(uid2, "1001");
 }

@@ -36,6 +36,17 @@ pub struct Config {
     pub log_rotation: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub http_access_skip_paths: Vec<String>,
+    /// Cross-origin origins allowed to call the HTTP API. Empty (default) sends
+    /// no CORS headers at all (same-origin only). Use `["*"]` to allow any
+    /// origin, or an explicit list such as `["https://app.example.com"]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub http_cors_allowed_origins: Vec<String>,
+    /// Emit baseline security response headers on every response
+    /// (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
+    /// `Content-Security-Policy` frame-ancestors/base-uri/object-src, and HSTS
+    /// on HTTPS requests). Default: true.
+    #[serde(default = "crate::config::default_true")]
+    pub http_security_headers: bool,
     pub proxy: ProxyConfig,
 
     pub external_ip: Option<String>,
@@ -131,6 +142,11 @@ pub struct Config {
     /// Campaign sidecar control plane (`[campaign]`). Mounted only when enabled.
     #[serde(default)]
     pub campaign: Option<CampaignConfig>,
+    /// Standalone PBX CDR → billing ledger settlement (`[billing]`). When
+    /// `enabled = true` the PBX billing hook is mounted even if `[campaign]`
+    /// is disabled; `database_url` falls back to `[campaign].database_url`.
+    #[serde(default)]
+    pub billing: Option<PbxBillingConfig>,
     /// Realtime (AI voice) endpoint presets — `[[realtime]]`. Referenced by
     /// name from the `realtime` call app; credentials never leave this
     /// section (see `RealtimePreset`).
@@ -170,6 +186,73 @@ pub struct Config {
 /// Default sweep interval for the unified retention worker (seconds).
 pub fn default_retention_sweep_interval_secs() -> u64 {
     3600
+}
+
+/// The `[billing]` section: standalone main-PBX CDR settlement into the
+/// billing ledger (`billing_cdr.source = "pbx"`), independent of `[campaign]`.
+///
+/// The ledger lives in the campaign/billing database. When `database_url` is
+/// omitted it falls back to `[campaign].database_url`; with neither configured
+/// startup fails. Tenant attribution prefers the CDR metadata `tenant_id` and
+/// falls back to `tenant_id` (default 1, the platform tenant).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PbxBillingConfig {
+    /// Mount the PBX billing hook. Default false.
+    pub enabled: bool,
+    /// Billing ledger database URL; falls back to `[campaign].database_url`.
+    pub database_url: Option<String>,
+    /// Tenant owning PBX CDRs whose metadata carries no `tenant_id`. Must be
+    /// positive; defaults to the platform tenant (1).
+    pub tenant_id: i64,
+    /// Optional signed webhook receiver for frozen PBX CDRs. When unset the
+    /// campaign webhook settings (if any) are kept as-is.
+    pub webhook_url: Option<String>,
+    pub webhook_secret: Option<String>,
+    /// Maximum webhook delivery attempts before dead-lettering. Default 8.
+    pub webhook_max_attempts: u32,
+}
+
+impl Default for PbxBillingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            database_url: None,
+            tenant_id: 1,
+            webhook_url: None,
+            webhook_secret: None,
+            webhook_max_attempts: 8,
+        }
+    }
+}
+
+impl PbxBillingConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.tenant_id <= 0 {
+            return Err("billing.tenant_id must be positive".to_string());
+        }
+        if self.webhook_max_attempts == 0 {
+            return Err("billing.webhook_max_attempts must be greater than zero".to_string());
+        }
+        if let Some(url) = self
+            .webhook_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return Err("billing.webhook_url must start with http:// or https://".to_string());
+            }
+        }
+        if self
+            .database_url
+            .as_deref()
+            .is_some_and(|url| url.trim().is_empty())
+        {
+            return Err("billing.database_url must not be empty".to_string());
+        }
+        Ok(())
+    }
 }
 
 /// The `[retention]` section: unified per-data-type retention limits.
@@ -432,6 +515,10 @@ pub fn default_cdr_rollup_interval() -> u64 {
     300
 }
 
+pub fn default_allow_tenant_registration() -> bool {
+    true
+}
+
 pub fn default_locale() -> String {
     "en".to_string()
 }
@@ -576,6 +663,11 @@ pub struct ConsoleConfig {
     pub api_prefix: String,
     #[serde(default)]
     pub allow_registration: bool,
+    /// Allow public self-service tenant signup at `/console/register-tenant`.
+    /// Requests are queued for platform-administrator review before a tenant
+    /// and its first administrator account are created.
+    #[serde(default = "default_allow_tenant_registration")]
+    pub allow_tenant_registration: bool,
     #[serde(default)]
     pub require_mfa: bool,
     #[serde(default)]
@@ -722,6 +814,7 @@ impl Default for ConsoleConfig {
             base_path: default_console_base_path(),
             api_prefix: default_console_api_prefix(),
             allow_registration: false,
+            allow_tenant_registration: true,
             require_mfa: false,
             secure_cookie: false,
             alpine_js: None,

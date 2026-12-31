@@ -32,3 +32,8 @@ pub use config::CampaignConfig;
 pub fn router(config: CampaignConfig) -> axum::Router {
     routes::router(config)
 }
+
+/// Build the campaign HTTP router around an existing [`state::CampaignState`].
+pub fn router_with_state(state: state::CampaignState) -> axum::Router {
+    routes::router_with_state(state)
+}

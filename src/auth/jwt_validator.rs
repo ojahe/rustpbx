@@ -138,6 +138,28 @@ pub fn generate_hs256_jwt(claims: &Value, secret: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn make_config(secret: &str, claim: &str) -> JwtAuthConfig {
@@ -161,7 +183,7 @@ mod tests {
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .must()
             .as_secs();
         let claims = serde_json::json!({
             "userId": "1001",
@@ -170,10 +192,10 @@ mod tests {
         });
         let token = generate_hs256_jwt(&claims, "test-secret");
 
-        let result = validator.validate(&token).unwrap();
+        let result = validator.validate(&token).must();
         assert_eq!(result["userId"], "1001");
 
-        let uid = validator.extract_user_id(&result).unwrap();
+        let uid = validator.extract_user_id(&result).must();
         assert_eq!(uid, "1001");
     }
 
@@ -199,7 +221,7 @@ mod tests {
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .must()
             .as_secs();
         let claims = serde_json::json!({ "userId": "1001", "exp": now + 3600 });
         let token = generate_hs256_jwt(&claims, "wrong-secret");
@@ -214,7 +236,7 @@ mod tests {
         let validator = JwtValidator::new(&config);
 
         let claims = serde_json::json!({ "sub": 1001 });
-        assert_eq!(validator.extract_user_id(&claims).unwrap(), "1001");
+        assert_eq!(validator.extract_user_id(&claims).must(), "1001");
     }
 
     #[test]
@@ -234,7 +256,7 @@ mod tests {
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .must()
             .as_secs();
 
         let claims_ok = serde_json::json!({

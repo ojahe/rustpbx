@@ -379,6 +379,28 @@ pub fn delivery_transport_from_config(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -562,7 +584,7 @@ mod tests {
         let joined: String = wrapped.split("\r\n").collect();
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(joined.as_bytes())
-            .expect("decode");
+            .must();
         assert_eq!(decoded, data);
     }
 
@@ -575,9 +597,9 @@ mod tests {
 
     fn multipart_boundary(payload: &str) -> String {
         let marker = "Content-Type: multipart/mixed; boundary=\"";
-        let start = payload.find(marker).expect("multipart header present") + marker.len();
+        let start = payload.find(marker).must() + marker.len();
         let remainder = &payload[start..];
-        let end = remainder.find('"').expect("boundary closing quote");
+        let end = remainder.find('"').must();
         remainder[..end].to_string()
     }
 

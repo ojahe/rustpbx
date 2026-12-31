@@ -747,6 +747,28 @@ pub async fn transcribe_audio(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::config::{LlmProviderConfig, SttProviderConfig, TtsProviderConfig};
 
@@ -798,7 +820,7 @@ mod tests {
     #[test]
     fn validation_rejects_bad_catalogues() {
         let ok = sample_config();
-        validate_ai_config(&ok).expect("valid config");
+        validate_ai_config(&ok).must();
 
         let mut duplicate = ok.clone();
         duplicate.tts_providers.push(sample_tts("tts-default"));
@@ -845,11 +867,11 @@ mod tests {
     #[test]
     fn resolution_prefers_tenant_selection_then_server_default() {
         let cfg = sample_config();
-        let resolved = resolve_llm(&cfg, None, None).unwrap();
+        let resolved = resolve_llm(&cfg, None, None).must();
         assert_eq!(resolved.provider.name, "llm-default");
         assert_eq!(resolved.model, "gpt-4o-mini");
 
-        let resolved = resolve_llm(&cfg, Some("llm-default"), Some("custom-model")).unwrap();
+        let resolved = resolve_llm(&cfg, Some("llm-default"), Some("custom-model")).must();
         assert_eq!(resolved.model, "custom-model");
 
         let error = resolve_llm(&cfg, Some("unknown"), None).unwrap_err();

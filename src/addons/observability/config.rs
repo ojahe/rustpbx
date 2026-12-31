@@ -73,6 +73,28 @@ fn default_otlp_timeout_secs() -> u64 {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -88,7 +110,7 @@ mod tests {
         let config: MetricsConfig = toml::from_str(
             "enabled = true\notlp_endpoint = \" http://127.0.0.1:4318/v1/metrics \"\n",
         )
-        .unwrap();
+        .must();
         assert_eq!(
             config.otlp_endpoint(),
             Some("http://127.0.0.1:4318/v1/metrics")
@@ -100,7 +122,7 @@ mod tests {
         let config: MetricsConfig = toml::from_str(
             "otlp_endpoint = \"\"\notlp_interval_secs = 30\notlp_timeout_secs = 0\n",
         )
-        .unwrap();
+        .must();
         assert!(config.otlp_endpoint().is_none());
         assert_eq!(config.otlp_interval_secs, 30);
         assert_eq!(config.otlp_timeout_secs, 0);

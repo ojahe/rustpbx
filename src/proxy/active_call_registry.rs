@@ -508,6 +508,28 @@ impl ActiveProxyCallRegistry {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::proxy::proxy_call::sip_session::SipSession;
 
@@ -525,13 +547,13 @@ mod tests {
     #[test]
     fn pending_id_claim_is_exclusive_and_released_on_drop() {
         let registry = Arc::new(ActiveProxyCallRegistry::new());
-        let first = registry.claim_pending_id("trunk-root").expect("first claim");
+        let first = registry.claim_pending_id("trunk-root").must();
         assert!(
             registry.claim_pending_id("trunk-root").is_none(),
             "a concurrent claim of the same id must fail"
         );
         drop(first);
-        let again = registry.claim_pending_id("trunk-root").expect("released on drop");
+        let again = registry.claim_pending_id("trunk-root").must();
         drop(again);
 
         registry.upsert(make_entry("trunk-root"), make_handle("trunk-root"));
@@ -579,11 +601,11 @@ mod tests {
 
         registry.touch_heartbeat(session);
         assert!(registry.heartbeat_age_secs(session).is_some());
-        assert!(registry.heartbeat_age_secs(session).unwrap() < 60);
+        assert!(registry.heartbeat_age_secs(session).must() < 60);
 
         // Stale tier: backdated beyond the watchdog threshold reads as old.
         registry.backdate_heartbeat_for_test(session, 600);
-        assert!(registry.heartbeat_age_secs(session).unwrap() >= 600);
+        assert!(registry.heartbeat_age_secs(session).must() >= 600);
 
         // Unknown tier: clearing makes the age None again (never judged dead).
         registry.clear_heartbeat_for_test(session);
@@ -769,13 +791,13 @@ mod tests {
             call_id: "first-call".into(), local_tag: "local-tag".into(), remote_tag: String::new(),
         };
         registry.register_call_id(dialog.call_id.clone(), first.clone());
-        assert_eq!(registry.get_handle_by_dialog(&dialog.call_id).unwrap().session_id(), "first-session");
+        assert_eq!(registry.get_handle_by_dialog(&dialog.call_id).must().session_id(), "first-session");
         dialog.remote_tag = "remote-tag".into();
         registry.register_dialog_identity(&dialog, first.clone());
         dialog.local_tag = "another-local-tag".into();
         registry.register_dialog_identity(&dialog, first);
         assert_eq!(registry.handles_by_dialog_count(), 1, "tags must not create additional registry keys");
-        assert_eq!(registry.get_handle_by_call_id(&dialog.call_id).unwrap().session_id(), "first-session");
+        assert_eq!(registry.get_handle_by_call_id(&dialog.call_id).must().session_id(), "first-session");
         assert!(registry.get_handle_by_dialog(&dialog.to_string()).is_none());
         assert!(registry.get_handle_by_dialog(&format!("{}-{}", dialog.call_id, dialog.local_tag)).is_none());
 
@@ -784,7 +806,7 @@ mod tests {
         registry.unregister_dialog_identity(&dialog);
         assert!(registry.get_handle_by_dialog(&dialog.call_id).is_none());
         assert!(registry.get_handle_by_call_id(&dialog.call_id).is_none());
-        assert_eq!(registry.get_handle_by_dialog(&other.call_id).unwrap().session_id(), "second-session");
+        assert_eq!(registry.get_handle_by_dialog(&other.call_id).must().session_id(), "second-session");
         registry.remove("second-session");
         registry.remove("first-session");
         assert_eq!(registry.handles_by_dialog_count(), 0);
@@ -805,7 +827,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let meta = registry.get_context_meta(session).expect("meta");
+        let meta = registry.get_context_meta(session).must();
         assert_eq!(meta.queue_id.as_deref(), Some("support"));
         assert_eq!(meta.queue_name.as_deref(), Some("Support"));
         registry.remove(session);
@@ -838,7 +860,7 @@ mod tests {
 
         // Latest wins: by-id lookups resolve to the re-entering session.
         assert_eq!(registry.count(), 1, "one key, newest entry wins");
-        let got = registry.get_handle(root).expect("newest entry must exist");
+        let got = registry.get_handle(root).must();
         assert_eq!(
             got.instance_token(),
             new_instance,

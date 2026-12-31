@@ -443,6 +443,29 @@ impl Mp4Recorder {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use crate::media_recorder::RecordingResult;
     use crate::negotiate::NegotiatedVideoCodec;
@@ -481,14 +504,14 @@ mod tests {
 
     #[tokio::test]
     async fn mp4_recorder_writes_per_leg_artifacts() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let base = dir.path().join("sess01_1_full");
         let options = Mp4RecorderOptions {
             base_path: base.display().to_string(),
             ..Default::default()
         };
         let mut recorder = Mp4Recorder::new(options);
-        recorder.initialize().await.expect("initialize");
+        recorder.initialize().await.must();
 
         let profile = h264_profile(96, "H264");
         // Caller leg: SPS + PPS + IDR, then two inter frames.
@@ -510,7 +533,7 @@ mod tests {
                     Some(&profile),
                 )
                 .await
-                .expect("caller write");
+                .must();
         }
         // Callee leg: its own IDR + one inter frame.
         let callee_stream: Vec<(u16, u32, u8, Vec<u8>)> = vec![
@@ -530,11 +553,11 @@ mod tests {
                     Some(&profile),
                 )
                 .await
-                .expect("callee write");
+                .must();
         }
 
-        let result: Option<RecordingResult> = Box::new(recorder).finalize().await.expect("finalize");
-        let result = result.expect("artifacts produced");
+        let result: Option<RecordingResult> = Box::new(recorder).finalize().await.must();
+        let result = result.must();
         assert_eq!(result.path, format!("{}_caller.mp4", base.display()));
         assert_eq!(result.extra_files.len(), 1, "callee artifact as extra");
         assert_eq!(result.extra_files[0].path, format!("{}_callee.mp4", base.display()));
@@ -544,23 +567,23 @@ mod tests {
             (result.path.as_str(), 3u32),
             (result.extra_files[0].path.as_str(), 2u32),
         ] {
-            let file = std::fs::File::open(path).expect("open");
-            let mut reader = mp4::read_mp4(file).expect("parse");
-            assert_eq!(reader.sample_count(1).expect("count"), samples, "{path}");
-            let first = reader.read_sample(1, 1).expect("read").expect("present");
+            let file = std::fs::File::open(path).must();
+            let mut reader = mp4::read_mp4(file).must();
+            assert_eq!(reader.sample_count(1).must(), samples, "{path}");
+            let first = reader.read_sample(1, 1).must().must();
             assert!(first.is_sync, "file starts at IDR: {path}");
         }
     }
 
     #[tokio::test]
     async fn pre_idr_frames_dropped_and_recording_starts_at_keyframe() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let base = dir.path().join("sess02_1_full");
         let mut recorder = Mp4Recorder::new(Mp4RecorderOptions {
             base_path: base.display().to_string(),
             ..Default::default()
         });
-        recorder.initialize().await.expect("initialize");
+        recorder.initialize().await.must();
         let profile = h264_profile(96, "H264");
 
         // P frame BEFORE any config/keyframe: buffered, then dropped when the
@@ -569,7 +592,7 @@ mod tests {
         recorder
             .write_rtp_with_profile(CaptureChannel::Caller, &p_early, 0, None, Some(&profile))
             .await
-            .expect("early p");
+            .must();
         assert_eq!(recorder.open_legs(), 0, "no muxer before keyframe");
         assert_eq!(recorder.pending_frames(0), 1);
 
@@ -584,33 +607,33 @@ mod tests {
             recorder
                 .write_rtp_with_profile(CaptureChannel::Caller, &packet, 0, None, Some(&profile))
                 .await
-                .expect("idr stream");
+                .must();
         }
         assert_eq!(recorder.pending_frames(0), 0, "pending dropped on IDR");
 
-        let result = Box::new(recorder).finalize().await.expect("finalize").expect("artifact");
-        let file = std::fs::File::open(&result.path).expect("open");
-        let reader = mp4::read_mp4(file).expect("parse");
+        let result = Box::new(recorder).finalize().await.must().must();
+        let file = std::fs::File::open(&result.path).must();
+        let reader = mp4::read_mp4(file).must();
         // IDR + one inter frame; the pre-IDR P frame never made it in.
-        assert_eq!(reader.sample_count(1).expect("count"), 2);
+        assert_eq!(reader.sample_count(1).must(), 2);
     }
 
     #[tokio::test]
     async fn non_h264_video_codec_is_skipped() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let base = dir.path().join("sess03_1_full");
         let mut recorder = Mp4Recorder::new(Mp4RecorderOptions {
             base_path: base.display().to_string(),
             ..Default::default()
         });
-        recorder.initialize().await.expect("initialize");
+        recorder.initialize().await.must();
         let profile = h264_profile(98, "VP8");
         let packet = video_packet(98, 1, 3000, 5, b"idr");
         recorder
             .write_rtp_with_profile(CaptureChannel::Caller, &packet, 0, None, Some(&profile))
             .await
-            .expect("write");
-        let result = Box::new(recorder).finalize().await.expect("finalize");
+            .must();
+        let result = Box::new(recorder).finalize().await.must();
         assert!(result.is_none(), "VP8 stream produces no artifact");
     }
 }

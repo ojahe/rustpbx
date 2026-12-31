@@ -1063,6 +1063,29 @@ impl Drop for RemoteBackend {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use dashmap::DashMap;
 
@@ -1115,8 +1138,8 @@ mod tests {
         counters.insert(42, 100);
 
         let bind_addr = "127.0.0.1:0";
-        let listener = tokio::net::TcpListener::bind(bind_addr).await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let listener = tokio::net::TcpListener::bind(bind_addr).await.must();
+        let addr = listener.local_addr().must();
 
         // Spawn minimal HTTP server
         let srv_counters = counters.clone();
@@ -1128,16 +1151,16 @@ mod tests {
         let test_client_id: u32 = 42;
 
         // Client: POST /report
-        let client = rustpbx_http_util::build_keepalive_client(None, None).unwrap();
+        let client = rustpbx_http_util::build_keepalive_client(None, None).must();
         let resp = client
             .post(format!("http://{}/report", addr))
             .json(&serde_json::json!({ "client_id": test_client_id }))
             .send()
             .await
-            .expect("POST /report failed");
+            .must();
 
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
-        let json: serde_json::Value = resp.json().await.unwrap();
+        let json: serde_json::Value = resp.json().await.must();
         assert_eq!(json["status"], "success");
         assert_eq!(json["client_id"], 42);
         assert_eq!(json["packets_received"], 100);
@@ -1159,7 +1182,7 @@ mod tests {
             server_cancel.clone(),
         )
         .await
-        .expect("remote backend should be created");
+        .must();
         let backend_cancel = backend.cancel_token.clone();
 
         drop(backend);
@@ -1183,7 +1206,7 @@ mod tests {
             server_cancel.clone(),
         )
         .await
-        .expect("remote backend should be created");
+        .must();
         let backend_cancel = backend.cancel_token.clone();
 
         server_cancel.cancel();
@@ -1232,7 +1255,7 @@ mod tests {
         // `completed` must return promptly once the countdown reached zero.
         tokio::time::timeout(Duration::from_millis(100), token.completed())
             .await
-            .expect("completed token must not block");
+            .must();
     }
 
     /// When a node channel is full (or closed), the dispatcher acknowledges
@@ -1245,14 +1268,14 @@ mod tests {
         // Fill the single node channel slot; nobody drains it.
         node_tx
             .try_send(NodeCommand::Packet(barrier_test_packet()))
-            .unwrap();
+            .must();
 
         let token = Arc::new(BarrierToken::new(1));
         ingress_tx
             .send(Command::FlushBarrier {
                 token: token.clone(),
             })
-            .unwrap();
+            .must();
         drop(ingress_tx);
 
         let handle = std::thread::spawn(move || {
@@ -1268,13 +1291,13 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .unwrap();
+            .must();
         rt.block_on(async {
             tokio::time::timeout(Duration::from_secs(2), token.completed())
                 .await
-                .expect("barrier must be acked by dispatcher for full nodes");
+                .must();
         });
-        handle.join().unwrap();
+        handle.join().must();
     }
 
     /// End-to-end: `flush()` must push all pending packets onto the wire
@@ -1282,9 +1305,9 @@ mod tests {
     /// returning, so a collector query issued right after sees everything.
     #[tokio::test]
     async fn flush_delivers_pending_packets_before_returning() {
-        let recv = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        recv.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        let addr = recv.local_addr().unwrap();
+        let recv = std::net::UdpSocket::bind("127.0.0.1:0").must();
+        recv.set_read_timeout(Some(Duration::from_secs(3))).must();
+        let addr = recv.local_addr().must();
 
         let cancel = CancellationToken::new();
         let backend = RemoteBackend::new(
@@ -1300,7 +1323,7 @@ mod tests {
             cancel,
         )
         .await
-        .expect("remote backend");
+        .must();
 
         let n = 5usize;
         for i in 0..n {
@@ -1309,10 +1332,10 @@ mod tests {
                     Cow::Borrowed("barrier-e2e-call"),
                     barrier_test_rtp_item(i as u8),
                 )
-                .expect("record into empty ingress");
+                .must();
         }
 
-        backend.flush().await.expect("flush");
+        backend.flush().await.must();
 
         // Every recorded packet must now be on the wire (possibly batched
         // into a single datagram).
@@ -1321,7 +1344,7 @@ mod tests {
         while got < n {
             let (len, _) = recv
                 .recv_from(&mut buf)
-                .expect("datagrams must arrive before the read timeout");
+                .must();
             got += crate::protocol::parse_datagram(&buf[..len])
                 .map(|packets| packets.len())
                 .unwrap_or(0);
@@ -1348,7 +1371,7 @@ mod tests {
             cancel.clone(),
         )
         .await
-        .expect("remote backend");
+        .must();
 
         // Stop the dispatcher: it owns the ingress receiver, so the channel
         // disconnects — flush takes the same drop-the-barrier branch as a
@@ -1372,7 +1395,7 @@ mod tests {
         }
 
         let t0 = std::time::Instant::now();
-        backend.flush().await.expect("degraded flush still Ok");
+        backend.flush().await.must();
         assert!(
             t0.elapsed() < Duration::from_secs(2),
             "flush with unavailable ingress must degrade, not block (took {:?})",

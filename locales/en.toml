@@ -66,6 +66,7 @@ addons = "Addons"
 notifications = "Notifications"
 settings = "Settings"
 account_security = "Account Security"
+tenants = "Tenants"
 
 [auth]
 login = "Sign In"

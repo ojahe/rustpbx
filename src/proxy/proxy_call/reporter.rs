@@ -666,6 +666,28 @@ fn resolve_user_info(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::call::SipUser;
 
@@ -808,19 +830,19 @@ mod tests {
         use tokio::time::timeout;
 
         let (server, _) = create_test_server().await;
-        let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let target_addr = target.local_addr().unwrap();
+        let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+        let target_addr = target.local_addr().must();
         server.endpoint.inner.transport_layer.del_transport(&SipAddr {
             r#type: Some(rsipstack::sip::Transport::Udp),
-            addr: "127.0.0.1:5060".try_into().unwrap(),
+            addr: "127.0.0.1:5060".try_into().must(),
         });
         let transport =
-            UdpConnection::create_connection("127.0.0.1:0".parse().unwrap(), None, None)
+            UdpConnection::create_connection("127.0.0.1:0".parse().must(), None, None)
                 .await
-                .unwrap();
+                .must();
         server.endpoint.inner.transport_layer.add_transport(transport.into());
         let endpoint = server.endpoint.inner.clone();
-        let serving = tokio::spawn(async move { endpoint.serve().await.unwrap(); });
+        let serving = tokio::spawn(async move { endpoint.serve().await.must(); });
         let request = create_test_request(Method::Invite, "alice", None, "rustpbx.com", None);
         let dialplan = Dialplan::new("dynamic-record".into(), request, DialDirection::Outbound);
         let (mut session, _handle, mut commands) =
@@ -842,15 +864,15 @@ mod tests {
         let mut buffer = [0u8; 65536];
         let (size, peer) = timeout(Duration::from_secs(3), target.recv_from(&mut buffer))
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         let SipMessage::Request(invite) =
-            SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+            SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
         else {
             panic!("expected dynamic leg INVITE");
         };
         assert_eq!(invite.method, Method::Invite);
-        let call_id = invite.call_id_header().unwrap().value().to_string();
+        let call_id = invite.call_id_header().must().value().to_string();
         let caller_id = session.record_snapshot().server_dialog_id.call_id;
         let (sender, mut records) = tokio::sync::mpsc::channel(2);
         let reporter = CallReporter {
@@ -859,13 +881,13 @@ mod tests {
             call_record_sender: Some(sender),
         };
         reporter.report(session.record_snapshot());
-        let pending = records.recv().await.unwrap();
+        let pending = records.recv().await.must();
 
         let rejected = server.endpoint.inner.make_response(&invite, StatusCode::BusyHere, None);
-        target.send_to(rejected.to_string().as_bytes(), peer).await.unwrap();
+        target.send_to(rejected.to_string().as_bytes(), peer).await.must();
         timeout(Duration::from_secs(3), async {
             loop {
-                let command = commands.recv().await.expect("dynamic leg result");
+                let command = commands.recv().await.must();
                 let failed = matches!(&command, CallCommand::LegFailed { leg_id: id, .. } if id == &leg_id);
                 session.execute_command(command, None).await;
                 if failed {
@@ -874,10 +896,10 @@ mod tests {
             }
         })
         .await
-        .expect("rejected leg must finish");
+        .must();
         assert!(!session.legs.contains_key(&leg_id));
         reporter.report(session.record_snapshot());
-        let finished = records.recv().await.unwrap();
+        let finished = records.recv().await.must();
         session.cancel_token.cancel();
         serving.abort();
 
@@ -985,9 +1007,9 @@ mod tests {
 
     #[test]
     fn collect_recording_artifacts_includes_segments() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let wav = dir.path().join("root_20260101010101_ivr_ab.wav");
-        std::fs::write(&wav, b"wavdata").unwrap();
+        std::fs::write(&wav, b"wavdata").must();
 
         let mut snapshot = empty_snapshot();
         snapshot.recording_segments = vec![crate::callrecord::RecordingSegment {
@@ -1039,9 +1061,9 @@ mod tests {
 
     #[test]
     fn collect_recording_artifacts_carries_media_kind_for_video_segments() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let mp4 = dir.path().join("full_caller.mp4");
-        std::fs::write(&mp4, b"mp4bytes").unwrap();
+        std::fs::write(&mp4, b"mp4bytes").must();
         let mut snapshot = empty_snapshot();
         snapshot.recording_segments = vec![crate::callrecord::RecordingSegment {
             unique_id: Some("vid-1".into()),
@@ -1074,12 +1096,12 @@ mod tests {
 
     #[test]
     fn collect_recording_artifacts_falls_back_to_dialplan_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let wav = dir.path().join("full.wav");
-        std::fs::write(&wav, b"abcdef").unwrap();
+        std::fs::write(&wav, b"abcdef").must();
         let snapshot = empty_snapshot();
         let (recorder, meta) =
-            collect_recording_artifacts(&snapshot, "root-sess", true, Some(wav.to_str().unwrap()));
+            collect_recording_artifacts(&snapshot, "root-sess", true, Some(wav.to_str().must()));
         assert_eq!(recorder.len(), 1);
         assert_eq!(recorder[0].track_id, "mixed");
         assert!(meta.get("recording_segments").is_none());
@@ -1118,10 +1140,10 @@ mod tests {
         use rsipstack::sip::Method;
 
         let (server, _) = create_test_server().await;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         for answered in [false, true] {
             let path = dir.path().join(format!("call-{answered}.wav"));
-            std::fs::write(&path, b"RIFF-recording").unwrap();
+            std::fs::write(&path, b"RIFF-recording").must();
             let request = create_test_request(Method::Invite, "alice", None, "rustpbx.com", None);
             let mut dialplan =
                 Dialplan::new(format!("discard-{answered}"), request, DialDirection::Inbound);
@@ -1143,7 +1165,7 @@ mod tests {
                 call_record_sender: Some(sender),
             };
             reporter.report(session.record_snapshot());
-            let record = records.recv().await.unwrap();
+            let record = records.recv().await.must();
             session.cancel_token.cancel();
 
             if answered {

@@ -51,6 +51,29 @@ pub fn extract_sdp(message: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
 
     #[test]
@@ -92,6 +115,6 @@ m=audio 0 RTP/AVP 0"#;
         let message = "INVITE sip:bob@example.com SIP/2.0\r\nCall-ID: abc\r\n\r\nv=0\r\nm=audio 5000 RTP/AVP 0";
         let sdp = extract_sdp(message);
         assert!(sdp.is_some());
-        assert!(sdp.unwrap().contains("v=0"));
+        assert!(sdp.must().contains("v=0"));
     }
 }

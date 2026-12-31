@@ -1,3 +1,25 @@
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -59,17 +81,17 @@ async fn call(
         builder = builder.header("content-type", "application/json");
     }
     let payload = body.map(|value| value.to_string()).unwrap_or_default();
-    let request = builder.body(Body::from(payload)).expect("valid request");
+    let request = builder.body(Body::from(payload)).must();
 
-    let response = app.clone().oneshot(request).await.expect("router responds");
+    let response = app.clone().oneshot(request).await.must();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
-        .expect("body is readable");
+        .must();
     let value = if bytes.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&bytes).expect("JSON response")
+        serde_json::from_slice(&bytes).must()
     };
     (status, value)
 }
@@ -90,16 +112,16 @@ async fn call_internal(
         builder = builder.header("content-type", "application/json");
     }
     let payload = body.map(|value| value.to_string()).unwrap_or_default();
-    let request = builder.body(Body::from(payload)).expect("valid request");
-    let response = app.clone().oneshot(request).await.expect("router responds");
+    let request = builder.body(Body::from(payload)).must();
+    let response = app.clone().oneshot(request).await.must();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
-        .expect("body is readable");
+        .must();
     let value = if bytes.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&bytes).expect("JSON response")
+        serde_json::from_slice(&bytes).must()
     };
     (status, value)
 }
@@ -139,8 +161,8 @@ async fn health_requires_internal_token_and_runs_migrations() {
         .uri("/internal/health")
         .header("x-campaign-internal-token", "internal")
         .body(Body::empty())
-        .unwrap();
-    let response = app.clone().oneshot(request).await.unwrap();
+        .must();
+    let response = app.clone().oneshot(request).await.must();
     assert_eq!(response.status(), StatusCode::OK);
 }
 
@@ -152,7 +174,7 @@ async fn tenant_id_in_request_body_is_rejected() {
         "content": script_content()
     });
     body.as_object_mut()
-        .unwrap()
+        .must()
         .insert("tenant_id".to_string(), json!(3));
 
     let (status, value) = call(&app, "POST", "/scripts", Some("t2"), Some(body)).await;
@@ -175,14 +197,14 @@ async fn another_tenant_cannot_read_script() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let id = created["id"].as_str().unwrap();
+    let id = created["id"].as_str().must();
 
     let (status, _) = call(&app, "GET", &format!("/scripts/{id}"), Some("t3"), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (status, list) = call(&app, "GET", "/scripts", Some("t3"), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(list.as_array().unwrap().len(), 0);
+    assert_eq!(list.as_array().must().len(), 0);
 }
 
 #[tokio::test]
@@ -201,7 +223,7 @@ async fn fork_platform_script_copies_design_json() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let source_id = created["id"].as_str().unwrap();
+    let source_id = created["id"].as_str().must();
 
     let (status, fork) = call(
         &app,
@@ -216,7 +238,7 @@ async fn fork_platform_script_copies_design_json() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let fork_id = fork["id"].as_str().unwrap();
+    let fork_id = fork["id"].as_str().must();
 
     let (status, detail) = call(
         &app,
@@ -261,7 +283,7 @@ async fn flow_versions_increment() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let id = created["id"].as_str().unwrap();
+    let id = created["id"].as_str().must();
 
     let (status, version) = call(
         &app,
@@ -283,7 +305,7 @@ async fn flow_versions_increment() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(versions.as_array().unwrap().len(), 2);
+    assert_eq!(versions.as_array().must().len(), 2);
 }
 
 #[tokio::test]
@@ -310,7 +332,7 @@ async fn fork_platform_flow_copies_design_json_and_is_tenant_scoped() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let source_id = created["id"].as_str().unwrap();
+    let source_id = created["id"].as_str().must();
 
     let (status, fork) = call(
         &app,
@@ -325,7 +347,7 @@ async fn fork_platform_flow_copies_design_json_and_is_tenant_scoped() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let fork_id = fork["id"].as_str().unwrap();
+    let fork_id = fork["id"].as_str().must();
 
     let (status, detail) = call(&app, "GET", &format!("/flows/{fork_id}"), Some("t2"), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -383,7 +405,7 @@ async fn failure_webhook_requires_internal_token_and_rejects_tenant_id() {
     // Body carrying tenant_id -> 400.
     let mut bad = body;
     bad.as_object_mut()
-        .unwrap()
+        .must()
         .insert("tenant_id".to_string(), json!(2));
     let (status, _) = call_internal(
         &app,
@@ -447,7 +469,7 @@ async fn flow_simulate_and_rollback_keep_versions_immutable() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let id = created["id"].as_str().unwrap();
+    let id = created["id"].as_str().must();
 
     // Simulate latest (v1) with template variables.
     let (status, simulated) = call(
@@ -527,7 +549,7 @@ async fn flow_simulate_and_rollback_keep_versions_immutable() {
 
     let (status, detail) = call(&app, "GET", &format!("/flows/{id}"), Some("t2"), None).await;
     assert_eq!(status, StatusCode::OK);
-    let versions = detail["versions"].as_array().unwrap();
+    let versions = detail["versions"].as_array().must();
     assert_eq!(versions.len(), 3);
     let by_version = |wanted: i64| {
         versions
@@ -536,7 +558,7 @@ async fn flow_simulate_and_rollback_keep_versions_immutable() {
             .unwrap_or_else(|| panic!("missing version {wanted}"))
     };
     let parsed = |entry: &Value| -> Value {
-        serde_json::from_str(entry["content_json"].as_str().unwrap()).unwrap()
+        serde_json::from_str(entry["content_json"].as_str().must()).must()
     };
     assert_eq!(parsed(by_version(1)), v1);
     assert_eq!(parsed(by_version(2)), v2);
@@ -653,7 +675,7 @@ async fn schedule_flow_node_simulates_with_simulated_clock() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let id = created["id"].as_str().unwrap();
+    let id = created["id"].as_str().must();
 
     let (status, open) = call(
         &app,
@@ -795,7 +817,7 @@ async fn telephony_flow_nodes_validate_and_simulate_via_api() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    let id = created["id"].as_str().unwrap();
+    let id = created["id"].as_str().must();
 
     let (status, simulated) = call(
         &app,

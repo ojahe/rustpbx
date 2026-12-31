@@ -1,4 +1,10 @@
-# RustPBX
+# RustPBX 增强发行版 v1.0.0
+
+> **发行版与再创作声明**：本仓库是基于 [RustPBX](https://github.com/restsend/rustpbx)（MIT，`Copyright (c) 2025 Restsend`）v0.5.2 深度二次开发的**独立社区增强发行版**，并非上游官方版本，不构成上游作者或组织的背书。上游 MIT 版权与许可全文原样保留于 [LICENSE](LICENSE)，新增内容归属与商标边界见 [NOTICE](NOTICE)，版本沿革与增量明细见 [CHANGELOG](CHANGELOG.md)。对外分发或再销售时请同时附带 `LICENSE` 与 `NOTICE`。
+>
+> **中文分角色实战手册**：[manual/README.md](manual/README.md)（20 个文件 / 约 5019 行，覆盖最终用户、搭建运维、二开对接与平台内核开发，含 PBX/SIP 零基础入门）。
+>
+> **范围边界**：商业 addon（Commerce / Wholesale / Contact Center）属于独立仓库商业授权产品，不包含在本开源代码树内。
 
 ![Crates.io License](https://img.shields.io/crates/l/rustpbx)
 ![GitHub commit activity](https://img.shields.io/github/commit-activity/m/restsend/rustpbx) ![Crates.io Total Downloads](https://img.shields.io/crates/d/rustpbx) ![GitHub Repo stars](https://img.shields.io/github/stars/restsend/rustpbx) [![AtomGitStars](https://atomgit.com/restsend/rustpbx/star/badge.svg)](RustPBX)
@@ -48,6 +54,7 @@ docker run -d --name rustpbx --net host \
   docker.cnb.cool/miuda.ai/rustpbx:cc-0.5.2 --conf /app/config.toml
 ```
 
+> 注：上述 `cc-0.5.2` 是**上游官方镜像 tag**，保留原值以保证拉取命令可用；本增强发行版若自行构建镜像，请使用自有镜像名与 `1.0.0` tag。
 > Commercial editions run in trial mode out of the box; set `[licenses]` in
 > your config to activate a key. See the [addon guide](src/addons/README.md).
 
@@ -126,7 +133,7 @@ base_path = "/console"
 | **Recording & Analytics** | SipFlow unified SIP+RTP capture, offline transcription (SenseVoice), CDR webhooks |
 | **Operations** | Built-in Web Console & WebRTC phone, RBAC, Prometheus metrics, OpenTelemetry |
 
-Performance: 5000 concurrent calls with RTP relay on ~3.8 cores, 0% packet loss — linear scaling. See [benchmark details](tests/bench/bench.md).
+Performance: the bundled benchmark measured up to 800 concurrent calls with 0% packet loss; signaling-only scaling is linear. 5,000 concurrent calls is an extrapolation from that data (see [benchmark details](tests/bench/bench.md)), not a measured run — budget roughly 9.6 cores for 5,000 calls with RTP relay and ~2.6 cores signaling-only.
 
 ---
 

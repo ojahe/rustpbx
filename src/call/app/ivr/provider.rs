@@ -726,6 +726,28 @@ impl ActionProvider for StepProvider {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -735,21 +757,21 @@ mod tests {
         };
 
         assert_eq!(
-            serde_json::to_value(event).unwrap(),
+            serde_json::to_value(event).must(),
             serde_json::json!({"type": "transfer_result", "outcome": "not_connected"})
         );
         assert_eq!(
             serde_json::to_value(ProviderEvent::TransferResult {
                 outcome: TransferOutcome::Busy,
             })
-            .unwrap(),
+            .must(),
             serde_json::json!({"type": "transfer_result", "outcome": "busy"})
         );
         assert_eq!(
             serde_json::to_value(ProviderEvent::TransferResult {
                 outcome: TransferOutcome::NoAnswer,
             })
-            .unwrap(),
+            .must(),
             serde_json::json!({"type": "transfer_result", "outcome": "no_answer"})
         );
     }
@@ -786,7 +808,7 @@ mod tests {
             failed_action: Some("Transfer".into()),
         };
         assert_eq!(
-            serde_json::to_value(event).unwrap(),
+            serde_json::to_value(event).must(),
             serde_json::json!({
                 "type": "fail",
                 "reason": "transfer failed",
@@ -803,20 +825,20 @@ mod tests {
             reason: SessionEndTag::TransferToQueue,
             detail: Some("support".into()),
         };
-        let json = serde_json::to_value(&r).unwrap();
+        let json = serde_json::to_value(&r).must();
         assert_eq!(json["reason"], "transfer_to_queue");
         assert_eq!(json["detail"], "support");
     }
 
     #[test]
     fn test_session_end_tag_serializes_snake_case() {
-        let json = serde_json::to_string(&SessionEndTag::TransferToQueue).unwrap();
+        let json = serde_json::to_string(&SessionEndTag::TransferToQueue).must();
         assert_eq!(json, "\"transfer_to_queue\"");
 
-        let json = serde_json::to_string(&SessionEndTag::UserHangup).unwrap();
+        let json = serde_json::to_string(&SessionEndTag::UserHangup).must();
         assert_eq!(json, "\"user_hangup\"");
 
-        let json = serde_json::to_string(&SessionEndTag::Timeout).unwrap();
+        let json = serde_json::to_string(&SessionEndTag::Timeout).must();
         assert_eq!(json, "\"timeout\"");
     }
 
@@ -826,11 +848,11 @@ mod tests {
             reason: SessionEndTag::Transfer,
             detail: Some("2001".into()),
         };
-        let json = serde_json::to_string(&original).unwrap();
+        let json = serde_json::to_string(&original).must();
         assert!(json.contains("\"reason\":\"transfer\""));
         assert!(json.contains("\"detail\":\"2001\""));
 
-        let parsed: SessionEndReason = serde_json::from_str(&json).unwrap();
+        let parsed: SessionEndReason = serde_json::from_str(&json).must();
         assert_eq!(parsed.reason, SessionEndTag::Transfer);
         assert_eq!(parsed.detail.as_deref(), Some("2001"));
     }
@@ -841,7 +863,7 @@ mod tests {
             reason: SessionEndTag::Normal,
             detail: None,
         };
-        let json = serde_json::to_string(&r).unwrap();
+        let json = serde_json::to_string(&r).must();
         assert!(!json.contains("detail"));
     }
 
@@ -896,8 +918,8 @@ mod tests {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let addr = listener.local_addr().must();
         crate::utils::spawn(async move {
             axum::serve(listener, app).await.ok();
         });

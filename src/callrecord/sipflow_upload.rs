@@ -804,6 +804,30 @@ async fn upload_s3(storage: &Storage, key: &str, data: Vec<u8>) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use crate::sipflow::{SipFlowBackend, SipFlowItem, SipFlowMediaStats};
     use chrono::{DateTime, Local};
@@ -834,11 +858,11 @@ mod tests {
         ) -> anyhow::Result<Vec<SipFlowItem>> {
             self.queried_call_ids
                 .lock()
-                .unwrap()
+                .must()
                 .push(call_id.to_string());
             self.queried_ranges
                 .lock()
-                .unwrap()
+                .must()
                 .push((start.timestamp_micros(), end.timestamp_micros()));
             Ok(vec![])
         }
@@ -939,15 +963,15 @@ mod tests {
             axum::routing::post(move |body: axum::body::Bytes| {
                 let captured = captured_clone.clone();
                 async move {
-                    captured.lock().unwrap().extend_from_slice(&body);
+                    captured.lock().must().extend_from_slice(&body);
                     "ok"
                 }
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("bind capture server");
-        let address = listener.local_addr().expect("capture server address");
+            .must();
+        let address = listener.local_addr().must();
         crate::utils::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
@@ -966,7 +990,7 @@ mod tests {
             axum::routing::post(move |body: axum::body::Bytes| {
                 let captured = captured_clone.clone();
                 async move {
-                    captured.lock().unwrap().extend_from_slice(&body);
+                    captured.lock().must().extend_from_slice(&body);
                     axum::Json(serde_json::json!({
                         "code": 0,
                         "data": {"url": stored_url}
@@ -976,8 +1000,8 @@ mod tests {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("bind json capture server");
-        let address = listener.local_addr().expect("json capture server address");
+            .must();
+        let address = listener.local_addr().must();
         crate::utils::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
@@ -1017,8 +1041,8 @@ url = "{url}"
 file_field = "filecontent"
 "#
         ))
-        .expect("parse http upload config");
-        let storage = build_storage(&upload).unwrap().expect("http storage");
+        .must();
+        let storage = build_storage(&upload).must().must();
         let (start, end) = window(now);
         assert!(
             upload_signaling_flow(
@@ -1036,7 +1060,7 @@ file_field = "filecontent"
             .await
             .is_some()
         );
-        let body = String::from_utf8_lossy(&captured.lock().unwrap()).to_string();
+        let body = String::from_utf8_lossy(&captured.lock().must()).to_string();
         assert!(body.contains("name=\"filecontent\""), "configured field: {body}");
         assert!(
             !body.contains("name=\"signaling\""),
@@ -1050,8 +1074,8 @@ file_field = "filecontent"
 url = "{url}"
 "#
         ))
-        .expect("parse http upload config");
-        let storage = build_storage(&upload).unwrap().expect("http storage");
+        .must();
+        let storage = build_storage(&upload).must().must();
         let now = Local::now();
         let (start, end) = window(now);
         assert!(
@@ -1070,7 +1094,7 @@ url = "{url}"
             .await
             .is_some()
         );
-        let body = String::from_utf8_lossy(&captured.lock().unwrap()).to_string();
+        let body = String::from_utf8_lossy(&captured.lock().must()).to_string();
         assert!(body.contains("name=\"signaling\""), "historical fallback: {body}");
     }
 
@@ -1108,17 +1132,17 @@ url = "{url}"
             media = false
         "#,
         )
-        .unwrap();
+        .must();
         let mut record = make_record();
         preconstruct_signaling_url(&mut record, &config, false);
-        let raw = record.details.metadata.as_ref().unwrap()["sipflow_jsonl"]
+        let raw = record.details.metadata.as_ref().must()["sipflow_jsonl"]
             .as_str()
-            .unwrap();
+            .must();
         let prefix = format!("https://test-bucket.oss-cn-beijing.aliyuncs.com/sipflow/{}/test-call-id-",
             record.start_time.format("%Y%m%d"));
         assert!(raw.starts_with(&prefix));
-        assert!(uuid::Uuid::parse_str(raw.strip_prefix(&prefix).unwrap().strip_suffix(".jsonl").unwrap()).is_ok());
-        assert!(build_storage(&config).unwrap().is_some());
+        assert!(uuid::Uuid::parse_str(raw.strip_prefix(&prefix).must().strip_suffix(".jsonl").must()).is_ok());
+        assert!(build_storage(&config).must().is_some());
     }
 
     #[test]
@@ -1144,14 +1168,14 @@ url = "{url}"
 
         let prefix = format!("http://127.0.0.1:9000/recordings/sipflow-root/{}/test-call-id-",
             record.start_time.format("%Y%m%d"));
-        let url = record.details.metadata.as_ref().unwrap()["sipflow_jsonl"].as_str().unwrap();
+        let url = record.details.metadata.as_ref().must()["sipflow_jsonl"].as_str().must();
         assert!(url.starts_with(&prefix));
-        assert!(uuid::Uuid::parse_str(url.strip_prefix(&prefix).unwrap().strip_suffix(".jsonl").unwrap()).is_ok());
+        assert!(uuid::Uuid::parse_str(url.strip_prefix(&prefix).must().strip_suffix(".jsonl").must()).is_ok());
         let mut peer = make_record();
         peer.start_time = record.start_time;
         preconstruct_signaling_url(&mut peer, &upload_config, false);
-        assert_ne!(record.details.metadata.as_ref().unwrap()["sipflow_jsonl"],
-            peer.details.metadata.as_ref().unwrap()["sipflow_jsonl"],
+        assert_ne!(record.details.metadata.as_ref().must()["sipflow_jsonl"],
+            peer.details.metadata.as_ref().must()["sipflow_jsonl"],
             "independent writers for one logical call must not overwrite each other's archive");
     }
 
@@ -1172,11 +1196,11 @@ url = "{url}"
             runtime,
             None,
         )
-        .unwrap();
+        .must();
         let mut record = make_record();
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .unwrap();
+            .must();
         assert!(record.details.recording_url.is_none());
         assert_eq!(flush_count.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
@@ -1198,13 +1222,13 @@ url = "{url}"
             runtime,
             None,
         )
-        .unwrap();
+        .must();
         let mut record = make_record();
         record.answer_time = None;
 
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .unwrap();
+            .must();
 
         assert_eq!(flush_count.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
@@ -1226,7 +1250,7 @@ response_url_path = "data.url"
 response_success = {{ path = "code", equals = 0 }}
 "#
         ))
-        .expect("parse http upload config");
+        .must();
         let runtime = Arc::new(SipFlowUploadRuntime::for_config(Some(
             local_sipflow_config(Some(upload)),
         )));
@@ -1236,7 +1260,7 @@ response_success = {{ path = "code", equals = 0 }}
             runtime,
             None,
         )
-        .unwrap();
+        .must();
 
         let mut record = make_record();
         record.call_id = "call-42".to_string();
@@ -1248,7 +1272,7 @@ response_success = {{ path = "code", equals = 0 }}
 
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .unwrap();
+            .must();
 
         assert_eq!(
             record
@@ -1259,7 +1283,7 @@ response_success = {{ path = "code", equals = 0 }}
                 .and_then(serde_json::Value::as_str),
             Some(STORED_URL)
         );
-        let body = String::from_utf8_lossy(&captured.lock().unwrap()).to_string();
+        let body = String::from_utf8_lossy(&captured.lock().must()).to_string();
         assert!(body.contains("name=\"signaling\""), "wire shape: {body}");
     }
 
@@ -1267,7 +1291,7 @@ response_success = {{ path = "code", equals = 0 }}
         use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
         use crate::models::call_record::{Column, Entity};
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let db = crate::models::create_db("sqlite::memory:", None).await.unwrap();
+        let db = crate::models::create_db("sqlite::memory:", None).await.must();
         let requests = Arc::new(AtomicUsize::new(0));
         let captured = requests.clone();
         let app = axum::Router::new().route("/upload", axum::routing::post(move || {
@@ -1278,31 +1302,31 @@ response_success = {{ path = "code", equals = 0 }}
                 "signaling_url": "https://archive.example.com/flow.jsonl",
             })) }
         }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let address = listener.local_addr().must();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.must() });
         let upload: SipFlowUploadConfig = toml::from_str(&format!(
             "type = \"http\"\nurl = \"http://{address}/upload\"\nsignaling = true\nmedia = false\nresponse_url_path = \"data.url\"\n"
-        )).unwrap();
+        )).must();
         let runtime = Arc::new(SipFlowUploadRuntime::for_config(Some(local_sipflow_config(Some(upload)))));
         let hook: Box<dyn CallRecordHook> = if remote {
             Box::new(crate::callrecord::sipflow_remote_upload::SipFlowRemoteUploadHook::new(
                 vec![crate::config::SipFlowClusterNode { udp: "127.0.0.1:0".into(), http: format!("http://{address}") }],
                 runtime, Some(db.clone()), Arc::new(std::sync::OnceLock::new()),
-            ).unwrap())
+            ).must())
         } else {
             Box::new(SipFlowUploadHook::new(Arc::new(SingleFlowBackend),
-                Arc::new(std::sync::OnceLock::new()), runtime, Some(db.clone())).unwrap())
+                Arc::new(std::sync::OnceLock::new()), runtime, Some(db.clone())).must())
         };
         let mut records = [make_record(), make_record()];
         records[0].call_id = "archive-first".into();
         records[1].call_id = "archive-second".into();
-        crate::callrecord::database::persist_call_records(&db, &records).await.unwrap();
-        db.execute_unprepared("CREATE TRIGGER reject_first_archive BEFORE UPDATE OF metadata ON rustpbx_call_records             WHEN OLD.call_id = 'archive-first' BEGIN SELECT RAISE(FAIL, 'index write rejected'); END").await.unwrap();
+        crate::callrecord::database::persist_call_records(&db, &records).await.must();
+        db.execute_unprepared("CREATE TRIGGER reject_first_archive BEFORE UPDATE OF metadata ON rustpbx_call_records             WHEN OLD.call_id = 'archive-first' BEGIN SELECT RAISE(FAIL, 'index write rejected'); END").await.must();
         assert!(hook.on_record_completed(&mut records).await.is_err());
         assert_eq!(requests.load(Ordering::SeqCst), 2, "one index failure must not skip the next upload");
-        let second = Entity::find().filter(Column::CallId.eq("archive-second")).one(&db).await.unwrap().unwrap();
-        assert_eq!(second.metadata.unwrap()["sipflow_fragments"].as_object().unwrap().len(), 1);
+        let second = Entity::find().filter(Column::CallId.eq("archive-second")).one(&db).await.must().must();
+        assert_eq!(second.metadata.must()["sipflow_fragments"].as_object().must().len(), 1);
         server.abort();
     }
 
@@ -1336,7 +1360,7 @@ response_success = {{ path = "code", equals = 0 }}
             media = false
         "#,
         )
-        .unwrap();
+        .must();
         let slot: SipFlowConfigSlot =
             Arc::new(ArcSwap::new(Arc::new(Some(local_sipflow_config(Some(
                 s3_config,
@@ -1348,20 +1372,20 @@ response_success = {{ path = "code", equals = 0 }}
             runtime,
             None,
         )
-        .unwrap();
+        .must();
 
         let mut record = make_record();
         hook.on_record_enrich(std::slice::from_mut(&mut record))
             .await
-            .unwrap();
+            .must();
         assert!(
             record
                 .details
                 .metadata
                 .as_ref()
-                .unwrap()["sipflow_jsonl"]
+                .must()["sipflow_jsonl"]
                 .as_str()
-                .unwrap()
+                .must()
                 .starts_with("http://127.0.0.1:9000/old-bucket/"),
             "S3 URL expected before reload"
         );
@@ -1375,13 +1399,13 @@ signaling = true
 media = false
 "#
         ))
-        .unwrap();
+        .must();
         slot.store(Arc::new(Some(local_sipflow_config(Some(http_config)))));
 
         let mut record = make_record();
         hook.on_record_enrich(std::slice::from_mut(&mut record))
             .await
-            .unwrap();
+            .must();
         assert!(
             record
                 .details
@@ -1395,8 +1419,8 @@ media = false
 
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .unwrap();
-        let body = String::from_utf8_lossy(&captured.lock().unwrap()).to_string();
+            .must();
+        let body = String::from_utf8_lossy(&captured.lock().must()).to_string();
         assert!(
             body.contains("name=\"signaling\""),
             "jsonl must be POSTed to the HTTP endpoint after reload: {body}"
@@ -1433,11 +1457,11 @@ media = false
         )
         .await;
         assert_eq!(
-            *queried_call_ids.lock().unwrap(),
+            *queried_call_ids.lock().must(),
             ["caller-call-id", "callee-call-id"]
         );
         assert_eq!(
-            *queried_ranges.lock().unwrap(),
+            *queried_ranges.lock().must(),
             vec![
                 (
                     (start - chrono::Duration::seconds(1)).timestamp_micros(),
@@ -1447,8 +1471,8 @@ media = false
             ]
         );
 
-        queried_call_ids.lock().unwrap().clear();
-        queried_ranges.lock().unwrap().clear();
+        queried_call_ids.lock().must().clear();
+        queried_ranges.lock().must().clear();
         upload_signaling_flow(
             &upload_config,
             &backend,
@@ -1463,7 +1487,7 @@ media = false
         )
         .await;
         assert_eq!(
-            *queried_call_ids.lock().unwrap(),
+            *queried_call_ids.lock().must(),
             ["callee-call-id", "caller-call-id"]
         );
     }
@@ -1485,10 +1509,10 @@ endpoint = "https://s3.amazonaws.com"
 root = "recordings"
 "#;
         let cfg: crate::config::SipFlowConfig =
-            toml::from_str(toml_str).expect("should parse s3 upload config");
+            toml::from_str(toml_str).must();
         match cfg {
             crate::config::SipFlowConfig::Local { upload, .. } => {
-                let upload = upload.expect("upload should be set");
+                let upload = upload.must();
                 match upload {
                     SipFlowUploadConfig::S3 { bucket, region, .. } => {
                         assert_eq!(bucket, "my-recordings");
@@ -1512,10 +1536,10 @@ type = "http"
 url = "https://example.com/recordings"
 "#;
         let cfg: crate::config::SipFlowConfig =
-            toml::from_str(toml_str).expect("should parse http upload config");
+            toml::from_str(toml_str).must();
         match cfg {
             crate::config::SipFlowConfig::Local { upload, .. } => {
-                let upload = upload.expect("upload should be set");
+                let upload = upload.must();
                 match upload {
                     SipFlowUploadConfig::Http { url, .. } => {
                         assert_eq!(url, "https://example.com/recordings");
@@ -1543,14 +1567,14 @@ connect_timeout_ms = 1500
 request_timeout_ms = 7000
 "#;
         let cfg: crate::config::SipFlowConfig =
-            toml::from_str(toml_str).expect("should parse http upload config");
+            toml::from_str(toml_str).must();
         let upload = match cfg {
             crate::config::SipFlowConfig::Local { upload, .. } => {
-                upload.expect("upload should be set")
+                upload.must()
             }
             _ => panic!("expected Local sipflow config"),
         };
-        let http = upload.http_upload_config().expect("http config");
+        let http = upload.http_upload_config().must();
         assert_eq!(http.url, "https://example.com/recordings/{key}");
         assert_eq!(http.file_field.as_deref(), Some("filecontent"));
         assert_eq!(http.response_url_path.as_deref(), Some("data.url"));
@@ -1572,10 +1596,10 @@ type = "http"
 url = "https://example.com/recordings"
 "#;
         let cfg: crate::config::SipFlowConfig =
-            toml::from_str(toml_str).expect("should parse remote sipflow with upload");
+            toml::from_str(toml_str).must();
         match cfg {
             crate::config::SipFlowConfig::Remote { upload, .. } => {
-                let upload = upload.expect("upload should be set");
+                let upload = upload.must();
                 match upload {
                     SipFlowUploadConfig::Http { url, .. } => {
                         assert_eq!(url, "https://example.com/recordings");
@@ -1594,7 +1618,7 @@ type = "local"
 root = "/var/sipflow"
 "#;
         let cfg: crate::config::SipFlowConfig =
-            toml::from_str(toml_str).expect("should parse sipflow without upload");
+            toml::from_str(toml_str).must();
         match cfg {
             crate::config::SipFlowConfig::Local { upload, .. } => {
                 assert!(upload.is_none(), "upload should default to None");
@@ -1611,7 +1635,7 @@ udp_addr = "127.0.0.1:3000"
 http_addr = "http://127.0.0.1:3001"
 "#;
         let cfg: crate::config::SipFlowConfig =
-            toml::from_str(toml_str).expect("should parse remote sipflow without upload");
+            toml::from_str(toml_str).must();
         match cfg {
             crate::config::SipFlowConfig::Remote { upload, .. } => {
                 assert!(upload.is_none(), "upload should default to None");
@@ -1631,10 +1655,10 @@ type = "http"
 url = "https://example.com/recordings"
 "#;
         let cfg: crate::config::SipFlowConfig =
-            toml::from_str(toml_str).expect("should parse http upload config");
+            toml::from_str(toml_str).must();
         match cfg {
             crate::config::SipFlowConfig::Local { upload, .. } => {
-                let upload = upload.expect("upload should be set");
+                let upload = upload.must();
                 match upload {
                     SipFlowUploadConfig::Http { signaling, .. } => {
                         assert_eq!(signaling, None, "signaling should default to None");
@@ -1664,10 +1688,10 @@ root = "recordings"
 signaling = true
 "#;
         let cfg: crate::config::SipFlowConfig =
-            toml::from_str(toml_str).expect("should parse s3 upload config with signaling");
+            toml::from_str(toml_str).must();
         match cfg {
             crate::config::SipFlowConfig::Local { upload, .. } => {
-                let upload = upload.expect("upload should be set");
+                let upload = upload.must();
                 match upload {
                     SipFlowUploadConfig::S3 { signaling, .. } => {
                         assert_eq!(signaling, Some(true));
@@ -1691,10 +1715,10 @@ url = "https://example.com/recordings"
 signaling = true
 "#;
         let cfg: crate::config::SipFlowConfig =
-            toml::from_str(toml_str).expect("should parse http upload config with signaling");
+            toml::from_str(toml_str).must();
         match cfg {
             crate::config::SipFlowConfig::Local { upload, .. } => {
-                let upload = upload.expect("upload should be set");
+                let upload = upload.must();
                 match upload {
                     SipFlowUploadConfig::Http { signaling, .. } => {
                         assert_eq!(signaling, Some(true));
@@ -1725,10 +1749,10 @@ root = "sipflow"
 signaling = true
 "#;
         let cfg: crate::config::SipFlowConfig =
-            toml::from_str(toml_str).expect("should parse remote s3 upload with signaling");
+            toml::from_str(toml_str).must();
         match cfg {
             crate::config::SipFlowConfig::Remote { upload, .. } => {
-                let upload = upload.expect("upload should be set");
+                let upload = upload.must();
                 match upload {
                     SipFlowUploadConfig::S3 {
                         signaling, bucket, ..

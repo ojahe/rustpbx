@@ -3364,14 +3364,14 @@
                 };
                 const tt = options?.t || {};
                 return [
-                    { id: 'platform', label: tget(tt, 'settings_page.platform_overview') || 'Platform overview' },
-                    { id: 'network_profiles', label: tget(tt, 'settings_page.network_profiles') || 'Network profiles' },
-                    { id: 'proxy', label: tget(tt, 'settings_page.proxy_settings') || 'Proxy settings' },
-                    { id: 'recording_storage', label: tget(tt, 'settings_page.recording_storage') || 'Recording & Storage' },
-                    { id: 'security', label: tget(tt, 'settings_page.security_posture') || 'Security posture' },
-                    { id: 'logs', label: tget(tt, 'settings_page.logs_viewer') || 'Logs', requiresSuperuser: true },
-                    { id: 'rwi', label: tget(tt, 'settings_page.rwi_settings') || 'RWI' },
-                    { id: 'cluster', label: tget(tt, 'settings_page.cluster') || 'Cluster', requireClusterData: true },
+                    { id: 'platform', label: tget(tt, 'settings_page.platform_overview') || 'Platform overview', requiresPlatformAdmin: true },
+                    { id: 'network_profiles', label: tget(tt, 'settings_page.network_profiles') || 'Network profiles', requiresPlatformAdmin: true },
+                    { id: 'proxy', label: tget(tt, 'settings_page.proxy_settings') || 'Proxy settings', requiresPlatformAdmin: true },
+                    { id: 'recording_storage', label: tget(tt, 'settings_page.recording_storage') || 'Recording & Storage', requiresPlatformAdmin: true },
+                    { id: 'security', label: tget(tt, 'settings_page.security_posture') || 'Security posture', requiresPlatformAdmin: true },
+                    { id: 'logs', label: tget(tt, 'settings_page.logs_viewer') || 'Logs', requiresPlatformAdmin: true },
+                    { id: 'rwi', label: tget(tt, 'settings_page.rwi_settings') || 'RWI', requiresPlatformAdmin: true },
+                    { id: 'cluster', label: tget(tt, 'settings_page.cluster') || 'Cluster', requiresPlatformAdmin: true, requireClusterData: true },
                     { id: 'departments', label: tget(tt, 'settings_page.departments') || 'Departments' },
                     { id: 'users', label: tget(tt, 'settings_page.users_title') || 'Users', requiresPermission: 'users:manage' },
                     { id: 'roles', label: tget(tt, 'settings_page.roles_title') || 'Roles', requiresPermission: 'users:manage' },
@@ -3643,8 +3643,16 @@
                     ? JSON.parse(this.rawSettings || '{}')
                     : (this.rawSettings || {});
                 this.currentUser = options?.currentUser || data.current_user || this.currentUser || null;
-                if (!this.canManageUsers() && this.activeTab === 'users') {
-                    this.activeTab = 'platform';
+                if (!this.currentUser?.is_platform_admin) {
+                    if (this.activeTab === 'platform' || this.activeTab === 'network_profiles'
+                        || this.activeTab === 'proxy' || this.activeTab === 'recording_storage'
+                        || this.activeTab === 'security' || this.activeTab === 'logs'
+                        || this.activeTab === 'rwi' || this.activeTab === 'cluster') {
+                        this.activeTab = this.canManageUsers() ? 'users' : 'departments';
+                    }
+                }
+                if (!this.canManageUsers() && (this.activeTab === 'users' || this.activeTab === 'roles')) {
+                    this.activeTab = this.currentUser?.is_platform_admin ? 'platform' : 'departments';
                 }
                 this.amiEndpoint = options?.amiEndpoint || data.ami_endpoint || (data.proxy?.ami_path) || '/ami/v1';
                 this.platform = data.platform || {};
@@ -3764,6 +3772,9 @@
                     if (tab.requiresSuperuser && !this.currentUser?.is_superuser) {
                         return false;
                     }
+                    if (tab.requiresPlatformAdmin && !this.currentUser?.is_platform_admin) {
+                        return false;
+                    }
                     if (tab.requireClusterData && !this.rawSettings?.cluster) {
                         return false;
                     }
@@ -3772,6 +3783,14 @@
             },
             setActiveTab(tabId) {
                 if (this.activeTab === tabId) {
+                    return;
+                }
+                const targetTab = this.tabs.find((tab) => tab.id === tabId);
+                if (targetTab && targetTab.requiresPlatformAdmin && !this.currentUser?.is_platform_admin) {
+                    this.$dispatch('toast', {
+                        title: 'Restricted',
+                        message: 'Platform administrator privileges are required.',
+                    });
                     return;
                 }
                 if (tabId === 'logs') {

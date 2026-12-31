@@ -84,12 +84,35 @@ pub fn map_telephone_event_duration(
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
 
     #[test]
     fn telephone_event_duration_maps_48k_to_8k() {
         let mapped = map_telephone_event_duration(&[2, 0x8a, 0x12, 0xc0], 48000, 8000)
-            .expect("supported clocks");
+            .must();
         assert_eq!(&mapped[..2], &[2, 0x8a]);
         assert_eq!(u16::from_be_bytes([mapped[2], mapped[3]]), 800);
     }
@@ -97,7 +120,7 @@ mod tests {
     #[test]
     fn telephone_event_duration_caps_before_48k_multiplication() {
         let mapped = map_telephone_event_duration(&[5, 0x87, 0xff, 0xff], 8000, 48000)
-            .expect("supported clocks");
+            .must();
         assert_eq!(u16::from_be_bytes([mapped[2], mapped[3]]), 65_532);
     }
 

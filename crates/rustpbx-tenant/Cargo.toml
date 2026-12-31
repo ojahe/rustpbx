@@ -1,6 +1,6 @@
 [package]
 name = "rustpbx-tenant"
-version = "0.5.2"
+version = "1.0.0"
 edition = "2024"
 description = "Database-backed logical tenants, hashed API tokens and audit log for RustPBX control-plane services"
 license = "MIT"

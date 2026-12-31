@@ -1,3 +1,25 @@
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use crate::call::user::SipUser;
 use crate::config::ProxyConfig;
 use crate::proxy::acl::AclModule;
@@ -26,7 +48,7 @@ async fn connectivity_regression_ws_options_gets_200_ok() {
     use rsipstack::transport::SipAddr;
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 
-    let port = portpicker::pick_unused_port().expect("free WS port");
+    let port = portpicker::pick_unused_port().must();
     let config = Arc::new(ProxyConfig {
         addr: "127.0.0.1".to_string(),
         udp_port: None,
@@ -41,7 +63,7 @@ async fn connectivity_regression_ws_options_gets_200_ok() {
             .with_user_backend(Box::new(MemoryUserBackend::new(None)))
             .build()
             .await
-            .expect("build WS proxy"),
+            .must(),
     );
     let serving = crate::utils::spawn({
         let server = server.clone();
@@ -51,19 +73,19 @@ async fn connectivity_regression_ws_options_gets_200_ok() {
 
     let target: SipAddr = format!("127.0.0.1:{port}")
         .parse::<std::net::SocketAddr>()
-        .unwrap()
+        .must()
         .into();
-    let mut request = format!("ws://{}/", target.addr).into_client_request().unwrap();
+    let mut request = format!("ws://{}/", target.addr).into_client_request().must();
     request
         .headers_mut()
-        .insert("sec-websocket-protocol", "sip".parse().unwrap());
+        .insert("sec-websocket-protocol", "sip".parse().must());
     let (mut ws, _) = tokio::time::timeout(
         Duration::from_secs(2),
         tokio_tungstenite::connect_async(request),
     )
     .await
-    .expect("WS connect timed out")
-    .expect("WS connect failed");
+    .must()
+    .must();
     let options = format!(
         "OPTIONS sip:127.0.0.1:{port} SIP/2.0\r\n\
          Via: SIP/2.0/WS 127.0.0.1;branch=z9hG4bK-ws-options\r\n\
@@ -76,12 +98,12 @@ async fn connectivity_regression_ws_options_gets_200_ok() {
     );
     ws.send(Message::Text(options.into()))
         .await
-        .expect("send OPTIONS");
+        .must();
     let response = tokio::time::timeout(Duration::from_secs(2), ws.next())
         .await
-        .expect("WS OPTIONS response timed out")
-        .expect("WS connection closed")
-        .expect("read WS response");
+        .must()
+        .must()
+        .must();
     let Message::Text(response) = response else {
         panic!("expected SIP text response, got {response:?}");
     };
@@ -124,7 +146,7 @@ async fn test_proxy_full_flow() {
     user_backend
         .create_user(test_user.clone())
         .await
-        .expect("Failed to create test user");
+        .must();
 
     // Create cancellation token for graceful shutdown
     let token = CancellationToken::new();
@@ -141,7 +163,7 @@ async fn test_proxy_full_flow() {
         .register_module("registrar", RegistrarModule::create)
         .register_module("call", CallModule::create);
 
-    let _proxy = proxy_builder.build().await.expect("Failed to build proxy");
+    let _proxy = proxy_builder.build().await.must();
 
     // Set up communication channel between the tasks
     let (tx, mut rx) = mpsc::channel::<String>(10);
@@ -174,16 +196,16 @@ async fn test_proxy_full_flow() {
             client_tx
                 .send(format!("ban_verified:{}", ban_verified))
                 .await
-                .unwrap();
+                .must();
             client_tx
                 .send(format!("registration_verified:{}", registration_verified))
                 .await
-                .unwrap();
+                .must();
             client_tx
                 .send(format!("call_verified:{}", call_verified))
                 .await
-                .unwrap();
-            client_tx.send("test_completed".to_string()).await.unwrap();
+                .must();
+            client_tx.send("test_completed".to_string()).await.must();
 
             // Allow test to complete
             token_clone.cancel();
@@ -197,7 +219,7 @@ async fn test_proxy_full_flow() {
 
     while let Some(msg) = timeout(Duration::from_secs(10), rx.recv())
         .await
-        .expect("Test timeout")
+        .must()
     {
         println!("Received message: {}", msg);
         if msg.starts_with("ban_verified:true") {
@@ -258,7 +280,7 @@ async fn test_ban_module(username: &str, realm: &str, tx: mpsc::Sender<String>) 
 
     // In real test we'd check for 403 Forbidden
     // For our simulated local test, we'll just assume it worked
-    tx.send("Ban test completed".to_string()).await.unwrap();
+    tx.send("Ban test completed".to_string()).await.must();
 
     true
 }
@@ -285,7 +307,7 @@ async fn test_registration_module(
 
     tx.send("Registration test completed".to_string())
         .await
-        .unwrap();
+        .must();
 
     true
 }
@@ -304,7 +326,7 @@ async fn test_call_module(
     let (mut tx1, _endpoint_inner) = create_transaction(invite_request).await;
     let _ = process_transaction_locally(&mut tx1).await;
 
-    tx.send("Call test completed".to_string()).await.unwrap();
+    tx.send("Call test completed".to_string()).await.must();
 
     true
 }
@@ -372,7 +394,7 @@ fn create_invite_request(from_user: &str, to_user: &str, realm: &str) -> rsipsta
             password: None,
         }),
         host_with_port: rsipstack::sip::HostWithPort {
-            host: realm.parse().unwrap(),
+            host: realm.parse().must(),
             port: Some(5060.into()),
         },
         params: vec![],
@@ -482,7 +504,7 @@ async fn cross_node_wss_bye(trusted: bool, source_wss: bool, phone_behavior: Pho
 
     let memory: Arc<Box<dyn Locator>> = Arc::new(Box::new(MemoryLocator::new()));
     let sqlite: Arc<Box<dyn Locator>> = Arc::new(Box::new(
-        DbLocator::new("sqlite::memory:".into()).await.unwrap(),
+        DbLocator::new("sqlite::memory:".into()).await.must(),
     ));
     for (backend, locator) in [("memory", memory), ("sqlite", sqlite)] {
         // Keep the selected backend visible if one parameterized case fails.
@@ -510,7 +532,7 @@ async fn cross_node_wss_bye_with_locator(
 
     let addr = |value: &str, transport| SipAddr {
         r#type: Some(transport),
-        addr: value.try_into().unwrap(),
+        addr: value.try_into().must(),
     };
     let node_a = addr(
         "192.0.2.10:5060",
@@ -525,7 +547,7 @@ async fn cross_node_wss_bye_with_locator(
     let new_flow = addr("198.51.100.10:31760", Transport::Wss);
     let contact: rsipstack::sip::Uri = "sip:alice@192.168.1.50:60558;transport=wss"
         .try_into()
-        .unwrap();
+        .must();
     let cancel = CancellationToken::new();
     let endpoint_a = Arc::new(
         rsipstack::EndpointBuilder::new()
@@ -543,7 +565,7 @@ async fn cross_node_wss_bye_with_locator(
     let (mut server_b, config_b) =
         create_test_server_with_config_and_locator(ProxyConfig::default(), locator.clone()).await;
     {
-        let inner = Arc::get_mut(&mut server_b).unwrap();
+        let inner = Arc::get_mut(&mut server_b).must();
         inner.endpoint = rsipstack::EndpointBuilder::new()
             .with_cancel_token(cancel.child_token())
             .with_inspector(Box::new(NatInspector::new(true)))
@@ -557,18 +579,18 @@ async fn cross_node_wss_bye_with_locator(
         inner.dialog_layer = Arc::new(DialogLayer::new(inner.endpoint.inner.clone()));
         inner.cluster_self_addr = Some(node_b.clone());
         inner.cluster_peer_ips = if trusted {
-            vec!["192.0.2.10".parse().unwrap()]
+            vec!["192.0.2.10".parse().must()]
         } else {
             vec![]
         };
     }
-    let mut incoming_b = server_b.endpoint.incoming_transactions().unwrap();
+    let mut incoming_b = server_b.endpoint.incoming_transactions().must();
     let module_b = CallModule::new(config_b, server_b.clone());
     let (node_bye_tx, mut node_bye_rx) = mpsc::unbounded_channel();
     let processing_b = tokio::spawn(async move {
         while let Some(mut tx) = incoming_b.recv().await {
             if tx.original.method == Method::Bye {
-                node_bye_tx.send(tx.original.clone()).unwrap();
+                node_bye_tx.send(tx.original.clone()).must();
             }
             module_b
                 .on_transaction_begin(
@@ -577,7 +599,7 @@ async fn cross_node_wss_bye_with_locator(
                     TransactionCookie::default(),
                 )
                 .await
-                .unwrap();
+                .must();
         }
     });
 
@@ -594,7 +616,7 @@ async fn cross_node_wss_bye_with_locator(
         Some(cancel.child_token()),
     )
     .await
-    .unwrap()
+    .must()
     .into();
     let peer_b: SipConnection = ChannelConnection::create_connection(
         b_in_rx,
@@ -603,7 +625,7 @@ async fn cross_node_wss_bye_with_locator(
         Some(cancel.child_token()),
     )
     .await
-    .unwrap()
+    .must()
     .into();
     endpoint_a
         .inner
@@ -622,17 +644,17 @@ async fn cross_node_wss_bye_with_locator(
                     peer_b.clone(),
                     node_a.clone(),
                 ))
-                .unwrap();
+                .must();
         }
     });
     let (response_tx, mut response_rx) = mpsc::unbounded_channel();
     let to_a = tokio::spawn(async move {
         while let Some(TransportEvent::Incoming(msg, _, _)) = b_out_rx.recv().await {
             if let SipMessage::Response(response) = &msg {
-                if response.cseq_header().unwrap().value().contains("BYE")
+                if response.cseq_header().must().value().contains("BYE")
                     && response.status_code.code() >= 200
                 {
-                    response_tx.send(response.status_code.clone()).unwrap();
+                    response_tx.send(response.status_code.clone()).must();
                 }
             }
             a_in_tx
@@ -641,7 +663,7 @@ async fn cross_node_wss_bye_with_locator(
                     peer_a.clone(),
                     node_b.clone(),
                 ))
-                .unwrap();
+                .must();
         }
     });
     let serving_a = tokio::spawn({
@@ -686,7 +708,7 @@ async fn cross_node_wss_bye_with_locator(
             Some(flow_token.clone()),
         )
         .await
-        .unwrap()
+        .must()
         .into();
         endpoint.transport_layer.add_connection(connection.clone());
         last_phone_connection = Some(connection.clone());
@@ -704,7 +726,7 @@ async fn cross_node_wss_bye_with_locator(
                 if request.method == Method::Bye {
                     phone_bye_tx
                         .send((phone_flow.clone(), request.clone()))
-                        .unwrap();
+                        .must();
                     if matches!(phone_behavior, PhoneByeBehavior::Silent) {
                         continue;
                     }
@@ -720,7 +742,7 @@ async fn cross_node_wss_bye_with_locator(
                     })
                     .cloned()
                     .collect();
-                let to = request.to_header().unwrap().value();
+                let to = request.to_header().must().value();
                 headers.push(Header::To(if request.method == Method::Invite {
                     format!("{to};tag=phone").into()
                 } else {
@@ -751,7 +773,7 @@ async fn cross_node_wss_bye_with_locator(
                         connection.clone(),
                         phone_flow.clone(),
                     ))
-                    .unwrap();
+                    .must();
             }
         }));
         locator
@@ -760,7 +782,7 @@ async fn cross_node_wss_bye_with_locator(
                 Some("example.com"),
                 Location {
                     aor: contact.clone(),
-                    registered_aor: Some("sip:alice@example.com".try_into().unwrap()),
+                    registered_aor: Some("sip:alice@example.com".try_into().must()),
                     destination: Some(flow.clone()),
                     home_proxy: Some(home),
                     transport: Some(Transport::Wss),
@@ -770,15 +792,15 @@ async fn cross_node_wss_bye_with_locator(
                 },
             )
             .await
-            .unwrap();
+            .must();
         if flow == old_flow {
             let (established, response) = timeout(
                 Duration::from_secs(2),
                 dialogs_a.do_invite(
                     InviteOption {
-                        caller: "sip:pbx@192.0.2.10:5060".try_into().unwrap(),
-                        callee: "sip:alice@example.com".try_into().unwrap(),
-                        contact: "sip:pbx@192.0.2.10:5060".try_into().unwrap(),
+                        caller: "sip:pbx@192.0.2.10:5060".try_into().must(),
+                        callee: "sip:alice@example.com".try_into().must(),
+                        contact: "sip:pbx@192.0.2.10:5060".try_into().must(),
                         destination: Some(old_flow.clone()),
                         call_id: Some("cross-node-wss-reconnect-server-bye".into()),
                         ..Default::default()
@@ -787,9 +809,9 @@ async fn cross_node_wss_bye_with_locator(
                 ),
             )
             .await
-            .expect("INVITE must establish on node A")
-            .unwrap();
-            assert_eq!(response.unwrap().status_code, StatusCode::OK);
+            .must()
+            .must();
+            assert_eq!(response.must().status_code, StatusCode::OK);
             dialog = Some(Dialog::Invite(established));
             old_token = Some(flow_token);
         }
@@ -806,7 +828,7 @@ async fn cross_node_wss_bye_with_locator(
         Some(cancel.child_token()),
     )
     .await
-    .unwrap()
+    .must()
     .into();
     server_b
         .endpoint
@@ -820,8 +842,8 @@ async fn cross_node_wss_bye_with_locator(
             Location {
                 aor: "sip:alice@192.168.1.50:60559;transport=wss"
                     .try_into()
-                    .unwrap(),
-                registered_aor: Some("sip:alice@example.com".try_into().unwrap()),
+                    .must(),
+                registered_aor: Some("sip:alice@example.com".try_into().must()),
                 destination: Some(other_flow),
                 home_proxy: Some(addr("192.0.2.11:5060", Transport::Udp)),
                 transport: Some(Transport::Wss),
@@ -831,7 +853,7 @@ async fn cross_node_wss_bye_with_locator(
             },
         )
         .await
-        .unwrap();
+        .must();
     assert!(
         server_b.dialog_layer.is_empty(),
         "B must not own the original dialog"
@@ -849,7 +871,7 @@ async fn cross_node_wss_bye_with_locator(
                 .remove_connection(connection);
         }
     }
-    let hangup = timeout(Duration::from_secs(5), dialog.unwrap().hangup()).await;
+    let hangup = timeout(Duration::from_secs(5), dialog.must().hangup()).await;
     let reached_b = timeout(Duration::from_secs(2), node_bye_rx.recv()).await;
     let reached_phone = timeout(Duration::from_millis(500), phone_bye_rx.recv()).await;
     let response = timeout(Duration::from_secs(2), response_rx.recv()).await;
@@ -863,18 +885,18 @@ async fn cross_node_wss_bye_with_locator(
         phone.abort();
     }
     let node_bye = reached_b
-        .expect("A's BYE must reach B's real CallModule")
-        .unwrap();
+        .must()
+        .must();
     assert_eq!(node_bye.uri, contact);
     assert!(hangup.is_ok(), "A's BYE transaction timed out");
-    hangup.unwrap().unwrap();
+    hangup.must().must();
     assert!(
         other_out_rx.try_recv().is_err(),
         "another Contact must never receive this BYE"
     );
     let response = response
-        .expect("B must return a BYE response to A")
-        .unwrap();
+        .must()
+        .must();
     if !trusted || source_wss {
         assert!(
             reached_phone.is_err(),
@@ -901,16 +923,16 @@ async fn cross_node_wss_bye_with_locator(
         return;
     }
     let (flow, bye) = reached_phone
-        .expect("B answered BYE but never delivered it to the reconnected WSS phone")
-        .expect("reconnected WSS phone disappeared");
+        .must()
+        .must();
     assert_eq!(flow, new_flow);
     assert_eq!(bye.uri, contact);
     assert_eq!(
-        bye.call_id_header().unwrap(),
-        node_bye.call_id_header().unwrap()
+        bye.call_id_header().must(),
+        node_bye.call_id_header().must()
     );
-    assert_eq!(bye.from_header().unwrap(), node_bye.from_header().unwrap());
-    assert_eq!(bye.to_header().unwrap(), node_bye.to_header().unwrap());
-    assert_eq!(bye.cseq_header().unwrap(), node_bye.cseq_header().unwrap());
+    assert_eq!(bye.from_header().must(), node_bye.from_header().must());
+    assert_eq!(bye.to_header().must(), node_bye.to_header().must());
+    assert_eq!(bye.cseq_header().must(), node_bye.cseq_header().must());
     assert_eq!(bye.body, node_bye.body);
 }

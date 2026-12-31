@@ -1,3 +1,25 @@
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use super::rtp_utils::RtpPacket;
 use anyhow::Result;
 use tracing::info;
@@ -161,7 +183,7 @@ async fn test_rtp_data_integrity() -> Result<()> {
 
     for packet in &packets {
         let encoded = packet.encode();
-        let decoded = RtpPacket::decode(&encoded).unwrap();
+        let decoded = RtpPacket::decode(&encoded).must();
         assert_eq!(decoded.ssrc, packet.ssrc);
         assert_eq!(decoded.sequence_number, packet.sequence_number);
         assert_eq!(decoded.timestamp, packet.timestamp);

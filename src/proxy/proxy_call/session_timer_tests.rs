@@ -1,5 +1,26 @@
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
     use crate::config::SessionTimerMode;
     use crate::proxy::proxy_call::session_timer::*;
     use std::sync::{Arc, Mutex};
@@ -339,7 +360,7 @@ mod tests {
         let result = SessionExpires::parse("1800;refresher=uac");
         assert!(result.is_some());
 
-        let session_expires = result.unwrap();
+        let session_expires = result.must();
         assert_eq!(session_expires.interval, Duration::from_secs(1800));
         assert_eq!(session_expires.refresher, Some(SessionRefresherParam::Uac));
     }
@@ -349,7 +370,7 @@ mod tests {
         let result = SessionExpires::parse("3600;refresher=uas");
         assert!(result.is_some());
 
-        let session_expires = result.unwrap();
+        let session_expires = result.must();
         assert_eq!(session_expires.interval, Duration::from_secs(3600));
         assert_eq!(session_expires.refresher, Some(SessionRefresherParam::Uas));
     }
@@ -359,7 +380,7 @@ mod tests {
         let result = SessionExpires::parse("1800");
         assert!(result.is_some());
 
-        let session_expires = result.unwrap();
+        let session_expires = result.must();
         assert_eq!(session_expires.interval, Duration::from_secs(1800));
         assert_eq!(session_expires.refresher, None);
     }
@@ -542,10 +563,10 @@ mod tests {
         assert!(next.is_some());
         // Should be at half interval (50s)
         let expected = now + Duration::from_secs(50);
-        let diff = if next.unwrap() > expected {
-            next.unwrap() - expected
+        let diff = if next.must() > expected {
+            next.must() - expected
         } else {
-            expected - next.unwrap()
+            expected - next.must()
         };
         assert!(diff < Duration::from_millis(10));
     }
@@ -571,10 +592,10 @@ mod tests {
         assert!(exp.is_some());
         // Should be at full interval (100s)
         let expected = now + Duration::from_secs(100);
-        let diff = if exp.unwrap() > expected {
-            exp.unwrap() - expected
+        let diff = if exp.must() > expected {
+            exp.must() - expected
         } else {
-            expected - exp.unwrap()
+            expected - exp.must()
         };
         assert!(diff < Duration::from_millis(10));
     }
@@ -591,8 +612,8 @@ mod tests {
         let remaining = timer.time_until_expiration();
         assert!(remaining.is_some());
         // Should be close to 100s
-        assert!(remaining.unwrap() <= Duration::from_secs(100));
-        assert!(remaining.unwrap() > Duration::from_secs(99));
+        assert!(remaining.must() <= Duration::from_secs(100));
+        assert!(remaining.must() > Duration::from_secs(99));
     }
 
     #[test]
@@ -606,7 +627,7 @@ mod tests {
         };
         let remaining = timer.time_until_expiration();
         assert!(remaining.is_some());
-        assert_eq!(remaining.unwrap(), Duration::ZERO);
+        assert_eq!(remaining.must(), Duration::ZERO);
     }
 
     #[test]
@@ -621,8 +642,8 @@ mod tests {
         let remaining = timer.time_until_refresh();
         assert!(remaining.is_some());
         // Should be close to 50s (half interval)
-        assert!(remaining.unwrap() <= Duration::from_secs(50));
-        assert!(remaining.unwrap() > Duration::from_secs(49));
+        assert!(remaining.must() <= Duration::from_secs(50));
+        assert!(remaining.must() > Duration::from_secs(49));
     }
 
     // ==================== Header Building Tests ====================
@@ -780,7 +801,7 @@ mod tests {
 
         let value = get_header_value(&headers, HEADER_SUPPORTED);
         assert!(value.is_some());
-        assert!(value.unwrap().contains("timer"));
+        assert!(value.must().contains("timer"));
     }
 
     #[test]
@@ -1124,9 +1145,9 @@ mod tests {
     #[test]
     fn test_concurrent_timer_access() {
         let timer = Arc::new(Mutex::new(SessionTimerState::default()));
-        timer.lock().unwrap().enabled = true;
-        timer.lock().unwrap().active = true;
-        timer.lock().unwrap().session_interval = Duration::from_secs(100);
+        timer.lock().must().enabled = true;
+        timer.lock().must().active = true;
+        timer.lock().must().session_interval = Duration::from_secs(100);
 
         // Simulate concurrent access
         let timer1 = timer.clone();
@@ -1134,18 +1155,18 @@ mod tests {
 
         // Thread 1: Check if refresh needed
         let _needs_refresh = {
-            let t = timer1.lock().unwrap();
+            let t = timer1.lock().must();
             t.should_refresh()
         };
 
         // Thread 2: Update refresh time
         {
-            let mut t = timer2.lock().unwrap();
+            let mut t = timer2.lock().must();
             t.update_refresh();
         }
 
         // Verify state
-        let t = timer.lock().unwrap();
+        let t = timer.lock().must();
         assert_eq!(t.refresh_count, 1);
     }
 

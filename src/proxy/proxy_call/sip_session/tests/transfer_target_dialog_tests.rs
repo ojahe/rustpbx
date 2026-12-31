@@ -42,7 +42,7 @@ async fn consult_session_with_setup(
     .await;
     if let Some(peer) = cluster_peer {
         Arc::get_mut(&mut server)
-            .expect("unique server")
+            .must()
             .cluster_peer_ips = vec![peer];
     }
     let request = create_test_request(
@@ -57,10 +57,10 @@ async fn consult_session_with_setup(
     let dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("server dialog");
+        .must();
     let local_id = "aabbccddeeff0011";
     let mut dialplan = Dialplan::new(local_id.into(), request, DialDirection::Inbound)
-        .with_caller("sip:alice@example.test".parse().unwrap());
+        .with_caller("sip:alice@example.test".parse().must());
     if let Some(ctx) = dialplan_ctx {
         dialplan.extensions.insert(ctx);
     }
@@ -96,7 +96,7 @@ async fn consult_session_with_setup(
     let callee_dialog = session
         .caller_dialog
         .as_ref()
-        .expect("caller dialog")
+        .must()
         .clone();
     let mut callee = Leg::new(LegId::from("callee"));
     callee.state = LegState::Connected;
@@ -126,10 +126,10 @@ async fn transfer_target_dialog_local_leg_is_not_marked_as_hop() {
             .await
             .success
     );
-    let info = rx.await.unwrap().expect("dialog resolved");
+    let info = rx.await.must().must();
     assert!(!info.remote_registered, "local leg must not be a hop");
     assert!(info.endpoint_matched, "endpoint match must be flagged");
-    assert_eq!(info.call_id, session.caller_dialog.as_ref().unwrap().id().call_id);
+    assert_eq!(info.call_id, session.caller_dialog.as_ref().must().id().call_id);
 }
 
 /// Cross-node consult: the callee leg was dialed through the peer's home
@@ -156,7 +156,7 @@ async fn transfer_target_dialog_cluster_hop_leg_is_marked() {
             .await
             .success
     );
-    let info = rx.await.unwrap().expect("dialog resolved");
+    let info = rx.await.must().must();
     assert!(info.remote_registered, "hop leg must be flagged");
     assert!(info.endpoint_matched, "endpoint match must be flagged");
     // The root binding lets the peer filter foreign logical calls out.
@@ -182,10 +182,10 @@ async fn transfer_target_dialog_unknown_user_falls_back_to_callee_leg() {
             .await
             .success
     );
-    let info = rx.await.unwrap().expect("callee fallback");
+    let info = rx.await.must().must();
     assert_eq!(
         info.call_id,
-        session.caller_dialog.as_ref().unwrap().id().call_id
+        session.caller_dialog.as_ref().must().id().call_id
     );
     // The fallback answer is NOT endpoint-matched — peer scans must reject
     // it (an unrelated session on the same root would poison the stamp).
@@ -197,11 +197,11 @@ async fn transfer_target_dialog_unknown_user_falls_back_to_callee_leg() {
 
 fn delegated_location() -> crate::call::Location {
     let mut loc = crate::call::Location::default();
-    loc.aor = "sip:1002@example.test".parse().unwrap();
-    loc.registered_aor = Some("sip:1002@peer.example.test:35061".parse().unwrap());
+    loc.aor = "sip:1002@example.test".parse().must();
+    loc.registered_aor = Some("sip:1002@peer.example.test:35061".parse().must());
     loc.home_proxy = Some(rsipstack::transport::SipAddr {
         r#type: Some(rsipstack::sip::transport::Transport::Udp),
-        addr: "peer.example.test:35061".try_into().unwrap(),
+        addr: "peer.example.test:35061".try_into().must(),
     });
     loc
 }
@@ -228,7 +228,7 @@ async fn delegated_takeover_keeps_replaces_on_the_home_proxy_hop() {
     let mut session = consult_session_with_setup(
         "1002",
         false,
-        Some("192.0.2.44".parse().unwrap()),
+        Some("192.0.2.44".parse().must()),
         None,
         Some(crate::call::ReferReplacesContext {
             header: "replaced-call@h;to-tag=ttt;from-tag=fff".to_string(),
@@ -240,7 +240,7 @@ async fn delegated_takeover_keeps_replaces_on_the_home_proxy_hop() {
     let (option, callee_uri, _call_id, routed_via_home_proxy) = session
         .build_target_invite_option(&delegated_location(), None, None)
         .await
-        .expect("invite option");
+        .must();
     assert_eq!(
         replaces_headers(&option),
         vec!["replaced-call@h;to-tag=ttt;from-tag=fff".to_string()],
@@ -261,7 +261,7 @@ async fn direct_takeover_carries_replaces_and_skips_home_proxy() {
     let mut session = consult_session_with_setup(
         "1002",
         false,
-        Some("192.0.2.44".parse().unwrap()),
+        Some("192.0.2.44".parse().must()),
         Some(crate::call::ReferReplacesContext {
             header: "real-call@h;to-tag=rrr;from-tag=sss".to_string(),
             delegate_via_home_proxy: false,
@@ -273,7 +273,7 @@ async fn direct_takeover_carries_replaces_and_skips_home_proxy() {
     let (option, callee_uri, _call_id, routed_via_home_proxy) = session
         .build_target_invite_option(&delegated_location(), None, None)
         .await
-        .expect("invite option");
+        .must();
     assert_eq!(
         replaces_headers(&option),
         vec!["real-call@h;to-tag=rrr;from-tag=sss".to_string()],
@@ -297,7 +297,7 @@ async fn plain_dial_to_peer_registered_target_has_no_replaces() {
     let mut session = consult_session_with_setup(
         "1002",
         false,
-        Some("192.0.2.44".parse().unwrap()),
+        Some("192.0.2.44".parse().must()),
         None,
         None,
     )
@@ -306,7 +306,7 @@ async fn plain_dial_to_peer_registered_target_has_no_replaces() {
     let (option, _callee_uri, _call_id, routed_via_home_proxy) = session
         .build_target_invite_option(&delegated_location(), None, None)
         .await
-        .expect("invite option");
+        .must();
 
     assert!(replaces_headers(&option).is_empty());
     assert!(routed_via_home_proxy);
@@ -330,7 +330,7 @@ async fn self_dispatch_resolution_never_releases_the_customer_leg() {
     // attribution-based customer-side test reads it).
     session.meta.queue_name = Some("support".to_string());
     {
-        let caller = session.legs.get_mut(&LegId::from("caller")).unwrap();
+        let caller = session.legs.get_mut(&LegId::from("caller")).must();
         caller.agent_id = Some("1003".to_string());
     }
     let mut dispatched = Leg::new(LegId::from("agent-dispatch"));
@@ -342,7 +342,7 @@ async fn self_dispatch_resolution_never_releases_the_customer_leg() {
 
     let agent_leg = session
         .resolve_cc_agent_leg(None, None)
-        .expect("agent leg must resolve");
+        .must();
     assert_ne!(
         agent_leg,
         LegId::from("caller"),
@@ -370,11 +370,11 @@ async fn operator_leg_hint_never_pins_the_inbound_customer_leg() {
         .caller_dialog
         .as_ref()
         .map(|d| d.id().call_id.to_string())
-        .expect("caller dialog");
+        .must();
 
     let agent_leg = session
         .resolve_cc_agent_leg(None, Some(&hint))
-        .expect("agent leg must resolve");
+        .must();
     assert_ne!(
         agent_leg,
         LegId::from("caller"),
@@ -396,7 +396,7 @@ async fn operator_leg_hint_never_pins_the_inbound_customer_leg() {
 async fn operator_leg_hint_follows_the_originating_seat() {
     let mut session = consult_session_with_target_leg("1003", false).await;
     {
-        let caller = session.legs.get_mut(&LegId::from("caller")).unwrap();
+        let caller = session.legs.get_mut(&LegId::from("caller")).must();
         caller.purpose = Some(crate::call::domain::LegPurpose::Agent);
     }
     // The misclassified-direction shape: the dialing agent's stamp lands on
@@ -410,7 +410,7 @@ async fn operator_leg_hint_follows_the_originating_seat() {
 
     let agent_leg = session
         .resolve_cc_agent_leg(None, Some("caller"))
-        .expect("agent leg must resolve");
+        .must();
     assert_eq!(
         agent_leg,
         LegId::from("caller"),

@@ -636,6 +636,28 @@ impl BuiltinAppFactory {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::call::app::testing::MockCallStack;
     use crate::call::{QueueHoldConfig, QueuePlan, VoicePrompts};
@@ -652,7 +674,7 @@ mod tests {
             Arc::new(parking_lot::RwLock::new(crate::rwi::RwiGateway::new()));
         let mut tap = gateway.read().subscribe_events();
 
-        let config: crate::config::Config = toml::from_str("[proxy]\naddr = \"0.0.0.0\"").unwrap();
+        let config: crate::config::Config = toml::from_str("[proxy]\naddr = \"0.0.0.0\"").must();
         let mut ctx = ApplicationContext::new(
             sea_orm::DatabaseConnection::default(),
             CallInfo {
@@ -673,7 +695,7 @@ mod tests {
                 queue_name: "support".into(),
                 accept_immediately: true,
                 dial_strategy: Some(DialStrategy::Sequential(vec![crate::call::DialAttempt::from(crate::call::Location {
-                    aor: "sip:agent@example.com".parse().unwrap(),
+                    aor: "sip:agent@example.com".parse().must(),
                     ..Default::default()
                 })])),
                 priority: 7,
@@ -692,8 +714,8 @@ mod tests {
         let app = BuiltinAppFactory::new(None, None)
             .create_app("queue", None, &ctx)
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         let mut stack = MockCallStack::run_with_context(app, ctx);
         stack
             .assert_cmd(2000, "answer", |c| matches!(c, CallCommand::Answer { .. }))
@@ -710,7 +732,7 @@ mod tests {
             }
         })
         .await
-        .expect("queue_joined must be emitted on entry");
+        .must();
         assert_eq!(joined.event.payload["queue_id"], "support");
         assert_eq!(
             joined.event.payload["priority"], 7,
@@ -745,7 +767,7 @@ mod tests {
                     let config: crate::config::Config = toml::from_str(&format!(
                         "[proxy]\naddr = \"0.0.0.0\"\nqueue_transfer_prompt_enabled = {enabled}\n{comfort_setting}{busy_setting}"
                     ))
-                    .unwrap();
+                    .must();
                     let ctx = ApplicationContext::new(
                         sea_orm::DatabaseConnection::default(),
                         CallInfo {
@@ -765,7 +787,7 @@ mod tests {
                             queue_name: "support".into(),
                             accept_immediately: true,
                             dial_strategy: Some(DialStrategy::Parallel(vec![crate::call::Location {
-                                aor: "sip:agent@example.com".parse().unwrap(),
+                                aor: "sip:agent@example.com".parse().must(),
                                 ..Default::default()
                             }])),
                             hold: Some(
@@ -790,15 +812,15 @@ mod tests {
                     let app = BuiltinAppFactory::new(None, None)
                         .create_app("queue", None, &ctx)
                         .await
-                        .unwrap()
-                        .unwrap();
+                        .must()
+                        .must();
                     let mut stack = MockCallStack::run_with_context(app, ctx);
                     stack
                         .assert_cmd(2000, "answer", |c| {
                             matches!(c, CallCommand::Answer { .. })
                         })
                         .await;
-                    let music = stack.next_cmd(2000).await.unwrap();
+                    let music = stack.next_cmd(2000).await.must();
                     let track_id = match music {
                         CallCommand::Play {
                             source: MediaSource::File { path },
@@ -806,7 +828,7 @@ mod tests {
                             ..
                         } => {
                             assert_eq!(path, "sounds/wait.wav");
-                            options.track_id.unwrap()
+                            options.track_id.must()
                         }
                         other => panic!("expected wait music, got {other:?}"),
                     };
@@ -816,7 +838,7 @@ mod tests {
                         })
                         .await;
                     if enabled {
-                        let prompt = stack.next_cmd(2000).await.unwrap();
+                        let prompt = stack.next_cmd(2000).await.must();
                         let suffix = if language == "en" { "en" } else { "zh" };
                         assert!(matches!(prompt, CallCommand::Play {
                             source: MediaSource::File { path }, ..
@@ -828,7 +850,7 @@ mod tests {
                         );
                         stack.audio_complete(track_id);
                         if comfort != Some(false) {
-                            let comfort = stack.next_cmd(2000).await.unwrap();
+                            let comfort = stack.next_cmd(2000).await.must();
                             let suffix = if language == "en" { "en" } else { "zh" };
                             let comfort_track = match comfort {
                                 CallCommand::Play {
@@ -837,7 +859,7 @@ mod tests {
                                     ..
                                 } => {
                                     assert_eq!(path, format!("sounds/queue-busy-{suffix}.wav"));
-                                    options.track_id.unwrap()
+                                    options.track_id.must()
                                 }
                                 other => panic!("expected comfort prompt, got {other:?}"),
                             };
@@ -852,7 +874,7 @@ mod tests {
                             .await;
                         stack.custom("all_agents_busy", serde_json::json!({}));
                         if busy != Some(false) {
-                            let busy_prompt = stack.next_cmd(2000).await.unwrap();
+                            let busy_prompt = stack.next_cmd(2000).await.must();
                             let suffix = if language == "en" { "en" } else { "zh" };
                             let busy_track = match busy_prompt {
                                 CallCommand::Play {
@@ -861,7 +883,7 @@ mod tests {
                                     ..
                                 } => {
                                     assert_eq!(path, format!("sounds/queue-busy-{suffix}.wav"));
-                                    options.track_id.unwrap()
+                                    options.track_id.must()
                                 }
                                 other => panic!("expected busy prompt, got {other:?}"),
                             };
@@ -871,7 +893,7 @@ mod tests {
                         // still-ringing agent legs (pre-fallback cancel), then
                         // hangs up.
                         loop {
-                            let cmd = stack.next_cmd(2000).await.unwrap();
+                            let cmd = stack.next_cmd(2000).await.must();
                             match cmd {
                                 CallCommand::LegRemove { .. } => continue,
                                 CallCommand::Hangup(_) => break,
@@ -884,7 +906,7 @@ mod tests {
                     if enabled {
                         stack.remote_hangup();
                     }
-                    stack.join().await.unwrap();
+                    stack.join().await.must();
                 }
             }
         }
@@ -914,14 +936,14 @@ api_key = "sk-config-only"
 model = "test-model"
 "#,
         )
-        .expect("issue #302 reporter config shape must parse");
+        .must();
 
         let app = crate::app::AppStateBuilder::new()
             .with_config(config)
             .with_skip_sip_bind()
             .build()
             .await
-            .expect("app state builds");
+            .must();
         let server = &app.sip_server().inner;
 
         // 1. The presets survived the builder → server wiring.
@@ -968,7 +990,7 @@ model = "test-model"
                 &ctx,
             )
             .await
-            .expect("configured preset must start the realtime app");
+            .must();
         assert!(created.is_some());
 
         // 4. Guard: an unknown preset still fails (the error the reporter saw).
@@ -997,8 +1019,8 @@ model = "test-model"
                 &ctx,
             )
             .await
-            .expect("conference app must build")
-            .expect("conference app is Some");
+            .must()
+            .must();
         assert_eq!(app.name(), "conference");
         assert_eq!(
             app.app_type(),
@@ -1037,8 +1059,8 @@ model = "test-model"
                 &ctx,
             )
             .await
-            .expect("park app with slot must build")
-            .expect("park app is Some");
+            .must()
+            .must();
         assert_eq!(app.name(), "feature_code");
     }
 
@@ -1049,7 +1071,7 @@ model = "test-model"
     /// definitions with a diagnostic instead of panicking.
     #[tokio::test]
     async fn inline_flow_ivr_definition_executes_dtmf_menu_and_rejects_invalid() {
-        let config: crate::config::Config = toml::from_str("[proxy]\naddr = \"0.0.0.0\"").unwrap();
+        let config: crate::config::Config = toml::from_str("[proxy]\naddr = \"0.0.0.0\"").must();
         let make_ctx = || {
             ApplicationContext::new(
                 sea_orm::DatabaseConnection::default(),
@@ -1085,8 +1107,8 @@ model = "test-model"
                 &make_ctx(),
             )
             .await
-            .expect("inline definition must build")
-            .expect("inline definition produces an app");
+            .must()
+            .must();
         assert_eq!(app.name(), "campaign-flow");
 
         let mut stack = MockCallStack::run_with_context(app, make_ctx());

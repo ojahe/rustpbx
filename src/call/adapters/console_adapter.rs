@@ -140,6 +140,28 @@ pub fn console_to_call_command(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -149,7 +171,7 @@ mod tests {
             code: Some(200),
             initiator: Some("admin".to_string()),
         };
-        let cmd = console_to_call_command(payload, "session-123").unwrap();
+        let cmd = console_to_call_command(payload, "session-123").must();
         if let CallCommand::Hangup(hangup_cmd) = cmd {
             assert_eq!(hangup_cmd.code, Some(200));
         } else {
@@ -163,7 +185,7 @@ mod tests {
             target: "sip:1001@example.com".to_string(),
             attended: None,
         };
-        let cmd = console_to_call_command(payload, "session-123").unwrap();
+        let cmd = console_to_call_command(payload, "session-123").must();
         if let CallCommand::Transfer {
             leg_id,
             target,
@@ -184,7 +206,7 @@ mod tests {
             target: "sip:1001@example.com".to_string(),
             attended: Some(true),
         };
-        let cmd = console_to_call_command(payload, "session-123").unwrap();
+        let cmd = console_to_call_command(payload, "session-123").must();
         if let CallCommand::Transfer { attended, .. } = cmd {
             assert!(attended);
         } else {
@@ -198,7 +220,7 @@ mod tests {
             callee: None,
             sdp: None,
         };
-        let cmd = console_to_call_command(payload, "session-123").unwrap();
+        let cmd = console_to_call_command(payload, "session-123").must();
         if let CallCommand::Answer { leg_id } = cmd {
             assert_eq!(leg_id.as_str(), "caller");
         } else {
@@ -210,7 +232,7 @@ mod tests {
     fn test_hold_unhold_conversion() {
         let hold =
             console_to_call_command(CallCommandPayload::Hold { leg_id: None }, "session-123")
-                .unwrap();
+                .must();
         if let CallCommand::Hold { leg_id, music } = hold {
             assert_eq!(leg_id.as_str(), "caller");
             assert!(music.is_none());
@@ -224,7 +246,7 @@ mod tests {
             },
             "session-123",
         )
-        .unwrap();
+        .must();
         if let CallCommand::Unhold { leg_id } = unhold {
             assert_eq!(leg_id.as_str(), "callee");
         } else {
@@ -238,7 +260,7 @@ mod tests {
             digits: "123".to_string(),
             leg_id: None,
         };
-        let cmd = console_to_call_command(payload, "session-123").unwrap();
+        let cmd = console_to_call_command(payload, "session-123").must();
         if let CallCommand::SendDtmf { leg_id, digits } = cmd {
             assert_eq!(leg_id.as_str(), "caller");
             assert_eq!(digits, "123");
@@ -256,7 +278,7 @@ mod tests {
             },
             "session-123",
         )
-        .unwrap();
+        .must();
         if let CallCommand::StartRecording { config } = start {
             assert_eq!(config.path, "/tmp/a.wav");
             assert_eq!(config.format.as_deref(), Some("wav"));
@@ -273,7 +295,7 @@ mod tests {
             },
             "session-123",
         )
-        .unwrap();
+        .must();
         if let CallCommand::StartRecording { config } = default_start {
             assert!(config.path.is_empty());
         } else {
@@ -281,13 +303,13 @@ mod tests {
         }
 
         let stop =
-            console_to_call_command(CallCommandPayload::StopRecording, "session-123").unwrap();
+            console_to_call_command(CallCommandPayload::StopRecording, "session-123").must();
         assert!(matches!(stop, CallCommand::StopRecording));
         let pause =
-            console_to_call_command(CallCommandPayload::PauseRecording, "session-123").unwrap();
+            console_to_call_command(CallCommandPayload::PauseRecording, "session-123").must();
         assert!(matches!(pause, CallCommand::PauseRecording));
         let resume =
-            console_to_call_command(CallCommandPayload::ResumeRecording, "session-123").unwrap();
+            console_to_call_command(CallCommandPayload::ResumeRecording, "session-123").must();
         assert!(matches!(resume, CallCommand::ResumeRecording));
     }
 
@@ -296,7 +318,7 @@ mod tests {
         let payload = CallCommandPayload::Mute {
             track_id: "track-audio-1".to_string(),
         };
-        let cmd = console_to_call_command(payload, "session-123").unwrap();
+        let cmd = console_to_call_command(payload, "session-123").must();
         if let CallCommand::MuteTrack { track_id } = cmd {
             assert_eq!(track_id, "track-audio-1");
         } else {
@@ -314,7 +336,7 @@ mod tests {
             interrupt_on_dtmf: true,
             loop_playback: false,
         };
-        let cmd = console_to_call_command(payload, "session-abc").unwrap();
+        let cmd = console_to_call_command(payload, "session-abc").must();
         if let CallCommand::Play {
             leg_id,
             source,
@@ -322,9 +344,9 @@ mod tests {
         } = cmd
         {
             // Omitted leg_id must default to "caller", never the session id.
-            assert_eq!(leg_id.as_ref().unwrap().as_str(), "caller");
+            assert_eq!(leg_id.as_ref().must().as_str(), "caller");
             assert!(matches!(source, MediaSource::File { .. }));
-            let opts = options.unwrap();
+            let opts = options.must();
             assert!(opts.interrupt_on_dtmf);
             assert!(!opts.loop_playback);
         } else {
@@ -340,16 +362,16 @@ mod tests {
             interrupt_on_dtmf: false,
             loop_playback: true,
         };
-        let cmd = console_to_call_command(payload, "session-abc").unwrap();
+        let cmd = console_to_call_command(payload, "session-abc").must();
         if let CallCommand::Play {
             leg_id,
             source,
             options,
         } = cmd
         {
-            assert_eq!(leg_id.as_ref().unwrap().as_str(), "leg-callee");
+            assert_eq!(leg_id.as_ref().must().as_str(), "leg-callee");
             assert!(matches!(source, MediaSource::Silence));
-            let opts = options.unwrap();
+            let opts = options.must();
             assert!(opts.loop_playback);
             assert!(!opts.interrupt_on_dtmf);
         } else {
@@ -367,16 +389,16 @@ mod tests {
             interrupt_on_dtmf: false,
             loop_playback: true,
         };
-        let cmd = console_to_call_command(payload, "session-abc").unwrap();
+        let cmd = console_to_call_command(payload, "session-abc").must();
         if let CallCommand::Play {
             leg_id,
             source,
             options,
         } = cmd
         {
-            assert_eq!(leg_id.as_ref().unwrap().as_str(), "both");
+            assert_eq!(leg_id.as_ref().must().as_str(), "both");
             assert!(matches!(source, MediaSource::Url { .. }));
-            let opts = options.unwrap();
+            let opts = options.must();
             assert!(opts.loop_playback);
             assert!(!opts.interrupt_on_dtmf);
         } else {
@@ -387,7 +409,7 @@ mod tests {
     #[test]
     fn test_stop_playback_conversion() {
         let payload = CallCommandPayload::StopPlayback { leg_id: None };
-        let cmd = console_to_call_command(payload, "session-123").unwrap();
+        let cmd = console_to_call_command(payload, "session-123").must();
         if let CallCommand::StopPlayback { leg_id } = cmd {
             assert!(leg_id.is_none());
         } else {
@@ -400,9 +422,9 @@ mod tests {
         let payload = CallCommandPayload::StopPlayback {
             leg_id: Some("leg-callee".to_string()),
         };
-        let cmd = console_to_call_command(payload, "session-123").unwrap();
+        let cmd = console_to_call_command(payload, "session-123").must();
         if let CallCommand::StopPlayback { leg_id } = cmd {
-            assert_eq!(leg_id.unwrap().as_str(), "leg-callee");
+            assert_eq!(leg_id.must().as_str(), "leg-callee");
         } else {
             panic!("Expected StopPlayback command");
         }
@@ -410,14 +432,14 @@ mod tests {
 
     #[test]
     fn test_start_quality_check_conversion() {
-        let cmd = console_to_call_command(CallCommandPayload::StartQualityCheck, "session-123").unwrap();
+        let cmd = console_to_call_command(CallCommandPayload::StartQualityCheck, "session-123").must();
         assert!(matches!(cmd, CallCommand::StartQualityCheck));
     }
 
     #[test]
     fn test_stop_quality_check_conversion() {
         let cmd =
-            console_to_call_command(CallCommandPayload::StopQualityCheck, "session-123").unwrap();
+            console_to_call_command(CallCommandPayload::StopQualityCheck, "session-123").must();
         assert!(matches!(cmd, CallCommand::StopQualityCheck));
     }
 }

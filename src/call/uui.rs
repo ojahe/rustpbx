@@ -394,6 +394,28 @@ pub fn set_uui_consult_params(headers: &mut Vec<Header>, parent: &str, child: &s
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -405,7 +427,7 @@ mod tests {
             Some("sg-1"),
             None,
         );
-        let uui = parse_uui(&value).expect("must parse");
+        let uui = parse_uui(&value).must();
         assert_eq!(uui.session_id, "abc123");
         assert_eq!(uui.queue_id.as_deref(), Some("sales"));
         assert_eq!(uui.queue_name.as_deref(), Some("Sales Hotline"));
@@ -423,7 +445,7 @@ mod tests {
             build_uui_header("root-1", Some("sales"), None, None, Some("agent")),
         ];
         set_uui_consult_params(&mut headers, "parent-1", "child-1");
-        let uui = extract_cc_uui_from_slice(&headers).expect("CC UUI survives");
+        let uui = extract_cc_uui_from_slice(&headers).must();
         assert_eq!(uui.session_id, "root-1");
         assert_eq!(uui.queue_id.as_deref(), Some("sales"));
         assert_eq!(uui.leg.as_deref(), Some("agent"));
@@ -436,7 +458,7 @@ mod tests {
         );
         // Re-stamping replaces instead of appending.
         set_uui_consult_params(&mut headers, "parent-2", "child-2");
-        let uui = extract_cc_uui_from_slice(&headers).unwrap();
+        let uui = extract_cc_uui_from_slice(&headers).must();
         assert_eq!(uui.consult_parent.as_deref(), Some("parent-2"));
         assert_eq!(uui.consult_session.as_deref(), Some("child-2"));
 
@@ -447,7 +469,7 @@ mod tests {
 
     #[test]
     fn parse_minimal() {
-        let uui = parse_uui("deadbeef;encoding=hex;purpose=call-center").unwrap();
+        let uui = parse_uui("deadbeef;encoding=hex;purpose=call-center").must();
         assert_eq!(uui.session_id, "deadbeef");
         assert!(uui.queue_id.is_none());
         assert!(uui.queue_name.is_none());
@@ -459,7 +481,7 @@ mod tests {
         for role in LEG_ROLES {
             assert!(is_known_leg_role(role));
             let value = build_uui_value("root-1", None, None, None, Some(role));
-            let uui = parse_uui(&value).expect("must parse");
+            let uui = parse_uui(&value).must();
             assert_eq!(uui.leg.as_deref(), Some(role), "role={role}");
             assert_eq!(uui.session_id, "root-1");
         }
@@ -468,7 +490,7 @@ mod tests {
     #[test]
     fn leg_param_empty_is_dropped() {
         let value = build_uui_value("root-1", None, None, None, Some(""));
-        let uui = parse_uui(&value).unwrap();
+        let uui = parse_uui(&value).must();
         assert!(uui.leg.is_none());
     }
 
@@ -476,7 +498,7 @@ mod tests {
     /// consuming node applies its own whitelist.
     #[test]
     fn leg_param_unknown_role_is_kept() {
-        let uui = parse_uui("root-1;encoding=hex;purpose=call-center;leg=whatever").unwrap();
+        let uui = parse_uui("root-1;encoding=hex;purpose=call-center;leg=whatever").must();
         assert_eq!(uui.leg.as_deref(), Some("whatever"));
         assert!(!is_known_leg_role("whatever"));
     }
@@ -490,14 +512,14 @@ mod tests {
         let uui = parse_uui(
             "self-dial;encoding=ascii;purpose=call-center;leg=consult;caller=13800008000",
         )
-        .expect("restsend consult UUI must parse");
+        .must();
         assert_eq!(uui.leg.as_deref(), Some("consult"));
         assert_eq!(uui.caller.as_deref(), Some("13800008000"));
         // 旧 A 端：无 caller 键。
-        let uui = parse_uui("self-dial;encoding=ascii;purpose=call-center;leg=consult").unwrap();
+        let uui = parse_uui("self-dial;encoding=ascii;purpose=call-center;leg=consult").must();
         assert_eq!(uui.caller, None);
         // 空 caller 值视为缺失。
-        let uui = parse_uui("self-dial;encoding=ascii;purpose=call-center;caller=").unwrap();
+        let uui = parse_uui("self-dial;encoding=ascii;purpose=call-center;caller=").must();
         assert_eq!(uui.caller, None);
         // enricher 自产的 isdn-uui UUI 不被 extract_cc_uui 采纳（caller/leg
         // 透传源只认 call-center）。
@@ -520,7 +542,7 @@ mod tests {
             Some("consult"),
             Some("13800008000"),
         )
-        .unwrap();
+        .must();
         assert_eq!(
             merged,
             "q=sales;sg=sg1;t=inbound;leg=consult;caller=13800008000;encoding=ascii;purpose=isdn-uui"
@@ -531,7 +553,7 @@ mod tests {
             None,
             Some("10086"),
         )
-        .unwrap();
+        .must();
         assert_eq!(
             merged,
             "q=sales;caller=10086;encoding=ascii;purpose=isdn-uui"
@@ -542,14 +564,14 @@ mod tests {
             Some("consult"),
             None,
         )
-        .unwrap();
+        .must();
         assert_eq!(
             merged,
             "q=sales;leg=consult;encoding=ascii;purpose=isdn-uui"
         );
         // base 缺失 + relay → 最小 UUI。
         let merged =
-            merge_consult_relay(None, Some("consult"), Some("10086")).unwrap();
+            merge_consult_relay(None, Some("consult"), Some("10086")).must();
         assert_eq!(
             merged,
             "leg=consult;caller=10086;encoding=ascii;purpose=isdn-uui"
@@ -592,7 +614,7 @@ mod tests {
     #[test]
     fn queue_name_url_decoded() {
         let value = build_uui_value("s1", None, Some("支持中心 中文"), None, None);
-        let uui = parse_uui(&value).unwrap();
+        let uui = parse_uui(&value).must();
         assert_eq!(uui.queue_name.as_deref(), Some("支持中心 中文"));
     }
 
@@ -604,7 +626,7 @@ mod tests {
             UUI_HEADER_NAME.into(),
             build_uui_value("sid-1", Some("q1"), None, None, None),
         ));
-        let uui = extract_cc_uui(&headers).expect("must find");
+        let uui = extract_cc_uui(&headers).must();
         assert_eq!(uui.session_id, "sid-1");
         assert_eq!(uui.queue_id.as_deref(), Some("q1"));
     }
@@ -624,11 +646,11 @@ mod tests {
     fn dial_leg_role_from_uui_marker() {
         let consult =
             parse_uui(&build_uui_value("self-call-id", None, None, None, Some("consult")))
-                .unwrap();
+                .must();
         assert_eq!(consult.leg.as_deref(), Some("consult"));
         let transfer =
             parse_uui(&build_uui_value("self-call-id", None, None, None, Some("transfer")))
-                .unwrap();
+                .must();
         assert_eq!(transfer.leg.as_deref(), Some("transfer"));
     }
 
@@ -645,7 +667,7 @@ mod tests {
             UUI_HEADER_NAME.into(),
             build_uui_value("root-1", None, None, None, None),
         ));
-        let uui = extract_cc_uui(&headers).expect("must find the CC header");
+        let uui = extract_cc_uui(&headers).must();
         assert_eq!(uui.session_id, "root-1");
     }
 
@@ -656,7 +678,7 @@ mod tests {
             "user-to-user".into(),
             build_uui_value("root-2", None, None, None, None),
         ));
-        let uui = extract_cc_uui(&headers).expect("lowercase header name must match");
+        let uui = extract_cc_uui(&headers).must();
         assert_eq!(uui.session_id, "root-2");
     }
 
@@ -669,7 +691,7 @@ mod tests {
         let mut headers = rsipstack::sip::Headers::default();
         headers.push(rsipstack::sip::Header::MaxForwards("70".into()));
         headers.push(header);
-        let uui = extract_cc_uui(&headers).expect("transfer UUI must be extracted");
+        let uui = extract_cc_uui(&headers).must();
         assert_eq!(uui.session_id, "root-transfer-1");
         assert_eq!(uui.leg.as_deref(), Some("transfer"));
         assert!(uui.queue_id.is_none());

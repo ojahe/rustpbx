@@ -2078,6 +2078,28 @@ impl IvrStepTrace {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     /// Minimal fixture shared by the `IvrStepTrace` contract tests.
@@ -2114,14 +2136,14 @@ mod tests {
     #[test]
     fn ivr_step_trace_app_execution_id_omitted_when_absent() {
         let mut ev = mk_trace(None, None);
-        let none_payload = serde_json::to_value(&ev).unwrap();
+        let none_payload = serde_json::to_value(&ev).must();
         assert!(
             none_payload.get("app_execution_id").is_none(),
             "absent identity must be omitted from the payload entirely, got: {none_payload}"
         );
 
         ev.app_execution_id = Some(7);
-        let some_payload = serde_json::to_value(&ev).unwrap();
+        let some_payload = serde_json::to_value(&ev).must();
         assert_eq!(
             some_payload["app_execution_id"], 7,
             "known identity must round-trip as an outer integer field"
@@ -2138,11 +2160,11 @@ mod tests {
         let start = repaired
             .step_start_time
             .as_deref()
-            .expect("start backfilled");
-        let end = repaired.step_end_time.as_deref().expect("end backfilled");
+            .must();
+        let end = repaired.step_end_time.as_deref().must();
         assert!(
-            chrono::DateTime::parse_from_rfc3339(end).unwrap()
-                >= chrono::DateTime::parse_from_rfc3339(start).unwrap(),
+            chrono::DateTime::parse_from_rfc3339(end).must()
+                >= chrono::DateTime::parse_from_rfc3339(start).must(),
             "backfilled end must not precede start"
         );
 
@@ -2439,13 +2461,13 @@ mod tests {
             digit: "2".into(),
             digits: None,
         })
-        .unwrap();
+        .must();
         assert_eq!(
             dtmf,
             serde_json::json!({"type": "dtmf", "detail": {"digit": "2"}})
         );
 
-        let chained = serde_json::to_value(&TriggerInfo::Chained).unwrap();
+        let chained = serde_json::to_value(&TriggerInfo::Chained).must();
         assert_eq!(chained, serde_json::json!({"type": "chained"}));
 
         let fail = serde_json::to_value(&TriggerInfo::Fail {
@@ -2454,7 +2476,7 @@ mod tests {
             failed_step_name: None,
             failed_action: None,
         })
-        .unwrap();
+        .must();
         assert_eq!(fail["type"], "fail");
         assert_eq!(fail["detail"]["reason"], "x");
         assert_eq!(fail["detail"]["failed_step_id"], serde_json::Value::Null);
@@ -2464,7 +2486,7 @@ mod tests {
             digit: "1".into(),
             digits: Some(vec!["2".into(), "3".into()]),
         })
-        .unwrap();
+        .must();
         assert_eq!(
             resumed["detail"],
             serde_json::json!({"digit": "1", "digits": ["2", "3"]})
@@ -2780,7 +2802,7 @@ mod tests {
             "event_type": "call_consultation_origin",
             "agent_id": "1001",
         });
-        let mut payload = chairman_origin.as_object().cloned().unwrap();
+        let mut payload = chairman_origin.as_object().cloned().must();
         merge_event_context(&mut payload, Some(&consulted));
         assert_eq!(payload["agent_id"], "1001", "the event's own id wins");
         assert!(
@@ -2789,18 +2811,18 @@ mod tests {
         );
 
         // Same agent: the name is filled as before.
-        let mut same = serde_json::json!({ "agent_id": "1002" }).as_object().cloned().unwrap();
+        let mut same = serde_json::json!({ "agent_id": "1002" }).as_object().cloned().must();
         merge_event_context(&mut same, Some(&consulted));
         assert_eq!(same["agent_name"], "Agent 1002");
 
         // No agent_id on the event: the context attributes as before.
-        let mut bare = serde_json::json!({ "event_type": "call_hangup" }).as_object().cloned().unwrap();
+        let mut bare = serde_json::json!({ "event_type": "call_hangup" }).as_object().cloned().must();
         merge_event_context(&mut bare, Some(&consulted));
         assert_eq!(bare["agent_id"], "1002");
         assert_eq!(bare["agent_name"], "Agent 1002");
 
         // Context without an agent id: nothing to disagree with.
-        let mut unnamed = chairman_origin.as_object().cloned().unwrap();
+        let mut unnamed = chairman_origin.as_object().cloned().must();
         let ctx = EventCallContext {
             session_id: Some("consult-1".into()),
             agent_name: Some("Loose Name".into()),

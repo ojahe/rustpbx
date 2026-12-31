@@ -669,6 +669,29 @@ async fn build_payload_maps_filtered(
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use crate::shard::MODE_SINGLE;
     use crate::storage::DEFAULT_COMPRESS_LEVEL;
@@ -677,7 +700,7 @@ mod tests {
     fn local_dt_from_micros(ts_micros: i64) -> DateTime<Local> {
         chrono::TimeZone::timestamp_micros(&Local, ts_micros)
             .single()
-            .expect("valid local datetime")
+            .must()
     }
 
     fn make_sip_item(ts_micros: u64, call_id: &str) -> SipFlowItem {
@@ -723,15 +746,15 @@ mod tests {
             16000,
             false,
         )
-        .unwrap()
+        .must()
     }
 
     /// Sharded backend: records must be routed across `shard-*` dirs and
     /// round-trip through query_flow / query_media_stats.
     #[tokio::test]
     async fn test_sharded_backend_roundtrip() {
-        let dir = tempfile::tempdir().unwrap();
-        let backend = new_backend(dir.path().to_str().unwrap(), SipFlowSubdirs::None, 4);
+        let dir = tempfile::tempdir().must();
+        let backend = new_backend(dir.path().to_str().must(), SipFlowSubdirs::None, 4);
         let base = chrono::Utc::now().timestamp_micros() as u64;
 
         for i in 0..40usize {
@@ -742,7 +765,7 @@ mod tests {
                         Cow::Borrowed(&call_id),
                         make_sip_item(base + s * 1000, &call_id),
                     )
-                    .unwrap();
+                    .must();
             }
             for r in 0..50u64 {
                 backend
@@ -750,13 +773,13 @@ mod tests {
                         Cow::Borrowed(&call_id),
                         make_rtp_item(base + 100_000 + r * 1000, (r % 2) as i32, r as u8),
                     )
-                    .unwrap();
+                    .must();
             }
         }
-        backend.flush().await.unwrap();
+        backend.flush().await.must();
 
         let shard_dirs: Vec<String> = std::fs::read_dir(dir.path())
-            .unwrap()
+            .must()
             .flatten()
             .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
             .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -768,12 +791,12 @@ mod tests {
         let end = local_dt_from_micros(base as i64 + 1_000_000);
         for i in (0..40).step_by(7) {
             let call_id = format!("sharded-call-{i:04}");
-            let flow = backend.query_flow(&call_id, start, end).await.unwrap();
+            let flow = backend.query_flow(&call_id, start, end).await.must();
             assert_eq!(flow.len(), 2, "call {call_id} SIP must round-trip");
             let stats = backend
                 .query_media_stats(&call_id, start, end)
                 .await
-                .unwrap();
+                .must();
             let total: usize = stats.iter().map(|s| s.packet_count).sum();
             assert_eq!(total, 50, "call {call_id} RTP must round-trip");
         }
@@ -784,16 +807,16 @@ mod tests {
     /// bucket root) until the next rotation — no shard dirs appear.
     #[tokio::test]
     async fn test_upgrade_keeps_legacy_bucket_single() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().to_str().unwrap().to_string();
+        let dir = tempfile::tempdir().must();
+        let root = dir.path().to_str().must().to_string();
         // Old-version bucket: legacy files for today's bucket.
         let today = crate::shard::active_bucket_dir(
             PathBuf::from(&root).as_path(),
             &SipFlowSubdirs::Daily,
             Local::now(),
         );
-        std::fs::create_dir_all(&today).unwrap();
-        std::fs::write(today.join("sipflow.db"), b"").unwrap();
+        std::fs::create_dir_all(&today).must();
+        std::fs::write(today.join("sipflow.db"), b"").must();
 
         let backend = new_backend(&root, SipFlowSubdirs::Daily, 4);
         assert_eq!(
@@ -810,12 +833,12 @@ mod tests {
                     Cow::Borrowed(&call_id),
                     make_rtp_item(base + r * 1000, (r % 2) as i32, r as u8),
                 )
-                .unwrap();
+                .must();
         }
-        backend.flush().await.unwrap();
+        backend.flush().await.must();
 
         let has_shards = std::fs::read_dir(&today)
-            .unwrap()
+            .must()
             .flatten()
             .any(|e| e.file_name().to_string_lossy().starts_with("shard-"));
         assert!(
@@ -831,7 +854,7 @@ mod tests {
                 local_dt_from_micros(base as i64 + 1_000_000),
             )
             .await
-            .unwrap();
+            .must();
         let total: usize = stats.iter().map(|s| s.packet_count).sum();
         assert_eq!(total, 20, "single-threaded legacy write must round-trip");
     }
@@ -859,7 +882,7 @@ mod tests {
             tx.try_send(Command::RecordPacket {
                 packet: dummy_packet(),
             })
-            .unwrap();
+            .must();
         }
         let result = send_command(
             &tx,

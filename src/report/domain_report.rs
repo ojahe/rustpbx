@@ -799,6 +799,28 @@ where
 
 #[cfg(test)]
 pub(crate) mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use chrono::TimeZone;
     use sea_orm::sea_query::{Alias, ColumnDef, Query, Table};
@@ -806,7 +828,7 @@ pub(crate) mod tests {
 
     /// Midnight UTC of the fixture day.
     pub(crate) fn fixture_day() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 10, 19, 0, 0, 0).unwrap()
+        Utc.with_ymd_and_hms(2026, 10, 19, 0, 0, 0).single().must()
     }
 
     /// Minimal voicemail addon tables: mailboxes 100 and 101; mailbox 100
@@ -828,8 +850,8 @@ pub(crate) mod tests {
             .col(ColumnDef::new(Alias::new("duration")).integer().not_null())
             .col(ColumnDef::new(Alias::new("transcript")).text().null())
             .to_owned();
-        db.execute_raw(backend.build(&boxes)).await.unwrap();
-        db.execute_raw(backend.build(&messages)).await.unwrap();
+        db.execute_raw(backend.build(&boxes)).await.must();
+        db.execute_raw(backend.build(&messages)).await.must();
 
         let insert_boxes = Query::insert()
             .into_table(Alias::new("rustpbx_voicemail_box"))
@@ -837,7 +859,7 @@ pub(crate) mod tests {
             .values_panic([1.into(), "100".into()])
             .values_panic([2.into(), "101".into()])
             .to_owned();
-        db.execute_raw(backend.build(&insert_boxes)).await.unwrap();
+        db.execute_raw(backend.build(&insert_boxes)).await.must();
         let day = fixture_day();
         let insert_messages = Query::insert()
             .into_table(Alias::new("rustpbx_voicemail_message"))
@@ -869,38 +891,38 @@ pub(crate) mod tests {
                 None::<String>.into(),
             ])
             .to_owned();
-        db.execute_raw(backend.build(&insert_messages)).await.unwrap();
+        db.execute_raw(backend.build(&insert_messages)).await.must();
     }
 
     pub(crate) async fn sqlite_db() -> DatabaseConnection {
         let mut options = ConnectOptions::new("sqlite::memory:");
         options.max_connections(1);
-        Database::connect(options).await.unwrap()
+        Database::connect(options).await.must()
     }
 
     /// Connects to `RUSTPBX_POSTGRES_TEST_URL` inside a fresh `schema`.
     pub(crate) async fn postgres_db(schema: &str) -> DatabaseConnection {
-        let mut options = ConnectOptions::new(std::env::var("RUSTPBX_POSTGRES_TEST_URL").unwrap());
+        let mut options = ConnectOptions::new(std::env::var("RUSTPBX_POSTGRES_TEST_URL").must());
         options.max_connections(1);
-        let db = Database::connect(options).await.unwrap();
+        let db = Database::connect(options).await.must();
         db.execute_unprepared(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
             .await
-            .unwrap();
-        db.execute_unprepared(&format!("CREATE SCHEMA {schema}")).await.unwrap();
-        db.execute_unprepared(&format!("SET search_path TO {schema}")).await.unwrap();
+            .must();
+        db.execute_unprepared(&format!("CREATE SCHEMA {schema}")).await.must();
+        db.execute_unprepared(&format!("SET search_path TO {schema}")).await.must();
         db
     }
 
     /// Connects to `RUSTPBX_MYSQL_TEST_URL` inside a fresh `database`.
     pub(crate) async fn mysql_db(database: &str) -> DatabaseConnection {
-        let mut options = ConnectOptions::new(std::env::var("RUSTPBX_MYSQL_TEST_URL").unwrap());
+        let mut options = ConnectOptions::new(std::env::var("RUSTPBX_MYSQL_TEST_URL").must());
         options.max_connections(1);
-        let db = Database::connect(options).await.unwrap();
+        let db = Database::connect(options).await.must();
         db.execute_unprepared(&format!("DROP DATABASE IF EXISTS {database}"))
             .await
-            .unwrap();
-        db.execute_unprepared(&format!("CREATE DATABASE {database}")).await.unwrap();
-        db.execute_unprepared(&format!("USE {database}")).await.unwrap();
+            .must();
+        db.execute_unprepared(&format!("CREATE DATABASE {database}")).await.must();
+        db.execute_unprepared(&format!("USE {database}")).await.must();
         db
     }
 
@@ -914,7 +936,7 @@ pub(crate) mod tests {
             direction: None,
             tenant_id: 1,
         };
-        let (summary, trend, boxes) = voicemail_report(db, &q).await.unwrap();
+        let (summary, trend, boxes) = voicemail_report(db, &q).await.must();
         assert!(summary.enabled);
         assert_eq!(summary.total, 2);
         assert_eq!(summary.unread, 1);
@@ -940,7 +962,7 @@ pub(crate) mod tests {
     async fn test_voicemail_report_postgres() {
         let db = postgres_db("voicemail_report_test").await;
         assert_voicemail_report(&db).await;
-        db.execute_unprepared("DROP SCHEMA voicemail_report_test CASCADE").await.unwrap();
+        db.execute_unprepared("DROP SCHEMA voicemail_report_test CASCADE").await.must();
     }
 
     #[tokio::test]
@@ -948,6 +970,6 @@ pub(crate) mod tests {
     async fn test_voicemail_report_mysql() {
         let db = mysql_db("rustpbx_voicemail_report_test").await;
         assert_voicemail_report(&db).await;
-        db.execute_unprepared("DROP DATABASE rustpbx_voicemail_report_test").await.unwrap();
+        db.execute_unprepared("DROP DATABASE rustpbx_voicemail_report_test").await.must();
     }
 }

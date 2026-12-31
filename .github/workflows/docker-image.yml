@@ -3,6 +3,7 @@ name: Docker Image CI
 on:
   push:
     branches: ["main"]
+    tags: ["v*"]
   pull_request:
     branches: ["main"]
   workflow_dispatch:
@@ -127,14 +128,64 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Compute versioned image tags
+        id: meta
+        run: |
+          VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          SHORT_SHA="$(git rev-parse --short=12 HEAD)"
+          TAGS="${REGISTRY}/${IMAGE_NAME}:${VERSION}-${SHORT_SHA}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAGS="${TAGS},${REGISTRY}/${IMAGE_NAME}:${GITHUB_REF_NAME},${REGISTRY}/${IMAGE_NAME}:latest"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] || \
+               { [ "${GITHUB_EVENT_NAME}" = "push" ] && printf '%s' "${GITHUB_EVENT_PATH}" | grep -q '\[latest\]'; }; then
+            TAGS="${TAGS},${REGISTRY}/${IMAGE_NAME}:latest"
+          fi
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[latest]')) }}
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            BASE_IMAGE=${{ vars.RUSTPBX_BASE_IMAGE_DIGEST || 'debian:trixie-slim' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          provenance: false
-          sbom: false
+          provenance: true
+          sbom: true
+
+  image-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs:
+      - docker-image
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download AMD64 Binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: bin-amd64
+          path: bin/amd64
+      - name: Build amd64 image for scanning
+        env:
+          BASE_IMAGE: ${{ vars.RUSTPBX_BASE_IMAGE_DIGEST || 'debian:trixie-slim' }}
+        run: docker build --build-arg "BASE_IMAGE=${BASE_IMAGE}" -t rustpbx-scan:local .
+      - name: Run Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: rustpbx-scan:local
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Upload scan results
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-results.sarif

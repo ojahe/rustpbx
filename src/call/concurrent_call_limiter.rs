@@ -94,12 +94,34 @@ impl ConcurrentCallLimiter {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
     fn permit_releases_on_drop() {
         let limiter = ConcurrentCallLimiter::new(1);
-        let permit = limiter.try_acquire().unwrap();
+        let permit = limiter.try_acquire().must();
         assert_eq!(limiter.current(), 1);
         assert_eq!(
             limiter.try_acquire().unwrap_err(),
@@ -127,8 +149,8 @@ mod tests {
         let first = ConcurrentCallLimiter::new(1);
         let second = ConcurrentCallLimiter::new(1);
         let lease = ConcurrentCallLease::default();
-        lease.push(first.try_acquire().unwrap());
-        lease.push(second.try_acquire().unwrap());
+        lease.push(first.try_acquire().must());
+        lease.push(second.try_acquire().must());
         assert_eq!(lease.len(), 2);
         assert_eq!(first.current(), 1);
         assert_eq!(second.current(), 1);
@@ -144,7 +166,7 @@ mod tests {
     fn taking_a_lease_transfers_its_permits() {
         let limiter = ConcurrentCallLimiter::new(1);
         let lease = ConcurrentCallLease::default();
-        lease.push(limiter.try_acquire().unwrap());
+        lease.push(limiter.try_acquire().must());
         let taken = lease.take();
 
         assert!(lease.is_empty(), "the source lease must be empty");
@@ -158,7 +180,7 @@ mod tests {
     fn lease_drop_releases_permits_without_cleanup() {
         let limiter = ConcurrentCallLimiter::new(1);
         let lease = ConcurrentCallLease::default();
-        lease.push(limiter.try_acquire().unwrap());
+        lease.push(limiter.try_acquire().must());
         assert_eq!(limiter.current(), 1);
 
         drop(lease);
@@ -169,9 +191,9 @@ mod tests {
     #[test]
     fn reload_generations_are_isolated() {
         let old = ConcurrentCallLimiter::new(1);
-        let old_permit = old.try_acquire().unwrap();
+        let old_permit = old.try_acquire().must();
         let new = ConcurrentCallLimiter::new(1);
-        let new_permit = new.try_acquire().unwrap();
+        let new_permit = new.try_acquire().must();
 
         drop(old_permit);
 

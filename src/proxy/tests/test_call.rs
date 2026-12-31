@@ -3,6 +3,28 @@
 
 #![cfg(test)]
 
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use crate::proxy::call::*;
 use crate::proxy::ProxyModule;
 use rsipstack::sip::prelude::HeadersExt;
@@ -52,17 +74,17 @@ async fn peer_ring_timeout_message_reaches_only_a_local_registered_phone() {
     for (trusted, local_home) in [(true, true), (false, true), (true, false)] {
         let (mut server, config) = create_test_server().await;
         let mut local: SipAddr = "sip:127.0.0.1:5060"
-            .parse::<rsipstack::sip::Uri>().unwrap().try_into().unwrap();
+            .parse::<rsipstack::sip::Uri>().must().try_into().must();
         let mut remote: SipAddr = "sip:192.0.2.44:5060"
-            .parse::<rsipstack::sip::Uri>().unwrap().try_into().unwrap();
+            .parse::<rsipstack::sip::Uri>().must().try_into().must();
         let mut destination: SipAddr = "sip:127.0.0.1:5070"
-            .parse::<rsipstack::sip::Uri>().unwrap().try_into().unwrap();
+            .parse::<rsipstack::sip::Uri>().must().try_into().must();
         local.r#type = Some(rsipstack::sip::Transport::Udp);
         remote.r#type = Some(rsipstack::sip::Transport::Udp);
         destination.r#type = Some(rsipstack::sip::Transport::Udp);
-        let inner = Arc::get_mut(&mut server).unwrap();
+        let inner = Arc::get_mut(&mut server).must();
         inner.cluster_peer_ips = if trusted {
-            vec!["192.0.2.44".parse().unwrap()]
+            vec!["192.0.2.44".parse().must()]
         } else {
             vec![]
         };
@@ -74,10 +96,10 @@ async fn peer_ring_timeout_message_reaches_only_a_local_registered_phone() {
         let (outgoing, mut outgoing_rx) = tokio::sync::mpsc::unbounded_channel();
         let transport = ChannelConnection::create_connection(
             incoming_rx, outgoing, local.clone(), None,
-        ).await.unwrap();
+        ).await.must();
         server.endpoint.inner.transport_layer.add_transport(transport.into());
-        let canonical: rsipstack::sip::Uri = "sip:agent@127.0.0.1:5060".parse().unwrap();
-        let contact: rsipstack::sip::Uri = "sip:agent@phone.invalid".parse().unwrap();
+        let canonical: rsipstack::sip::Uri = "sip:agent@127.0.0.1:5060".parse().must();
+        let contact: rsipstack::sip::Uri = "sip:agent@phone.invalid".parse().must();
         server.locator.register("agent", Some("127.0.0.1"), Location {
             aor: contact.clone(),
             registered_aor: Some(canonical),
@@ -86,9 +108,9 @@ async fn peer_ring_timeout_message_reaches_only_a_local_registered_phone() {
             expires: 3600,
             last_modified: Some(std::time::Instant::now()),
             ..Default::default()
-        }).await.unwrap();
+        }).await.must();
         let mut request = create_test_request(Method::Message, "caller", None, "example.test", None);
-        request.uri = "sip:agent@127.0.0.1:5060".parse().unwrap();
+        request.uri = "sip:agent@127.0.0.1:5060".parse().must();
         request.headers.push(rsipstack::sip::Header::ContentType(crate::call::sip::CALL_LEG_EVENT_CT.into()));
         request.body = br#"{"event":"ring_timeout","call_id":"upstream-call","offer":"urn:uuid:offer-a"}"#.to_vec();
         let body = request.body.clone();
@@ -97,10 +119,10 @@ async fn peer_ring_timeout_message_reaches_only_a_local_registered_phone() {
         let (response_tx, mut response_rx) = tokio::sync::mpsc::unbounded_channel();
         transaction.connection = Some(ChannelConnection::create_connection(
             source_rx, response_tx, remote, None,
-        ).await.unwrap().into());
+        ).await.must().into());
         let module = CallModule::new(config, server);
         module.handle_message(&mut transaction, &TransactionCookie::default())
-            .await.unwrap();
+            .await.must();
         let Some(TransportEvent::Incoming(SipMessage::Response(response), _, _)) =
             response_rx.recv().await
         else { panic!("the peer transaction must receive a response"); };
@@ -116,7 +138,7 @@ async fn peer_ring_timeout_message_reaches_only_a_local_registered_phone() {
                         }
                     }
                 }
-            }).await.expect("the home proxy must deliver expiry to its registered phone");
+            }).await.must();
             assert_eq!(received.uri, contact);
             assert_eq!(received.body, body);
         } else {
@@ -144,17 +166,17 @@ async fn peer_admin_cmd_message_reaches_only_the_home_registered_phone() {
     for (trusted, local_home) in [(true, true), (false, true), (true, false)] {
         let (mut server, config) = create_test_server().await;
         let mut local: SipAddr = "sip:127.0.0.1:5060"
-            .parse::<rsipstack::sip::Uri>().unwrap().try_into().unwrap();
+            .parse::<rsipstack::sip::Uri>().must().try_into().must();
         let mut remote: SipAddr = "sip:192.0.2.44:5060"
-            .parse::<rsipstack::sip::Uri>().unwrap().try_into().unwrap();
+            .parse::<rsipstack::sip::Uri>().must().try_into().must();
         let mut destination: SipAddr = "sip:127.0.0.1:5070"
-            .parse::<rsipstack::sip::Uri>().unwrap().try_into().unwrap();
+            .parse::<rsipstack::sip::Uri>().must().try_into().must();
         local.r#type = Some(rsipstack::sip::Transport::Udp);
         remote.r#type = Some(rsipstack::sip::Transport::Udp);
         destination.r#type = Some(rsipstack::sip::Transport::Udp);
-        let inner = Arc::get_mut(&mut server).unwrap();
+        let inner = Arc::get_mut(&mut server).must();
         inner.cluster_peer_ips = if trusted {
-            vec!["192.0.2.44".parse().unwrap()]
+            vec!["192.0.2.44".parse().must()]
         } else {
             vec![]
         };
@@ -166,10 +188,10 @@ async fn peer_admin_cmd_message_reaches_only_the_home_registered_phone() {
         let (outgoing, mut outgoing_rx) = tokio::sync::mpsc::unbounded_channel();
         let transport = ChannelConnection::create_connection(
             incoming_rx, outgoing, local.clone(), None,
-        ).await.unwrap();
+        ).await.must();
         server.endpoint.inner.transport_layer.add_transport(transport.into());
-        let canonical: rsipstack::sip::Uri = "sip:agent@127.0.0.1:5060".parse().unwrap();
-        let contact: rsipstack::sip::Uri = "sip:agent@phone.invalid".parse().unwrap();
+        let canonical: rsipstack::sip::Uri = "sip:agent@127.0.0.1:5060".parse().must();
+        let contact: rsipstack::sip::Uri = "sip:agent@phone.invalid".parse().must();
         server.locator.register("agent", Some("127.0.0.1"), Location {
             aor: contact.clone(),
             registered_aor: Some(canonical),
@@ -178,9 +200,9 @@ async fn peer_admin_cmd_message_reaches_only_the_home_registered_phone() {
             expires: 3600,
             last_modified: Some(std::time::Instant::now()),
             ..Default::default()
-        }).await.unwrap();
+        }).await.must();
         let mut request = create_test_request(Method::Message, "caller", None, "example.test", None);
-        request.uri = "sip:agent@127.0.0.1:5060".parse().unwrap();
+        request.uri = "sip:agent@127.0.0.1:5060".parse().must();
         request.headers.push(rsipstack::sip::Header::ContentType(
             crate::call::sip::ADMIN_CMD_RELAY_CT.into()));
         request.body = br#"{"v":1,"cmd":"shot","trans_id":"tx-1","agent":"agent","offer":"v=0","token":"admin-secret-regression"}"#.to_vec();
@@ -190,22 +212,22 @@ async fn peer_admin_cmd_message_reaches_only_the_home_registered_phone() {
         let (response_tx, mut response_rx) = tokio::sync::mpsc::unbounded_channel();
         transaction.connection = Some(ChannelConnection::create_connection(
             source_rx, response_tx, remote, None,
-        ).await.unwrap().into());
+        ).await.must().into());
         let module = CallModule::new(config, server);
-        let mut log_file = tempfile::tempfile().unwrap();
-        let writer = log_file.try_clone().unwrap();
+        let mut log_file = tempfile::tempfile().must();
+        let writer = log_file.try_clone().must();
         let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)
             .without_time()
             .with_max_level(tracing::Level::INFO)
-            .with_writer(move || writer.try_clone().unwrap())
+            .with_writer(move || writer.try_clone().must())
             .finish();
         module.handle_message(&mut transaction, &TransactionCookie::default())
             .with_subscriber(subscriber)
-            .await.unwrap();
-        log_file.seek(SeekFrom::Start(0)).unwrap();
+            .await.must();
+        log_file.seek(SeekFrom::Start(0)).must();
         let mut logs = String::new();
-        log_file.read_to_string(&mut logs).unwrap();
+        log_file.read_to_string(&mut logs).must();
         assert!(logs.contains("Received SIP MESSAGE"));
         assert!(
             !logs.contains("admin-secret-regression"),
@@ -226,7 +248,7 @@ async fn peer_admin_cmd_message_reaches_only_the_home_registered_phone() {
                         }
                     }
                 }
-            }).await.expect("the home proxy must deliver the admin cmd to its registered phone");
+            }).await.must();
             assert_eq!(received.uri, contact);
             assert_eq!(received.body, body);
             // 终端投递用客户端信封 CT（不再带 RELAY 标记）。
@@ -264,15 +286,15 @@ async fn admin_cmd_entry_relays_only_when_home_is_remote() {
     ] {
         let (mut server, config) = create_test_server().await;
         let mut local: SipAddr = "sip:127.0.0.1:5060"
-            .parse::<rsipstack::sip::Uri>().unwrap().try_into().unwrap();
+            .parse::<rsipstack::sip::Uri>().must().try_into().must();
         let mut remote: SipAddr = "sip:192.0.2.44:5060"
-            .parse::<rsipstack::sip::Uri>().unwrap().try_into().unwrap();
+            .parse::<rsipstack::sip::Uri>().must().try_into().must();
         let mut destination: SipAddr = "sip:127.0.0.1:5070"
-            .parse::<rsipstack::sip::Uri>().unwrap().try_into().unwrap();
+            .parse::<rsipstack::sip::Uri>().must().try_into().must();
         local.r#type = Some(rsipstack::sip::Transport::Udp);
         remote.r#type = Some(rsipstack::sip::Transport::Udp);
         destination.r#type = Some(rsipstack::sip::Transport::Udp);
-        let inner = Arc::get_mut(&mut server).unwrap();
+        let inner = Arc::get_mut(&mut server).must();
         inner.cluster_self_addr = clustered.then(|| local.clone());
         for addr in server.endpoint.inner.transport_layer.get_addrs() {
             server.endpoint.inner.transport_layer.del_transport(&addr);
@@ -281,10 +303,10 @@ async fn admin_cmd_entry_relays_only_when_home_is_remote() {
         let (outgoing, mut outgoing_rx) = tokio::sync::mpsc::unbounded_channel();
         let transport = ChannelConnection::create_connection(
             incoming_rx, outgoing, local.clone(), None,
-        ).await.unwrap();
+        ).await.must();
         server.endpoint.inner.transport_layer.add_transport(transport.into());
-        let canonical: rsipstack::sip::Uri = "sip:agent@127.0.0.1:5060".parse().unwrap();
-        let contact: rsipstack::sip::Uri = "sip:agent@phone.invalid".parse().unwrap();
+        let canonical: rsipstack::sip::Uri = "sip:agent@127.0.0.1:5060".parse().must();
+        let contact: rsipstack::sip::Uri = "sip:agent@phone.invalid".parse().must();
         if !clustered {
             // Exercise the registrar's real single-node home_proxy fallback.
             let mut request = create_register_request("agent", "127.0.0.1", Some(3600));
@@ -298,8 +320,8 @@ async fn admin_cmd_entry_relays_only_when_home_is_remote() {
                     &mut transaction,
                     TransactionCookie::default(),
                 )
-                .await.unwrap();
-            let locations = server.locator.lookup(&canonical).await.unwrap();
+                .await.must();
+            let locations = server.locator.lookup(&canonical).await.must();
             assert_eq!(locations.len(), 1);
             assert!(locations[0].home_proxy.is_some());
         } else {
@@ -311,7 +333,7 @@ async fn admin_cmd_entry_relays_only_when_home_is_remote() {
                 expires: 3600,
                 last_modified: Some(std::time::Instant::now()),
                 ..Default::default()
-            }).await.unwrap();
+            }).await.must();
         }
         let body = br#"{"v":1,"cmd":"log","trans_id":"tx-2","agent":"agent","days":1}"#.to_vec();
         // 短等待窗口：本 harness 无人应答 MESSAGE——投递即证路由正确，
@@ -323,7 +345,7 @@ async fn admin_cmd_entry_relays_only_when_home_is_remote() {
             std::time::Duration::from_millis(300),
         )
         .await
-        .expect("delivery attempt must not error");
+        .must();
         assert!(
             matches!(outcome, crate::call::sip::AdminCmdOutcome::NoAnswer),
             "registered agent must be found and paged, got {outcome:?}"
@@ -338,7 +360,7 @@ async fn admin_cmd_entry_relays_only_when_home_is_remote() {
                     }
                 }
             }
-        }).await.expect("a pager MESSAGE must go out");
+        }).await.must();
         assert_eq!(received.uri, contact);
         assert_eq!(received.body, body);
         assert!(received.headers.iter().any(|h| matches!(h,
@@ -370,13 +392,13 @@ async fn chained_route_invite_falls_back_on_not_handled() {
     );
     let request = rsipstack::sip::Request {
         method: rsipstack::sip::Method::Invite,
-        uri: rsipstack::sip::Uri::try_from("sip:bob@example.com").unwrap(),
+        uri: rsipstack::sip::Uri::try_from("sip:bob@example.com").must(),
         version: rsipstack::sip::Version::V2,
         headers: vec![
-            rsipstack::sip::Header::From("<sip:alice@example.com>".try_into().unwrap()),
+            rsipstack::sip::Header::From("<sip:alice@example.com>".try_into().must()),
             rsipstack::sip::Header::To("<sip:bob@example.com>".into()),
             rsipstack::sip::Header::CallId("chained-test".into()),
-            rsipstack::sip::Header::CSeq("1 INVITE".try_into().unwrap()),
+            rsipstack::sip::Header::CSeq("1 INVITE".try_into().must()),
         ]
         .into(),
         body: Vec::new(),
@@ -390,7 +412,7 @@ async fn chained_route_invite_falls_back_on_not_handled() {
             &cookie,
         )
         .await
-        .expect("chained fallback");
+        .must();
     match result {
         RouteResult::Application { app_name, .. } => assert_eq!(app_name, "ivr"),
         _ => panic!("expected fallback application route"),
@@ -438,9 +460,9 @@ impl RouteInvite for RoutePointApplicationRouteInvite {
         assert_eq!(
             origin
                 .to_header()
-                .expect("route-point To header")
+                .must()
                 .uri()
-                .expect("route-point To URI")
+                .must()
                 .user(),
             Some("39230")
         );
@@ -512,8 +534,8 @@ async fn default_resolve_preserves_retry_invites_hints_and_policies() {
         ) -> Result<RouteResult> {
             Ok(RouteResult::Forward((0..self.0).map(|index| crate::config::RouteTarget {
                 option: InviteOption {
-                    caller: format!("sip:caller{index}@source.example.com").try_into().unwrap(),
-                    callee: format!("sip:target{index}@carrier.example.com").try_into().unwrap(),
+                    caller: format!("sip:caller{index}@source.example.com").try_into().must(),
+                    callee: format!("sip:target{index}@carrier.example.com").try_into().must(),
                     ..Default::default()
                 },
                 hints: Some(crate::config::DialplanHints {
@@ -533,24 +555,24 @@ async fn default_resolve_preserves_retry_invites_hints_and_policies() {
         rsipstack::sip::Method::Invite, "original-caller", None, "rustpbx.com", None,
     );
     let caller = SipUser { username: "original-caller".into(), realm: Some("rustpbx.com".into()), ..Default::default() };
-    let plan = module.default_resolve(&request, Box::new(RetryRouter(2)), &caller, &TransactionCookie::default()).await.unwrap();
+    let plan = module.default_resolve(&request, Box::new(RetryRouter(2)), &caller, &TransactionCookie::default()).await.must();
     let crate::call::DialplanFlow::Targets(DialStrategy::Sequential(targets)) = &plan.flow else { panic!("expected sequential plan"); };
     assert_eq!(targets.len(), 2);
     assert_eq!(targets[0].location.aor.user(), Some("target0"));
     assert_eq!(targets[1].location.aor.user(), Some("target1"));
     let attempts = targets;
-    assert_eq!(attempts[0].caller.as_ref().unwrap().user(), Some("caller0"));
-    assert_eq!(attempts[1].caller.as_ref().unwrap().user(), Some("caller1"));
+    assert_eq!(attempts[0].caller.as_ref().must().user(), Some("caller0"));
+    assert_eq!(attempts[1].caller.as_ref().must().user(), Some("caller1"));
     for (index, attempt) in attempts.iter().enumerate() {
-        assert_eq!(attempt.hints.as_ref().unwrap().max_ring_time, Some(std::time::Duration::from_secs(12 + index as u64)));
+        assert_eq!(attempt.hints.as_ref().must().max_ring_time, Some(std::time::Duration::from_secs(12 + index as u64)));
     }
-    let policy = attempts[0].retry_policy.as_ref().unwrap();
+    let policy = attempts[0].retry_policy.as_ref().must();
     assert_eq!(policy.status_codes, vec![503, 408]);
-    assert!(attempts[1].retry_policy.as_ref().unwrap().status_codes.is_empty());
+    assert!(attempts[1].retry_policy.as_ref().must().status_codes.is_empty());
 
     let empty = module.default_resolve(
         &request, Box::new(RetryRouter(0)), &caller, &TransactionCookie::default(),
-    ).await.unwrap();
+    ).await.must();
     assert!(empty.is_empty(), "an empty Forward must not fall back to direct dialing");
 }
 
@@ -565,7 +587,7 @@ async fn default_resolve_fixes_call_settings_from_the_first_of_several_targets()
         ) -> Result<RouteResult> {
             let target = |user: &str, hints: crate::config::DialplanHints| {
                 let mut option = option.clone();
-                option.callee = format!("sip:{user}@carrier.example.com").try_into().unwrap();
+                option.callee = format!("sip:{user}@carrier.example.com").try_into().must();
                 crate::config::RouteTarget::new(option, Some(hints))
             };
             Ok(RouteResult::Forward(vec![
@@ -594,7 +616,7 @@ async fn default_resolve_fixes_call_settings_from_the_first_of_several_targets()
     let plan = module
         .default_resolve(&request, Box::new(TwoTrunks), &caller, &TransactionCookie::default())
         .await
-        .unwrap();
+        .must();
     assert!(plan.recording.enabled, "the first target's recording applies to the call");
     assert_eq!(
         plan.recording_policy.as_ref().and_then(|policy| policy.path.as_deref()),
@@ -615,7 +637,7 @@ async fn default_resolve_applies_call_max_ring_time_independently_of_attempt_rin
         ) -> Result<RouteResult> {
             let targets = self.0.iter().enumerate().map(|(index, &(call_limit, attempt_limit))| {
                 let mut opt = option.clone();
-                opt.callee = format!("sip:target{index}@carrier.example.com").try_into().unwrap();
+                opt.callee = format!("sip:target{index}@carrier.example.com").try_into().must();
                 crate::config::RouteTarget::new(opt, Some(crate::config::DialplanHints {
                     call_max_ring_time: call_limit.map(std::time::Duration::from_secs),
                     max_ring_time: attempt_limit.map(std::time::Duration::from_secs),
@@ -642,7 +664,7 @@ async fn default_resolve_applies_call_max_ring_time_independently_of_attempt_rin
             &TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert_eq!(multi.max_ring_time, Some(std::time::Duration::from_secs(45)));
     let crate::call::DialplanFlow::Targets(DialStrategy::Sequential(attempts)) = &multi.flow else {
         panic!("expected sequential plan");
@@ -660,7 +682,7 @@ async fn default_resolve_applies_call_max_ring_time_independently_of_attempt_rin
             &TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert_eq!(single_both.max_ring_time, Some(std::time::Duration::from_secs(45)));
     let crate::call::DialplanFlow::Targets(DialStrategy::Sequential(attempts)) = &single_both.flow else {
         panic!("expected sequential plan");
@@ -677,7 +699,7 @@ async fn default_resolve_applies_call_max_ring_time_independently_of_attempt_rin
             &TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert_eq!(single_trunk_only.max_ring_time, None);
     let crate::call::DialplanFlow::Targets(DialStrategy::Sequential(attempts)) = &single_trunk_only.flow else {
         panic!("expected sequential plan");
@@ -693,7 +715,7 @@ async fn default_resolve_applies_call_max_ring_time_independently_of_attempt_rin
             &TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert_eq!(single_call_only.max_ring_time, Some(std::time::Duration::from_secs(30)));
     let crate::call::DialplanFlow::Targets(DialStrategy::Sequential(attempts)) = &single_call_only.flow else {
         panic!("expected sequential plan");
@@ -770,7 +792,7 @@ fn loop_guard_same_realm_online_user_passes() {
 fn loop_guard_same_realm_offline_returns_empty_targets() {
     let result = resolve_unhandled_targets(true, true, make_loc(), true);
     assert!(result.is_ok(), "offline same-realm should not error");
-    match result.unwrap() {
+    match result.must() {
         DialStrategy::Sequential(locs) => {
             assert!(
                 locs.is_empty(),
@@ -792,7 +814,7 @@ fn loop_guard_external_callee_falls_through_to_locs() {
         result.is_ok(),
         "external callee should fall through to Sequential(locs)"
     );
-    let strategy = result.unwrap();
+    let strategy = result.must();
     match strategy {
         DialStrategy::Sequential(locs) => {
             assert!(!locs.is_empty(), "locs should contain the callee URI");
@@ -837,7 +859,7 @@ async fn default_resolve_preserves_rewritten_route_uris_in_dialplan() {
             &TransactionCookie::default(),
         )
         .await
-        .expect("rewritten route should produce a dialplan");
+        .must();
 
     assert_eq!(
         dialplan.caller.as_ref().map(ToString::to_string).as_deref(),
@@ -881,7 +903,7 @@ async fn default_resolve_caller_ice_lite_sets_media_flag() {
             &TransactionCookie::default(),
         )
         .await
-        .expect("dialplan");
+        .must();
     assert!(
         dialplan.media.ice_lite,
         "caller with ;+sip.ice must enable ice_lite on the session media"
@@ -900,7 +922,7 @@ async fn default_resolve_caller_ice_lite_sets_media_flag() {
             &TransactionCookie::default(),
         )
         .await
-        .expect("dialplan");
+        .must();
     assert!(
         !dialplan.media.ice_lite,
         "callers without the detection must keep ice_lite off"
@@ -937,7 +959,7 @@ async fn default_resolve_trunk_ice_lite_hint_overrides_caller_detection() {
             &TransactionCookie::default(),
         )
         .await
-        .expect("dialplan");
+        .must();
     assert!(
         !dialplan.media.ice_lite,
         "explicit trunk override must beat the caller detection"
@@ -953,7 +975,7 @@ async fn default_resolve_trunk_ice_lite_hint_overrides_caller_detection() {
             &TransactionCookie::default(),
         )
         .await
-        .expect("dialplan");
+        .must();
     assert!(dialplan.media.ice_lite);
 }
 
@@ -967,7 +989,7 @@ fn resolve_unhandled_targets_same_realm_offline_returns_empty() {
     // not 480 — the rejection is deferred to build_dialplan.
     let result = resolve_unhandled_targets(true, true, make_loc(), true);
     assert!(result.is_ok());
-    match result.unwrap() {
+    match result.must() {
         DialStrategy::Sequential(locs) => assert!(locs.is_empty()),
         _ => panic!("expected Sequential"),
     }
@@ -978,7 +1000,7 @@ fn resolve_unhandled_targets_external_callee_retains_locs() {
     // A single external target is retained but uses the simple dialer.
     let locs = make_loc();
     let result = resolve_unhandled_targets(false, false, locs.clone(), true);
-    let strategy = result.unwrap();
+    let strategy = result.must();
     match strategy {
         DialStrategy::Sequential(l) => assert_eq!(l.len(), locs.len()),
         _ => panic!("expected Sequential"),
@@ -989,7 +1011,7 @@ fn resolve_unhandled_targets_external_callee_retains_locs() {
 fn resolve_unhandled_targets_single_registration_does_not_fork() {
     let locs = make_loc();
     let result = resolve_unhandled_targets(true, false, locs.clone(), true);
-    let strategy = result.unwrap();
+    let strategy = result.must();
     match strategy {
         DialStrategy::Sequential(l) => assert_eq!(l.len(), 1),
         _ => panic!("one registration must use the sequential dialer"),
@@ -1018,7 +1040,7 @@ fn resolve_unhandled_targets_parallel_forks_all_locs() {
         ..Default::default()
     });
     let result = resolve_unhandled_targets(false, false, locs.clone(), true);
-    let strategy = result.unwrap();
+    let strategy = result.must();
     match strategy {
         DialStrategy::Parallel(l) => assert_eq!(l.len(), locs.len()),
         _ => panic!("expected Parallel strategy"),
@@ -1047,7 +1069,7 @@ fn resolve_unhandled_targets_last_alive_dials_only_newest() {
         ..Default::default()
     });
     let result = resolve_unhandled_targets(false, false, locs, false);
-    let strategy = result.unwrap();
+    let strategy = result.must();
     match strategy {
         DialStrategy::Sequential(l) => {
             assert_eq!(l.len(), 1, "last-alive mode must dial exactly one device");
@@ -1064,24 +1086,24 @@ async fn default_resolve_single_forward_keeps_registered_contacts_and_hints() {
     }).await;
     for port in [5071, 5072] {
         server.locator.register("alice", Some("rustpbx.com"), Location {
-            aor: format!("sip:alice@127.0.0.1:{port}").parse().unwrap(),
+            aor: format!("sip:alice@127.0.0.1:{port}").parse().must(),
             expires: 3600,
             ..Default::default()
-        }).await.unwrap();
+        }).await.must();
     }
     let module = CallModule::new(config, server);
     let mut request = crate::proxy::tests::common::create_test_request(
         rsipstack::sip::Method::Invite, "bp", None, "rustpbx.com", None,
     );
-    request.uri = "sip:alice@rustpbx.com".parse().unwrap();
-    replace_to_header(&mut request, "sip:alice@rustpbx.com".parse().unwrap());
+    request.uri = "sip:alice@rustpbx.com".parse().must();
+    replace_to_header(&mut request, "sip:alice@rustpbx.com".parse().must());
     let caller = SipUser {
         username: "bp".into(), realm: Some("rustpbx.com".into()), ..Default::default()
     };
     let plan = module.default_resolve(
         &request, Box::new(IceLiteHintsRouteInvite { ice_lite: Some(true) }),
         &caller, &TransactionCookie::default(),
-    ).await.unwrap();
+    ).await.must();
     let crate::call::DialplanFlow::Targets(DialStrategy::Parallel(contacts)) = &plan.flow else {
         panic!("one logical route must still ring its registered contacts in parallel");
     };
@@ -1104,10 +1126,10 @@ async fn default_resolve_sets_offline_marker_for_empty_locator() {
         "rustpbx.com",
         None,
     );
-    request.uri = rsipstack::sip::Uri::try_from("sip:nobody@rustpbx.com").unwrap();
+    request.uri = rsipstack::sip::Uri::try_from("sip:nobody@rustpbx.com").must();
     replace_to_header(
         &mut request,
-        rsipstack::sip::Uri::try_from("sip:nobody@rustpbx.com").unwrap(),
+        rsipstack::sip::Uri::try_from("sip:nobody@rustpbx.com").must(),
     );
 
     let caller = SipUser {
@@ -1124,7 +1146,7 @@ async fn default_resolve_sets_offline_marker_for_empty_locator() {
             &TransactionCookie::default(),
         )
         .await
-        .expect("offline user should not error at resolve time");
+        .must();
 
     assert!(dialplan.is_empty(), "targets should be empty");
     assert!(
@@ -1140,38 +1162,38 @@ async fn default_resolve_home_hop_does_not_fork_back_to_peer() {
         ..Default::default()
     }).await;
     let local = rsipstack::transport::SipAddr::try_from(
-        rsipstack::sip::Uri::try_from("sip:10.0.0.1:5060").unwrap()).unwrap();
-    Arc::get_mut(&mut server).unwrap().cluster_self_addr = Some(local.clone());
+        rsipstack::sip::Uri::try_from("sip:10.0.0.1:5060").must()).must();
+    Arc::get_mut(&mut server).must().cluster_self_addr = Some(local.clone());
     for (contact, home) in [("local", "10.0.0.1"), ("peer", "10.0.0.2")] {
         server.locator.register("alice", Some("10.0.0.1"), Location {
-            aor: format!("sip:{contact}@device.invalid;transport=ws").parse().unwrap(),
-            registered_aor: Some("sip:alice@10.0.0.1:5060".parse().unwrap()),
+            aor: format!("sip:{contact}@device.invalid;transport=ws").parse().must(),
+            registered_aor: Some("sip:alice@10.0.0.1:5060".parse().must()),
             home_proxy: Some(rsipstack::transport::SipAddr::try_from(
-                rsipstack::sip::Uri::try_from(format!("sip:{home}:5060")).unwrap()).unwrap()),
+                rsipstack::sip::Uri::try_from(format!("sip:{home}:5060")).must()).must()),
             destination: Some(rsipstack::transport::SipAddr::try_from(rsipstack::sip::Uri::try_from(
-                format!("sip:192.0.2.1:{}", if contact == "local" { 7001 } else { 7002 })).unwrap()).unwrap()),
+                format!("sip:192.0.2.1:{}", if contact == "local" { 7001 } else { 7002 })).must()).must()),
             expires: 3600,
             ..Default::default()
-        }).await.unwrap();
+        }).await.must();
     }
     let module = CallModule::new(config, server);
     let mut request = crate::proxy::tests::common::create_test_request(
         rsipstack::sip::Method::Invite, "bp", None, "rustpbx.com", None,
     );
-    request.uri = "sip:alice@10.0.0.1:5060".parse().unwrap();
+    request.uri = "sip:alice@10.0.0.1:5060".parse().must();
     let caller = SipUser {
         username: "bp".into(), realm: Some("rustpbx.com".into()), ..Default::default()
     };
     let dialplan = module.default_resolve(&request, Box::new(NotHandledRouteInvite), &caller,
-        &TransactionCookie::default()).await.unwrap();
-    let targets = dialplan.get_all_targets().unwrap();
+        &TransactionCookie::default()).await.must();
+    let targets = dialplan.get_all_targets().must();
     assert_eq!(targets.len(), 1, "a home hop must not start another cluster fork");
     assert_eq!(targets[0].home_proxy.as_ref(), Some(&local));
     // A canonical address still rings contacts across the cluster.
-    request.uri = "sip:alice@rustpbx.com".parse().unwrap();
+    request.uri = "sip:alice@rustpbx.com".parse().must();
     let dialplan = module.default_resolve(&request, Box::new(NotHandledRouteInvite), &caller,
-        &TransactionCookie::default()).await.unwrap();
-    assert_eq!(dialplan.get_all_targets().unwrap().len(), 2);
+        &TransactionCookie::default()).await.must();
+    assert_eq!(dialplan.get_all_targets().must().len(), 2);
 }
 
 #[tokio::test]
@@ -1185,12 +1207,12 @@ async fn default_resolve_does_not_set_marker_for_online_user() {
             "alice",
             Some("rustpbx.com"),
             Location {
-                aor: rsipstack::sip::Uri::try_from("sip:alice@rustpbx.com").unwrap(),
+                aor: rsipstack::sip::Uri::try_from("sip:alice@rustpbx.com").must(),
                 expires: 3600,
                 destination: Some(rsipstack::transport::SipAddr {
                     r#type: Some(rsipstack::sip::Transport::Udp),
                     addr: rsipstack::sip::HostWithPort {
-                        host: "10.0.0.1".parse().unwrap(),
+                        host: "10.0.0.1".parse().must(),
                         port: Some(5060.into()),
                     },
                 }),
@@ -1208,10 +1230,10 @@ async fn default_resolve_does_not_set_marker_for_online_user() {
         "rustpbx.com",
         None,
     );
-    request.uri = rsipstack::sip::Uri::try_from("sip:alice@rustpbx.com").unwrap();
+    request.uri = rsipstack::sip::Uri::try_from("sip:alice@rustpbx.com").must();
     replace_to_header(
         &mut request,
-        rsipstack::sip::Uri::try_from("sip:alice@rustpbx.com").unwrap(),
+        rsipstack::sip::Uri::try_from("sip:alice@rustpbx.com").must(),
     );
 
     let caller = SipUser {
@@ -1228,7 +1250,7 @@ async fn default_resolve_does_not_set_marker_for_online_user() {
             &TransactionCookie::default(),
         )
         .await
-        .expect("online user should succeed");
+        .must();
 
     assert!(!dialplan.is_empty(), "online user should have targets");
     assert!(
@@ -1251,10 +1273,10 @@ async fn default_resolve_does_not_set_marker_for_external_callee() {
         None,
     );
     request.uri =
-        rsipstack::sip::Uri::try_from("sip:lp@172.25.52.29:63647;transport=UDP").unwrap();
+        rsipstack::sip::Uri::try_from("sip:lp@172.25.52.29:63647;transport=UDP").must();
     replace_to_header(
         &mut request,
-        rsipstack::sip::Uri::try_from("sip:lp@rustpbx.com").unwrap(),
+        rsipstack::sip::Uri::try_from("sip:lp@rustpbx.com").must(),
     );
 
     let caller = SipUser {
@@ -1271,7 +1293,7 @@ async fn default_resolve_does_not_set_marker_for_external_callee() {
             &TransactionCookie::default(),
         )
         .await
-        .expect("external destination should succeed");
+        .must();
 
     assert!(!dialplan.is_empty(), "external callee should have targets");
     assert!(
@@ -1296,10 +1318,10 @@ async fn default_resolve_wholesale_trunk_gets_marker_and_empty_targets() {
         None,
     );
     request.uri =
-        rsipstack::sip::Uri::try_from("sip:+862155550100@rustpbx.com;transport=UDP").unwrap();
+        rsipstack::sip::Uri::try_from("sip:+862155550100@rustpbx.com;transport=UDP").must();
     replace_to_header(
         &mut request,
-        rsipstack::sip::Uri::try_from("sip:+862155550100@rustpbx.com").unwrap(),
+        rsipstack::sip::Uri::try_from("sip:+862155550100@rustpbx.com").must(),
     );
 
     // Caller from trunk — realm matches server so callee_is_same_realm=true
@@ -1319,7 +1341,7 @@ async fn default_resolve_wholesale_trunk_gets_marker_and_empty_targets() {
     let dialplan = module
         .default_resolve(&request, Box::new(NotHandledRouteInvite), &caller, &cookie)
         .await
-        .expect("wholesale trunk should not error at resolve time");
+        .must();
 
     assert!(
         dialplan.is_empty(),
@@ -1356,10 +1378,10 @@ async fn default_resolve_applies_source_trunk_codecs_from_trunk_context() {
         "rustpbx.com",
         None,
     );
-    request.uri = rsipstack::sip::Uri::try_from("sip:alice@rustpbx.com").unwrap();
+    request.uri = rsipstack::sip::Uri::try_from("sip:alice@rustpbx.com").must();
     replace_to_header(
         &mut request,
-        rsipstack::sip::Uri::try_from("sip:alice@rustpbx.com").unwrap(),
+        rsipstack::sip::Uri::try_from("sip:alice@rustpbx.com").must(),
     );
 
     let caller = SipUser {
@@ -1377,7 +1399,7 @@ async fn default_resolve_applies_source_trunk_codecs_from_trunk_context() {
     let dialplan = module
         .default_resolve(&request, Box::new(NotHandledRouteInvite), &caller, &cookie)
         .await
-        .expect("same-realm trunk-originated call should resolve");
+        .must();
 
     assert_eq!(dialplan.allow_codecs, vec![CodecType::PCMA]);
 }
@@ -1412,10 +1434,10 @@ async fn default_resolve_partial_recording_policy_inherits_global_policy_fields(
         "rustpbx.com",
         None,
     );
-    request.uri = rsipstack::sip::Uri::try_from("sip:+12025550100@example.net").unwrap();
+    request.uri = rsipstack::sip::Uri::try_from("sip:+12025550100@example.net").must();
     replace_to_header(
         &mut request,
-        rsipstack::sip::Uri::try_from("sip:+12025550100@example.net").unwrap(),
+        rsipstack::sip::Uri::try_from("sip:+12025550100@example.net").must(),
     );
 
     let caller = SipUser {
@@ -1439,7 +1461,7 @@ async fn default_resolve_partial_recording_policy_inherits_global_policy_fields(
             &TransactionCookie::default(),
         )
         .await
-        .expect("route should resolve");
+        .must();
     assert_eq!(
         dialplan
             .recording_policy
@@ -1462,7 +1484,7 @@ async fn default_resolve_partial_recording_policy_inherits_global_policy_fields(
     let option = dialplan
         .recording
         .option
-        .expect("merged policy should build recorder option");
+        .must();
     assert_eq!(option.samplerate, Some(16000));
     assert_eq!(option.ptime, Some(30));
     assert_eq!(option.stereo_swap, Some(false));
@@ -1494,10 +1516,10 @@ async fn default_resolve_recording_type_sipflow_skips_file_option() {
         "rustpbx.com",
         None,
     );
-    request.uri = rsipstack::sip::Uri::try_from("sip:+12025550100@example.net").unwrap();
+    request.uri = rsipstack::sip::Uri::try_from("sip:+12025550100@example.net").must();
     replace_to_header(
         &mut request,
-        rsipstack::sip::Uri::try_from("sip:+12025550100@example.net").unwrap(),
+        rsipstack::sip::Uri::try_from("sip:+12025550100@example.net").must(),
     );
 
     let caller = SipUser {
@@ -1516,7 +1538,7 @@ async fn default_resolve_recording_type_sipflow_skips_file_option() {
             &TransactionCookie::default(),
         )
         .await
-        .expect("route should resolve");
+        .must();
     let dialplan = module.apply_recording_policy(dialplan, &caller);
 
     assert!(dialplan.recording.enabled);
@@ -1550,10 +1572,10 @@ async fn default_resolve_recording_enable_hint_false_disables_global_policy() {
         "rustpbx.com",
         None,
     );
-    request.uri = rsipstack::sip::Uri::try_from("sip:+12025550100@example.net").unwrap();
+    request.uri = rsipstack::sip::Uri::try_from("sip:+12025550100@example.net").must();
     replace_to_header(
         &mut request,
-        rsipstack::sip::Uri::try_from("sip:+12025550100@example.net").unwrap(),
+        rsipstack::sip::Uri::try_from("sip:+12025550100@example.net").must(),
     );
 
     let caller = SipUser {
@@ -1572,7 +1594,7 @@ async fn default_resolve_recording_enable_hint_false_disables_global_policy() {
             &TransactionCookie::default(),
         )
         .await
-        .expect("route should resolve");
+        .must();
     assert_eq!(
         dialplan.recording_policy.as_ref().and_then(|p| p.enabled),
         Some(false)
@@ -1626,17 +1648,17 @@ async fn recognized_trunk_resolves_inbound_regardless_of_uri_realms() {
         let mut request = crate::proxy::tests::common::create_test_request(
             rsipstack::sip::Method::Invite, "caller", None, caller_realm, None,
         );
-        request.uri = format!("sip:callee@{callee_realm}").parse().unwrap();
-        replace_to_header(&mut request, "sip:callee@other.example.com".parse().unwrap());
+        request.uri = format!("sip:callee@{callee_realm}").parse().must();
+        replace_to_header(&mut request, "sip:callee@other.example.com".parse().must());
         let (mut tx, _endpoint) = crate::proxy::tests::common::create_transaction(request).await;
-        let caller = SipUser::try_from(&tx).unwrap();
+        let caller = SipUser::try_from(&tx).must();
         let plan = module.build_dialplan(&mut tx, cookie.clone(), &caller).await
-            .expect("recognized trunk must retain its source-scoped route");
+            .must();
 
         assert_eq!(plan.direction, DialDirection::Inbound);
         assert!(!plan.is_empty());
         assert_eq!(
-            plan.extensions.get::<crate::call::OutboundTrunkContext>().unwrap().name,
+            plan.extensions.get::<crate::call::OutboundTrunkContext>().must().name,
             "outbound-trunk",
         );
     }
@@ -1723,10 +1745,10 @@ async fn default_route_uses_acl_context_for_source_trunk() {
         "rustpbx.com",
         None,
     );
-    request.uri = rsipstack::sip::Uri::try_from("sip:callee@rustpbx.com").unwrap();
+    request.uri = rsipstack::sip::Uri::try_from("sip:callee@rustpbx.com").must();
     replace_to_header(
         &mut request,
-        rsipstack::sip::Uri::try_from("sip:callee@rustpbx.com").unwrap(),
+        rsipstack::sip::Uri::try_from("sip:callee@rustpbx.com").must(),
     );
     request
         .headers
@@ -1736,7 +1758,7 @@ async fn default_route_uses_acl_context_for_source_trunk() {
     ));
 
     let option = InviteOption {
-        caller: rsipstack::sip::Uri::try_from("sip:caller@1.2.3.4").unwrap(),
+        caller: rsipstack::sip::Uri::try_from("sip:caller@1.2.3.4").must(),
         callee: request.uri.clone(),
         ..Default::default()
     };
@@ -1750,14 +1772,14 @@ async fn default_route_uses_acl_context_for_source_trunk() {
     let result = route_invite
         .route_invite(option, &request, &DialDirection::Inbound, &cookie)
         .await
-        .expect("route invite should succeed");
+        .must();
 
     match result {
         RouteResult::Forward(mut targets) => {
             assert_eq!(targets.len(), 1);
-            let option = targets.pop().unwrap().option;
+            let option = targets.pop().must().option;
             assert_eq!(
-                option.destination.unwrap().addr.to_string(),
+                option.destination.must().addr.to_string(),
                 "10.0.0.2:5060"
             );
         }
@@ -1779,7 +1801,7 @@ async fn default_route_uses_acl_context_for_source_trunk() {
 fn test_parse_replaces_header_basic() {
     let mut request = rsipstack::sip::Request {
         method: rsipstack::sip::Method::Invite,
-        uri: "sip:replace@example.com".try_into().unwrap(),
+        uri: "sip:replace@example.com".try_into().must(),
         version: rsipstack::sip::Version::V2,
         headers: vec![].into(),
         body: vec![],
@@ -1791,7 +1813,7 @@ fn test_parse_replaces_header_basic() {
 
     let result = CallModule::parse_replaces_header(&request);
     assert!(result.is_some());
-    let (call_id, to_tag, from_tag) = result.unwrap();
+    let (call_id, to_tag, from_tag) = result.must();
     assert_eq!(call_id, "abc123");
     assert_eq!(to_tag, "local456");
     assert_eq!(from_tag, "remote789");
@@ -1801,7 +1823,7 @@ fn test_parse_replaces_header_basic() {
 fn test_parse_replaces_header_missing() {
     let request = rsipstack::sip::Request {
         method: rsipstack::sip::Method::Invite,
-        uri: "sip:replace@example.com".try_into().unwrap(),
+        uri: "sip:replace@example.com".try_into().must(),
         version: rsipstack::sip::Version::V2,
         headers: vec![].into(),
         body: vec![],
@@ -1823,10 +1845,10 @@ async fn default_resolve_uses_request_uri_for_same_realm_detection() {
         "rustpbx.com",
         None,
     );
-    request.uri = rsipstack::sip::Uri::try_from("sip:lp@rustpbx.com").unwrap();
+    request.uri = rsipstack::sip::Uri::try_from("sip:lp@rustpbx.com").must();
     replace_to_header(
         &mut request,
-        rsipstack::sip::Uri::try_from("sip:lp@172.25.52.29:63647;transport=UDP").unwrap(),
+        rsipstack::sip::Uri::try_from("sip:lp@172.25.52.29:63647;transport=UDP").must(),
     );
 
     let caller = SipUser {
@@ -1843,7 +1865,7 @@ async fn default_resolve_uses_request_uri_for_same_realm_detection() {
             &TransactionCookie::default(),
         )
         .await
-        .expect("offline internal user should not error — 480 deferred to build_dialplan");
+        .must();
 
     assert!(
         dialplan.is_empty(),
@@ -1868,10 +1890,10 @@ async fn default_resolve_falls_through_external_callee_to_locs() {
         None,
     );
     request.uri =
-        rsipstack::sip::Uri::try_from("sip:lp@172.25.52.29:63647;transport=UDP").unwrap();
+        rsipstack::sip::Uri::try_from("sip:lp@172.25.52.29:63647;transport=UDP").must();
     replace_to_header(
         &mut request,
-        rsipstack::sip::Uri::try_from("sip:lp@rustpbx.com").unwrap(),
+        rsipstack::sip::Uri::try_from("sip:lp@rustpbx.com").must(),
     );
 
     let caller = SipUser {
@@ -1888,7 +1910,7 @@ async fn default_resolve_falls_through_external_callee_to_locs() {
             &TransactionCookie::default(),
         )
         .await
-        .expect("external destination should fall through to locs");
+        .must();
 
     use crate::call::DialplanFlow;
     match &dialplan.flow {
@@ -1916,7 +1938,7 @@ async fn build_dialplan_sends_offline_callee_to_voicemail_unless_opted_out() {
                     ..Default::default()
                 })
                 .await
-                .expect("create callee");
+                .must();
         }
         let module = CallModule::new(config, server);
         let mut request = crate::proxy::tests::common::create_test_request(
@@ -1926,7 +1948,7 @@ async fn build_dialplan_sends_offline_callee_to_voicemail_unless_opted_out() {
             "rustpbx.com",
             None,
         );
-        let callee_uri = rsipstack::sip::Uri::try_from("sip:vm-offline@rustpbx.com").unwrap();
+        let callee_uri = rsipstack::sip::Uri::try_from("sip:vm-offline@rustpbx.com").must();
         request.uri = callee_uri.clone();
         replace_to_header(&mut request, callee_uri);
         let (mut tx, _endpoint) =
@@ -1941,7 +1963,7 @@ async fn build_dialplan_sends_offline_callee_to_voicemail_unless_opted_out() {
             .build_dialplan(&mut tx, TransactionCookie::default(), &caller)
             .await;
         if exists && !disabled {
-            let plan = result.expect("offline callee should reach voicemail");
+            let plan = result.must();
             let DialplanFlow::Application { app_name, app_params, .. } = plan.flow else {
                 panic!("offline callee must go straight to the voicemail app");
             };
@@ -1978,7 +2000,7 @@ async fn build_dialplan_routes_dnd_callee_to_voicemail_or_busy_here() {
                 ..Default::default()
             })
             .await
-            .expect("create callee");
+            .must();
         server
             .presence_manager
             .update_state(
@@ -1998,7 +2020,7 @@ async fn build_dialplan_routes_dnd_callee_to_voicemail_or_busy_here() {
             "rustpbx.com",
             None,
         );
-        let callee_uri = rsipstack::sip::Uri::try_from("sip:dnd-user@rustpbx.com").unwrap();
+        let callee_uri = rsipstack::sip::Uri::try_from("sip:dnd-user@rustpbx.com").must();
         request.uri = callee_uri.clone();
         replace_to_header(&mut request, callee_uri);
         let (mut tx, _endpoint) =
@@ -2013,7 +2035,7 @@ async fn build_dialplan_routes_dnd_callee_to_voicemail_or_busy_here() {
             .build_dialplan(&mut tx, TransactionCookie::default(), &caller)
             .await;
         if expect_voicemail {
-            let plan = result.expect("dnd callee with voicemail enabled should reach voicemail");
+            let plan = result.must();
             let DialplanFlow::Application { app_name, app_params, .. } = plan.flow else {
                 panic!("dnd callee must go straight to the voicemail app");
             };
@@ -2049,7 +2071,7 @@ async fn default_resolve_maps_dnd_feature_codes_to_feature_code_app() {
             None,
         );
         let callee_uri =
-            rsipstack::sip::Uri::try_from(format!("sip:{code}@rustpbx.com")).unwrap();
+            rsipstack::sip::Uri::try_from(format!("sip:{code}@rustpbx.com")).must();
         request.uri = callee_uri.clone();
         replace_to_header(&mut request, callee_uri);
         let caller = SipUser {
@@ -2065,7 +2087,7 @@ async fn default_resolve_maps_dnd_feature_codes_to_feature_code_app() {
                 &TransactionCookie::default(),
             )
             .await
-            .expect("feature code should resolve");
+            .must();
         let DialplanFlow::Application { app_name, app_params, .. } = plan.flow else {
             panic!("feature code must route to an application");
         };
@@ -2095,7 +2117,7 @@ async fn default_resolve_maps_park_and_pickup_feature_codes_with_slots() {
             None,
         );
         let callee_uri =
-            rsipstack::sip::Uri::try_from(format!("sip:{code}@rustpbx.com")).unwrap();
+            rsipstack::sip::Uri::try_from(format!("sip:{code}@rustpbx.com")).must();
         request.uri = callee_uri.clone();
         replace_to_header(&mut request, callee_uri);
         let caller = SipUser {
@@ -2111,7 +2133,7 @@ async fn default_resolve_maps_park_and_pickup_feature_codes_with_slots() {
                 &TransactionCookie::default(),
             )
             .await
-            .expect("park/pickup feature code should resolve");
+            .must();
         let DialplanFlow::Application { app_name, app_params, .. } = plan.flow else {
             panic!("feature code must route to an application");
         };
@@ -2139,7 +2161,7 @@ async fn default_resolve_maps_park_and_pickup_feature_codes_with_slots() {
             None,
         );
         let callee_uri =
-            rsipstack::sip::Uri::try_from(format!("sip:{code}@rustpbx.com")).unwrap();
+            rsipstack::sip::Uri::try_from(format!("sip:{code}@rustpbx.com")).must();
         request.uri = callee_uri.clone();
         replace_to_header(&mut request, callee_uri);
         let caller = SipUser {
@@ -2190,13 +2212,13 @@ async fn default_resolve_rings_ring_group_members_in_parallel_and_skips_dnd() {
                 member,
                 Some("rustpbx.com"),
                 Location {
-                    aor: format!("sip:{member}@127.0.0.1:5071").parse().unwrap(),
+                    aor: format!("sip:{member}@127.0.0.1:5071").parse().must(),
                     expires: 3600,
                     ..Default::default()
                 },
             )
             .await
-            .unwrap();
+            .must();
     }
     server
         .presence_manager
@@ -2217,7 +2239,7 @@ async fn default_resolve_rings_ring_group_members_in_parallel_and_skips_dnd() {
         "rustpbx.com",
         None,
     );
-    let callee_uri = rsipstack::sip::Uri::try_from("sip:600@rustpbx.com").unwrap();
+    let callee_uri = rsipstack::sip::Uri::try_from("sip:600@rustpbx.com").must();
     request.uri = callee_uri.clone();
     replace_to_header(&mut request, callee_uri);
     let caller = SipUser {
@@ -2233,7 +2255,7 @@ async fn default_resolve_rings_ring_group_members_in_parallel_and_skips_dnd() {
             &TransactionCookie::default(),
         )
         .await
-        .expect("ring group should resolve");
+        .must();
     let DialplanFlow::Targets(DialStrategy::Parallel(targets)) = plan.flow else {
         panic!("ring group must ring members in parallel");
     };
@@ -2260,7 +2282,7 @@ async fn default_resolve_always_forwarding_uri_bypasses_offline_locator() {
             ..Default::default()
         })
         .await
-        .expect("create forwarding user");
+        .must();
     let module = CallModule::new(config, server);
 
     let mut request = crate::proxy::tests::common::create_test_request(
@@ -2270,10 +2292,10 @@ async fn default_resolve_always_forwarding_uri_bypasses_offline_locator() {
         "rustpbx.com",
         None,
     );
-    request.uri = rsipstack::sip::Uri::try_from("sip:cfwd@rustpbx.com").unwrap();
+    request.uri = rsipstack::sip::Uri::try_from("sip:cfwd@rustpbx.com").must();
     replace_to_header(
         &mut request,
-        rsipstack::sip::Uri::try_from("sip:cfwd@rustpbx.com").unwrap(),
+        rsipstack::sip::Uri::try_from("sip:cfwd@rustpbx.com").must(),
     );
 
     let caller = SipUser {
@@ -2290,11 +2312,11 @@ async fn default_resolve_always_forwarding_uri_bypasses_offline_locator() {
             &TransactionCookie::default(),
         )
         .await
-        .expect("always forwarding should bypass offline locator check");
+        .must();
 
     let target = dialplan
         .first_target()
-        .expect("forwarding target should be present")
+        .must()
         .aor
         .to_string();
     assert_eq!(target, "sip:alice@rustpbx.com");
@@ -2316,7 +2338,7 @@ async fn default_resolve_always_forwarding_route_point_uses_application_route_co
             ..Default::default()
         })
         .await
-        .expect("create route-point forwarding user");
+        .must();
     let module = CallModule::new(config, server);
 
     let mut request = crate::proxy::tests::common::create_test_request(
@@ -2327,7 +2349,7 @@ async fn default_resolve_always_forwarding_route_point_uses_application_route_co
         None,
     );
     let route_point_user_uri = format!("sip:{}@{}", "cfwdrp", "rustpbx.com");
-    request.uri = rsipstack::sip::Uri::try_from(route_point_user_uri.as_str()).unwrap();
+    request.uri = rsipstack::sip::Uri::try_from(route_point_user_uri.as_str()).must();
     let request_uri = request.uri.clone();
     replace_to_header(&mut request, request_uri);
 
@@ -2344,7 +2366,7 @@ async fn default_resolve_always_forwarding_route_point_uses_application_route_co
             &TransactionCookie::default(),
         )
         .await
-        .expect("route-point forwarding should resolve through call routing");
+        .must();
 
     match &dialplan.flow {
         crate::call::DialplanFlow::Application {
@@ -2383,14 +2405,14 @@ async fn default_resolve_always_forwarding_route_point_uses_application_route_co
         .routing_state
         .policy_guard
         .as_ref()
-        .expect("frequency policy guard")
+        .must()
         .limiter()
         .clone();
     assert!(
         limiter
             .check_concurrency("route-point-policy", "caller", "bp", 1)
             .await
-            .expect("acquire route-point concurrency hold")
+            .must()
     );
     let error = module
         .default_resolve(
@@ -2409,12 +2431,12 @@ async fn default_resolve_always_forwarding_route_point_uses_application_route_co
         limiter
             .check_concurrency("route-point-policy", "caller", "bp", 1)
             .await
-            .expect("reacquire released route-point concurrency hold")
+            .must()
     );
     limiter
         .release_concurrency("route-point-policy", "caller", "bp")
         .await
-        .expect("release test concurrency hold");
+        .must();
 }
 
 #[tokio::test]
@@ -2432,7 +2454,7 @@ async fn default_resolve_always_forwarding_queue_missing_returns_480() {
             ..Default::default()
         })
         .await
-        .expect("create queue forwarding user");
+        .must();
     let module = CallModule::new(config, server);
 
     let mut request = crate::proxy::tests::common::create_test_request(
@@ -2442,10 +2464,10 @@ async fn default_resolve_always_forwarding_queue_missing_returns_480() {
         "rustpbx.com",
         None,
     );
-    request.uri = rsipstack::sip::Uri::try_from("sip:cfwdq@rustpbx.com").unwrap();
+    request.uri = rsipstack::sip::Uri::try_from("sip:cfwdq@rustpbx.com").must();
     replace_to_header(
         &mut request,
-        rsipstack::sip::Uri::try_from("sip:cfwdq@rustpbx.com").unwrap(),
+        rsipstack::sip::Uri::try_from("sip:cfwdq@rustpbx.com").must(),
     );
 
     let caller = SipUser {
@@ -2473,9 +2495,9 @@ async fn default_resolve_always_forwarding_queue_missing_returns_480() {
 
 #[test]
 fn resolve_callee_uri_prefers_request_uri() {
-    let request_uri = rsipstack::sip::Uri::try_from("sip:lp@rustpbx.com").unwrap();
+    let request_uri = rsipstack::sip::Uri::try_from("sip:lp@rustpbx.com").must();
     let to_uri =
-        rsipstack::sip::Uri::try_from("sip:lp@172.25.52.29:63647;transport=UDP").unwrap();
+        rsipstack::sip::Uri::try_from("sip:lp@172.25.52.29:63647;transport=UDP").must();
 
     let request = rsipstack::sip::Request {
         method: rsipstack::sip::Method::Invite,
@@ -2493,14 +2515,14 @@ fn resolve_callee_uri_prefers_request_uri() {
         body: vec![],
     };
 
-    let resolved = resolve_callee_uri(&request).expect("expected callee uri");
+    let resolved = resolve_callee_uri(&request).must();
     assert_eq!(resolved, request_uri);
 }
 
 #[test]
 fn resolve_callee_uri_falls_back_to_to_header() {
-    let request_uri = rsipstack::sip::Uri::try_from("sip:rustpbx.com").unwrap();
-    let to_uri = rsipstack::sip::Uri::try_from("sip:lp@rustpbx.com").unwrap();
+    let request_uri = rsipstack::sip::Uri::try_from("sip:rustpbx.com").must();
+    let to_uri = rsipstack::sip::Uri::try_from("sip:lp@rustpbx.com").must();
 
     let request = rsipstack::sip::Request {
         method: rsipstack::sip::Method::Invite,
@@ -2518,7 +2540,7 @@ fn resolve_callee_uri_falls_back_to_to_header() {
         body: vec![],
     };
 
-    let resolved = resolve_callee_uri(&request).expect("expected callee uri");
+    let resolved = resolve_callee_uri(&request).must();
     assert_eq!(resolved, to_uri);
 }
 
@@ -2534,10 +2556,10 @@ async fn default_resolve_application_carries_routed_headers() {
         "rustpbx.com",
         None,
     );
-    request.uri = rsipstack::sip::Uri::try_from("sip:ivrapp@rustpbx.com").unwrap();
+    request.uri = rsipstack::sip::Uri::try_from("sip:ivrapp@rustpbx.com").must();
     replace_to_header(
         &mut request,
-        rsipstack::sip::Uri::try_from("sip:ivrapp@rustpbx.com").unwrap(),
+        rsipstack::sip::Uri::try_from("sip:ivrapp@rustpbx.com").must(),
     );
 
     let caller = SipUser {
@@ -2564,7 +2586,7 @@ async fn default_resolve_application_carries_routed_headers() {
             &TransactionCookie::default(),
         )
         .await
-        .expect("application route should resolve");
+        .must();
 
     assert!(
         matches!(dialplan.flow, crate::call::DialplanFlow::Application { .. }),
@@ -2583,11 +2605,11 @@ async fn test_build_dialplan_resolves_same_realm_target_destination() {
 
     let (server, _config) = create_test_server().await;
 
-    let aor: rsipstack::sip::Uri = "sip:alice@rustpbx.com".try_into().expect("valid URI");
+    let aor: rsipstack::sip::Uri = "sip:alice@rustpbx.com".try_into().must();
 
     let expected_destination = SipAddr {
         r#type: Some(rsipstack::sip::Transport::Udp),
-        addr: HostWithPort::try_from("192.168.1.100:5060").expect("valid address"),
+        addr: HostWithPort::try_from("192.168.1.100:5060").must(),
     };
 
     // Register alice in the memory locator
@@ -2606,12 +2628,12 @@ async fn test_build_dialplan_resolves_same_realm_target_destination() {
             },
         )
         .await
-        .expect("register should succeed");
+        .must();
 
     // Build a minimal dialplan with a same-realm target (destination: None)
     let request = rsipstack::sip::Request {
         method: rsipstack::sip::Method::Invite,
-        uri: "sip:target@rustpbx.com".try_into().unwrap(),
+        uri: "sip:target@rustpbx.com".try_into().must(),
         headers: vec![
             rsipstack::sip::Header::From("sip:caller@rustpbx.com".into()),
             rsipstack::sip::Header::To("sip:target@rustpbx.com".into()),
@@ -2667,7 +2689,7 @@ async fn test_build_dialplan_resolves_same_realm_target_destination() {
     let resolved = targets[0]
         .destination
         .as_ref()
-        .expect("destination should be resolved via locator");
+        .must();
     assert_eq!(resolved.addr.to_string(), "192.168.1.100:5060");
     assert_eq!(resolved.r#type, Some(rsipstack::sip::Transport::Udp));
     assert!(
@@ -2686,10 +2708,10 @@ async fn test_build_dialplan_skips_external_realm_targets() {
     let (server, _config) = create_test_server().await;
 
     // Register alice (same-realm) in locator
-    let alice_aor: rsipstack::sip::Uri = "sip:alice@rustpbx.com".try_into().expect("valid URI");
+    let alice_aor: rsipstack::sip::Uri = "sip:alice@rustpbx.com".try_into().must();
     let alice_dest = SipAddr {
         r#type: Some(rsipstack::sip::Transport::Udp),
-        addr: HostWithPort::try_from("192.168.1.100:5060").expect("valid address"),
+        addr: HostWithPort::try_from("192.168.1.100:5060").must(),
     };
     server
         .locator
@@ -2705,15 +2727,15 @@ async fn test_build_dialplan_skips_external_realm_targets() {
             },
         )
         .await
-        .expect("register should succeed");
+        .must();
 
     // Build dialplan with two targets: one same-realm, one external
     let external_aor: rsipstack::sip::Uri =
-        "sip:bob@external.com".try_into().expect("valid URI");
+        "sip:bob@external.com".try_into().must();
 
     let request = rsipstack::sip::Request {
         method: rsipstack::sip::Method::Invite,
-        uri: "sip:target@rustpbx.com".try_into().unwrap(),
+        uri: "sip:target@rustpbx.com".try_into().must(),
         headers: vec![
             rsipstack::sip::Header::From("sip:caller@rustpbx.com".into()),
             rsipstack::sip::Header::To("sip:target@rustpbx.com".into()),
@@ -2808,7 +2830,7 @@ fn child_leg_invite(call_id: &str, root: &str) -> rsipstack::sip::Request {
     // serializes on the wire through `SessionId::from_local`.
     headers.push(
         rsipstack::sip::headers::SessionId::from_local(root)
-            .expect("32-hex root passes rsipstack validation")
+            .must()
             .into(),
     );
     headers.push(crate::call::uui::build_uui_header(
@@ -2820,7 +2842,7 @@ fn child_leg_invite(call_id: &str, root: &str) -> rsipstack::sip::Request {
     ));
     rsipstack::sip::Request {
         method: rsipstack::sip::Method::Invite,
-        uri: "sip:1001@rustpbx.com".parse().unwrap(),
+        uri: "sip:1001@rustpbx.com".parse().must(),
         version: rsipstack::sip::Version::V2,
         headers,
         body: Vec::new(),
@@ -2829,8 +2851,8 @@ fn child_leg_invite(call_id: &str, root: &str) -> rsipstack::sip::Request {
 
 async fn peer_server_and_cookie() -> (SipServerRef, TransactionCookie) {
     let (mut server, _config) = create_test_server().await;
-    Arc::get_mut(&mut server).unwrap().cluster_peer_ips =
-        vec!["192.0.2.44".parse().unwrap()];
+    Arc::get_mut(&mut server).must().cluster_peer_ips =
+        vec!["192.0.2.44".parse().must()];
     let cookie = TransactionCookie::default();
     cookie.insert_extension(crate::call::CallerPeerContext("192.0.2.44:5060".into()));
     (server, cookie)
@@ -2904,8 +2926,8 @@ async fn first_dial_child_leg_keeps_root_via_call_id() {
 async fn non_peer_redial_keeps_unique_id() {
     let root = "0b9e6c1e1b404e8f9c212f5a8d3e7b61";
     let (mut server, _config) = create_test_server().await;
-    Arc::get_mut(&mut server).unwrap().cluster_peer_ips =
-        vec!["192.0.2.44".parse().unwrap()];
+    Arc::get_mut(&mut server).must().cluster_peer_ips =
+        vec!["192.0.2.44".parse().must()];
     // No CallerPeerContext: the INVITE did not arrive from a peer.
     let cookie = TransactionCookie::default();
     let call_id = SipSession::agent_leg_call_id(root, 1);
@@ -3003,7 +3025,7 @@ async fn websocket_session_survives_transport_loss_but_stops_with_server() {
         let (outgoing, _outgoing_rx) = tokio::sync::mpsc::unbounded_channel();
         let mut addr: SipAddr = "127.0.0.1:5060"
             .parse::<std::net::SocketAddr>()
-            .unwrap()
+            .must()
             .into();
         addr.r#type = Some(transport);
         transaction.connection = Some(
@@ -3014,7 +3036,7 @@ async fn websocket_session_survives_transport_loss_but_stops_with_server() {
                 Some(transport_cancel.clone()),
             )
             .await
-            .unwrap()
+            .must()
             .into(),
         );
         let module = CallModule::new(config, server.clone());

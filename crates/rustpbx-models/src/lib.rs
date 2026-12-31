@@ -53,6 +53,7 @@ pub mod routing;
 pub mod sip_trunk;
 pub mod system_notification;
 pub mod tenant_isolation;
+pub mod tenant_management;
 pub mod tenant_unique_indexes;
 pub mod user;
 

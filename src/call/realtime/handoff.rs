@@ -155,6 +155,28 @@ pub fn handoff_event_data(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -179,14 +201,14 @@ mod tests {
             "summary": "Customer wants a refund for order 12345",
             "reason": "refund",
         });
-        let decision = parse_handoff_call("handoff", &object, &transcript).expect("handoff");
+        let decision = parse_handoff_call("handoff", &object, &transcript).must();
         assert_eq!(decision.target, "queue:support");
         assert_eq!(decision.summary, "Customer wants a refund for order 12345");
         assert_eq!(decision.reason.as_deref(), Some("refund"));
 
         let raw = json!({ "queue": "billing" }).to_string();
         let decision = parse_handoff_call("transfer_to_human", &Value::String(raw), &transcript)
-            .expect("string arguments");
+            .must();
         assert_eq!(decision.target, "queue:billing");
         assert_eq!(
             decision.summary,

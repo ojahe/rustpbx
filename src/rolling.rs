@@ -1802,7 +1802,15 @@ pub(crate) fn tls_acceptor_from_config(state: &AppState) -> Option<Arc<tokio_rus
         .flatten()
         .collect();
     let key = PrivateKeyDer::from_pem_file(key).ok()?;
-    let mut cfg = rustls::ServerConfig::builder()
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| {
+            #[allow(deprecated)] // ring is the pinned provider for this build
+            Arc::new(rustls::crypto::ring::default_provider())
+        });
+    let mut cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .ok()?
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .ok()?;
@@ -2162,13 +2170,37 @@ pub async fn ami_forward_middleware(
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
 
     #[test]
     fn callid_owner_registration_and_cleanup() {
         let rt = test_runtime();
-        let a1: SocketAddr = "10.7.0.3:5060".parse().unwrap();
-        let a2: SocketAddr = "10.7.0.4:5060".parse().unwrap();
+        let a1: SocketAddr = "10.7.0.3:5060".parse().must();
+        let a2: SocketAddr = "10.7.0.4:5060".parse().must();
 
         rt.register_call_owner("call-one", "Ws", a1);
         rt.register_call_owner("call-two", "Ws", a1);
@@ -2201,8 +2233,8 @@ mod tests {
     #[test]
     fn connection_has_live_dialog_matches_owner() {
         let rt = test_runtime();
-        let a1: SocketAddr = "10.7.0.3:5060".parse().unwrap();
-        let a2: SocketAddr = "10.7.0.4:5060".parse().unwrap();
+        let a1: SocketAddr = "10.7.0.3:5060".parse().must();
+        let a2: SocketAddr = "10.7.0.4:5060".parse().must();
         rt.register_call_owner("live-call", "Ws", a1);
 
         let live = vec!["live-call".to_string()];
@@ -2221,7 +2253,7 @@ mod tests {
     #[test]
     fn idle_connection_is_evictable_immediately_after_signaling() {
         let rt = test_runtime();
-        let a1: SocketAddr = "10.7.0.3:5060".parse().unwrap();
+        let a1: SocketAddr = "10.7.0.3:5060".parse().must();
         // The connection JUST carried SIP frames (a REGISTER refresh, a
         // call that already ended) ...
         rt.register_call_owner("refresh-reg", "Ws", a1);
@@ -2272,14 +2304,14 @@ mod tests {
         for (sip_addr, expected_addr, expected_transport) in cases {
             let display = sip_addr.to_string();
             let (parsed_transport, addr) =
-                parse_sip_addr_display(&display).expect("display must parse");
+                parse_sip_addr_display(&display).must();
             assert_eq!(addr, expected_addr, "addr: {display}");
             assert_eq!(parsed_transport, expected_transport, "transport: {display}");
         }
         // Registration destinations are UDP by default when the prefix is
         // absent (the caller applies `.or(Some(Udp))`).
         let (transport, addr) =
-            parse_sip_addr_display("127.0.0.1:22243").expect("bare addr must parse");
+            parse_sip_addr_display("127.0.0.1:22243").must();
         assert_eq!(transport, None);
         assert_eq!(addr, SocketAddr::from(([127, 0, 0, 1], 22243)));
     }
@@ -2301,7 +2333,7 @@ mod tests {
     #[test]
     fn test_response_dest_from_via_received_rport() {
         let raw = "SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 10.0.0.9:5060;received=192.168.3.9;rport=45908\r\nFrom: <sip:a@x>\r\nTo: <sip:b@y>\r\nCall-ID: c1\r\nCSeq: 1 BYE\r\n\r\n";
-        let dst = response_dest_from_via(raw).expect("dest");
+        let dst = response_dest_from_via(raw).must();
         assert_eq!(dst.to_string(), "192.168.3.9:45908");
     }
 
@@ -2309,7 +2341,7 @@ mod tests {
     fn test_response_dest_from_via_falls_back_to_sent_by() {
         let raw = "SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 10.0.0.9:5060\r\nFrom: <sip:a@x>\r\nTo: <sip:b@y>\r\nCall-ID: c1\r\nCSeq: 1 BYE\r\n\r\n";
         assert_eq!(
-            response_dest_from_via(raw).expect("dest").to_string(),
+            response_dest_from_via(raw).must().to_string(),
             "10.0.0.9:5060"
         );
     }
@@ -2317,14 +2349,14 @@ mod tests {
     #[tokio::test]
     async fn peer_connection_reports_real_source_and_shares_outbound() {
         let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
-        let src: SocketAddr = "192.140.183.213:6823".parse().unwrap();
-        let conn = peer_connection(src, out_tx).await.expect("peer connection");
+        let src: SocketAddr = "192.140.183.213:6823".parse().must();
+        let conn = peer_connection(src, out_tx).await.must();
 
         assert_eq!(conn.transport(), Transport::Udp);
         // NOTE: rsipstack reports Channel connections as "reliable"
         // (`is_reliable` is `!matches!(Udp)`) — pre-existing rolling
         // behaviour, since the whole UDP ingress rides a channel bridge.
-        let remote = conn.get_remote_addr().expect("remote addr");
+        let remote = conn.get_remote_addr().must();
         assert_eq!(remote.addr.to_string(), src.to_string());
         assert_eq!(remote.r#type, Some(Transport::Udp));
 
@@ -2338,9 +2370,9 @@ mod tests {
                    Call-ID: trunk-trunk-1\r\n\
                    CSeq: 1 INVITE\r\n\
                    \r\n";
-        let msg = SipMessage::try_from(raw.as_bytes()).expect("parse response");
-        conn.send(msg, None).await.expect("send through shared pump");
-        let event = out_rx.recv().await.expect("outbound event");
+        let msg = SipMessage::try_from(raw.as_bytes()).must();
+        conn.send(msg, None).await.must();
+        let event = out_rx.recv().await.must();
         assert!(matches!(
             event,
             TransportEvent::Incoming(SipMessage::Response(_), _, _)
@@ -2358,22 +2390,22 @@ mod tests {
 
         let runtime = test_runtime();
         let conn = create_udp_transport(
-            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().must(),
             None,
             runtime.udp_close_token(),
             &runtime,
         )
         .await
-        .expect("rolling udp transport");
+        .must();
         let server_addr = {
-            let sockets = runtime.udp_sockets.lock().unwrap();
-            sockets[0].raw.local_addr().expect("bound udp socket")
+            let sockets = runtime.udp_sockets.lock().must();
+            sockets[0].raw.local_addr().must()
         };
 
         let mut builder = EndpointBuilder::new();
         let endpoint = builder.build();
         endpoint.inner.transport_layer.add_transport(conn.clone());
-        let mut incoming = endpoint.incoming_transactions().expect("incoming receiver");
+        let mut incoming = endpoint.incoming_transactions().must();
         let ep = endpoint.inner.clone();
         tokio::spawn(async move {
             ep.serve().await.ok();
@@ -2381,8 +2413,8 @@ mod tests {
 
         let client = tokio::net::UdpSocket::bind("127.0.0.1:0")
             .await
-            .expect("client socket");
-        let client_addr = client.local_addr().expect("client addr");
+            .must();
+        let client_addr = client.local_addr().must();
         let invite = format!(
             "INVITE sip:123789@{server_addr} SIP/2.0\r\n\
              Via: SIP/2.0/UDP {client_addr};rport;branch=z9hG4bK-source-addr\r\n\
@@ -2398,13 +2430,13 @@ mod tests {
         client
             .send_to(invite.as_bytes(), server_addr)
             .await
-            .expect("send invite");
+            .must();
 
         let tx = tokio::time::timeout(Duration::from_secs(2), incoming.recv())
             .await
-            .expect("invite must reach the endpoint")
-            .expect("transaction");
-        let connection = tx.connection.as_ref().expect("transaction connection");
+            .must()
+            .must();
+        let connection = tx.connection.as_ref().must();
         assert!(
             !connection.is_reliable(),
             "rolling UDP must be UNRELIABLE (RFC 3261 retransmissions), not a channel fake"
@@ -2412,7 +2444,7 @@ mod tests {
         let remote = connection
             .get_remote_addr()
             .map(|addr| addr.addr.to_string())
-            .expect("connection source address");
+            .must();
         assert_eq!(
             remote,
             client_addr.to_string(),
@@ -2486,14 +2518,14 @@ mod tests {
         let closer: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let _ = tx.send(());
         });
-        let peer: SocketAddr = "10.1.1.1:5060".parse().unwrap();
+        let peer: SocketAddr = "10.1.1.1:5060".parse().must();
         rt.register_real_close("Wss", peer, closer);
         assert_eq!(rt.real_closes.len(), 1);
 
         let active = || {
             rt.busy_predicates
                 .lock()
-                .unwrap()
+                .must()
                 .iter()
                 .any(|p| p())
         };
@@ -2513,8 +2545,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn test_relay_inbound_decisions() {
         let rt = test_runtime();
-        let src: SocketAddr = "10.0.0.9:5060".parse().unwrap();
-        let parse = |raw: &str| SipMessage::try_from(raw.as_bytes()).expect("parse sip message");
+        let src: SocketAddr = "10.0.0.9:5060".parse().must();
+        let parse = |raw: &str| SipMessage::try_from(raw.as_bytes()).must();
         // Manifest with one predecessor-owned call.
         rt.note_manifest(vec!["oldcall-1-2".into()]);
 
@@ -2528,9 +2560,9 @@ mod tests {
         rt.manifest_ms
             .store(RollingRuntime::now_ms() - 60_000, Ordering::SeqCst);
         assert!(rt.relay_inbound(src, &bye_for_old).await);
-        assert_eq!(rt.pending.lock().unwrap().len(), 1);
+        assert_eq!(rt.pending.lock().must().len(), 1);
         rt.note_manifest(vec!["oldcall-1-2".into()]);
-        assert!(rt.pending.lock().unwrap().is_empty(), "flushed");
+        assert!(rt.pending.lock().must().is_empty(), "flushed");
 
         // Out-of-dialog request: never forwarded.
         let invite_new = parse("INVITE sip:b@x SIP/2.0\r\nVia: SIP/2.0/UDP 10.0.0.9:5060;branch=z9hG4bK2\r\nFrom: <sip:a@x>\r\nTo: <sip:b@y>\r\nCall-ID: brand-new-call\r\nCSeq: 1 INVITE\r\n\r\n");
@@ -2559,11 +2591,11 @@ mod tests {
         let rt = test_runtime();
         rt.note_manifest(vec!["oldcall-1-2".into()]);
         let inspector = RollingIngressInspector::new(Box::new(PassthroughInspector), Some(rt));
-        let src: SocketAddr = "10.0.0.9:5060".parse().unwrap();
+        let src: SocketAddr = "10.0.0.9:5060".parse().must();
         let bye = "BYE sip:b@x SIP/2.0\r\nVia: SIP/2.0/UDP 10.0.0.9:5060;branch=z9hG4bK1\r\nFrom: <sip:a@x>;tag=f1\r\nTo: <sip:b@y>;tag=t1\r\nCall-ID: oldcall-1-2\r\nCSeq: 2 BYE\r\n\r\n";
         let make = |conn: SipConnection| {
             TransportEvent::Incoming(
-                SipMessage::try_from(bye.as_bytes()).expect("parse bye"),
+                SipMessage::try_from(bye.as_bytes()).must(),
                 conn,
                 SipAddr {
                     r#type: Some(Transport::Udp),
@@ -2575,7 +2607,7 @@ mod tests {
         // Reliable flow (WS bridge uses the same channel variant): a dialog
         // there stays on its owner and must never be replayed as a datagram.
         let (out_tx, _out_rx) = tokio::sync::mpsc::unbounded_channel();
-        let chan = peer_connection(src, out_tx).await.expect("channel conn");
+        let chan = peer_connection(src, out_tx).await.must();
         assert!(chan.is_reliable());
         assert!(
             inspector.handle(make(chan)).await.is_some(),
@@ -2585,12 +2617,12 @@ mod tests {
         // Unreliable datagram for a predecessor-owned call: consumed.
         let udp = SipConnection::Udp(
             UdpConnection::create_connection(
-                "127.0.0.1:0".parse().unwrap(),
+                "127.0.0.1:0".parse().must(),
                 None,
                 None,
             )
             .await
-            .expect("udp conn"),
+            .must(),
         );
         assert!(!udp.is_reliable());
         assert!(

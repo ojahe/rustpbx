@@ -536,6 +536,29 @@ async fn decode_task(
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use crate::spawn_inherited;
     use rustrtc::rtp::{RtpHeader, RtpPacket};
@@ -552,14 +575,14 @@ mod tests {
                     fmtp: None,
                 }), ..Default::default()
             };
-            let stream = LegPcmStream::attach(&pc, profile, LegId::from(id), CancellationToken::new()).unwrap();
+            let stream = LegPcmStream::attach(&pc, profile, LegId::from(id), CancellationToken::new()).must();
             // No recv, packet, or task yield is required to learn each leg's PCM rate.
             assert_eq!(stream.sample_rate(), rate);
             assert_eq!(create_decoder(codec).sample_rate(), rate);
             taps.push((pc, stream, rate));
         }
         for (_pc, mut stream, rate) in taps {
-            let frame = tokio::time::timeout(Duration::from_millis(200), stream.recv()).await.unwrap().unwrap();
+            let frame = tokio::time::timeout(Duration::from_millis(200), stream.recv()).await.must().must();
             assert!(frame.silence);
             assert_eq!(frame.frame.sample_rate, stream.sample_rate());
             assert_eq!(frame.frame.samples.len(), rate as usize / 50);
@@ -592,7 +615,7 @@ mod tests {
         ));
 
         // First tick(s) with no data → silence frames.
-        let f1 = rx.recv().await.unwrap();
+        let f1 = rx.recv().await.must();
         assert!(f1.silence, "starved task must emit silence");
         assert_eq!(f1.frame.samples.len(), pcm_per_frame);
 
@@ -662,12 +685,12 @@ mod tests {
                 RtpHeader::new(codec.payload_type(), seq, seq as u32 * 160, 1),
                 payloads[payload].clone(),
             );
-            pkt_tx.try_send(packet).unwrap();
+            pkt_tx.try_send(packet).must();
         }
         // RFC 4733 telephone-event: dynamic PT, must be filtered.
         pkt_tx
             .try_send(RtpPacket::new(RtpHeader::new(101, 9, 0, 1), vec![0xABu8; 4]))
-            .unwrap();
+            .must();
 
         let mut got = Vec::new();
         for _ in 0..20 {
@@ -740,7 +763,7 @@ mod tests {
                 RtpHeader::new(codec.payload_type(), 1, 160, 1),
                 payloads[1].clone(),
             ))
-            .unwrap();
+            .must();
         tokio::time::advance(Duration::from_millis(20)).await;
         tokio::task::yield_now().await;
         // seq 0 arrives after that tick — must still be decoded first.
@@ -749,7 +772,7 @@ mod tests {
                 RtpHeader::new(codec.payload_type(), 0, 0, 1),
                 payloads[0].clone(),
             ))
-            .unwrap();
+            .must();
         for _ in 0..8 {
             tokio::time::advance(Duration::from_millis(20)).await;
             tokio::task::yield_now().await;
@@ -827,8 +850,8 @@ mod tests {
         // ...but recv still works afterwards (task alive, cadence preserved).
         let f = tokio::time::timeout(Duration::from_millis(500), rx.recv())
             .await
-            .expect("recv after overflow")
-            .expect("stream still open");
+            .must()
+            .must();
         assert_eq!(f.frame.samples.len(), pf);
 
         cancel.cancel();
@@ -879,7 +902,7 @@ mod tests {
             pkt_tx
                 .send(RtpPacket::new(RtpHeader::new(18, seq, ts, 0x11), payload))
                 .await
-                .unwrap();
+                .must();
         }
 
         let mut active_frames = Vec::new();
@@ -959,7 +982,7 @@ mod tests {
             pkt_tx
                 .send(RtpPacket::new(RtpHeader::new(111, seq, ts, 0x22), payload))
                 .await
-                .unwrap();
+                .must();
         }
 
         let mut active_before_dtx = 0usize;
@@ -991,7 +1014,7 @@ mod tests {
                     enc.encode(&sine),
                 ))
                 .await
-                .unwrap();
+                .must();
         }
         let mut resumed_speech = false;
         for _ in 0..8 {

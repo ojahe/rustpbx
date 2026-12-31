@@ -1746,6 +1746,28 @@ fn trunk_media_mode_to_proxy_mode(mode: MediaMode) -> MediaProxyMode {
 
 #[cfg(test)]
 mod ice_lite_hint_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn trunk_with(ice_lite: Option<bool>) -> TrunkConfig {
@@ -1825,7 +1847,7 @@ mod ice_lite_hint_tests {
         let policy = hints
             .as_ref()
             .and_then(|h| h.diversion_policy)
-            .expect("policy");
+            .must();
         assert!(policy.diversion_headers);
         assert!(policy.history_info);
     }
@@ -1837,7 +1859,7 @@ mod ice_lite_hint_tests {
         let policy = hints
             .as_ref()
             .and_then(|h| h.diversion_policy)
-            .expect("policy");
+            .must();
         assert!(!policy.diversion_headers);
         assert!(policy.history_info);
     }
@@ -1889,12 +1911,34 @@ mod ice_lite_hint_tests {
 
 #[cfg(test)]
 mod apply_trunk_config_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn option() -> InviteOption {
         InviteOption {
-            caller: "sip:alice@pbx.local".try_into().unwrap(),
-            callee: "sip:+15550100@pbx.local".try_into().unwrap(),
+            caller: "sip:alice@pbx.local".try_into().must(),
+            callee: "sip:+15550100@pbx.local".try_into().must(),
             ..Default::default()
         }
     }
@@ -1906,11 +1950,11 @@ mod apply_trunk_config_tests {
             username = "+12025550123"
             auth_username = "12025550123@ims.test"
             password = "test-password"
-        "#).unwrap();
+        "#).must();
         let mut option = option();
-        apply_trunk_config(&mut option, &trunk).unwrap();
+        apply_trunk_config(&mut option, &trunk).must();
         assert_eq!(option.caller.user(), Some("alice"));
-        let credential = option.credential.unwrap();
+        let credential = option.credential.must();
         assert_eq!(credential.username, "+12025550123");
         assert_eq!(credential.digest_username(), "12025550123@ims.test");
     }
@@ -1925,16 +1969,16 @@ mod apply_trunk_config_tests {
         };
         let mut option = option();
         let mut hints = None;
-        stamp_trunk(&mut option, &mut hints, "carrier", &trunk).unwrap();
+        stamp_trunk(&mut option, &mut hints, "carrier", &trunk).must();
 
-        let destination = option.destination.unwrap();
+        let destination = option.destination.must();
         assert_eq!(destination.addr.to_string(), "sbc.carrier.example:5070");
         assert_eq!(destination.r#type, Some(rsipstack::sip::Transport::Tcp));
-        let hints = hints.unwrap();
+        let hints = hints.must();
         let trunk = hints
             .extensions
             .get::<crate::call::OutboundTrunkContext>()
-            .unwrap();
+            .must();
         assert_eq!(trunk.dest.as_deref(), Some("sbc.carrier.example:5070"));
         assert_eq!(option.callee.to_string(), "sip:+15550100@registrar.carrier.example");
         assert_eq!(option.caller.to_string(), "sip:alice@registrar.carrier.example");
@@ -1948,9 +1992,9 @@ mod apply_trunk_config_tests {
             ..Default::default()
         };
         let mut option = option();
-        apply_trunk_config(&mut option, &trunk).unwrap();
+        apply_trunk_config(&mut option, &trunk).must();
         assert_eq!(
-            option.destination.unwrap().addr.to_string(),
+            option.destination.must().addr.to_string(),
             "registrar.carrier.example:5080"
         );
         assert_eq!(
@@ -1967,16 +2011,16 @@ mod apply_trunk_config_tests {
         };
         let mut opt = option();
         let mut hints = None;
-        stamp_trunk(&mut opt, &mut hints, "default", &default_trunk).unwrap();
+        stamp_trunk(&mut opt, &mut hints, "default", &default_trunk).must();
         assert_eq!(hints.as_ref().and_then(|h| h.support_prack), None);
 
         let enabled_trunk: TrunkConfig = toml::from_str(r#"
             dest = "sip:ims.example"
             support_prack = true
-        "#).unwrap();
+        "#).must();
         let mut opt = option();
         let mut hints = None;
-        stamp_trunk(&mut opt, &mut hints, "ims", &enabled_trunk).unwrap();
+        stamp_trunk(&mut opt, &mut hints, "ims", &enabled_trunk).must();
         assert_eq!(hints.as_ref().and_then(|h| h.support_prack), Some(true));
 
         // Wholesale-style path: `merge_trunk_media_hints` populates `DialplanHints`.
@@ -1993,10 +2037,10 @@ mod apply_trunk_config_tests {
         let disabled_trunk: TrunkConfig = toml::from_str(r#"
             dest = "sip:legacy.example"
             support_prack = false
-        "#).unwrap();
+        "#).must();
         let mut opt = option();
         let mut hints = None;
-        stamp_trunk(&mut opt, &mut hints, "legacy", &disabled_trunk).unwrap();
+        stamp_trunk(&mut opt, &mut hints, "legacy", &disabled_trunk).must();
         assert_eq!(hints.as_ref().and_then(|h| h.support_prack), Some(false));
         let attempt = crate::call::DialAttempt::from(crate::config::RouteTarget::new(
             option(),
@@ -2046,6 +2090,28 @@ mod rewrite_ops_tests {
 
 #[cfg(test)]
 mod trunk_health_selection_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::proxy::routing::DestConfig;
     use crate::proxy::trunk_health::TrunkHealthState;
@@ -2066,7 +2132,7 @@ mod trunk_health_selection_tests {
     }
 
     fn option() -> InviteOption {
-        let uri = rsipstack::sip::Uri::try_from("sip:1001@example.com").unwrap();
+        let uri = rsipstack::sip::Uri::try_from("sip:1001@example.com").must();
         InviteOption {
             caller: uri.clone(),
             callee: uri,
@@ -2089,7 +2155,7 @@ mod trunk_health_selection_tests {
             None,
             Some(states),
         )
-        .unwrap()
+        .must()
     }
 
     #[test]

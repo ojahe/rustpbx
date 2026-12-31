@@ -1448,6 +1448,30 @@ pub async fn csv_import_extensions(
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use crate::console::handlers::test_helpers::{setup_state, superuser, unprivileged_user};
 
     use super::*;
@@ -1476,33 +1500,33 @@ mod tests {
         }
         .insert(state.db())
         .await
-        .expect("insert extension");
+        .must();
         let response =
             extension_provisioning(AxumPath(extension.id), State(state.clone()), AuthRequired(superuser()))
                 .await;
         assert_eq!(response.status(), StatusCode::OK);
         let body: Value = serde_json::from_slice(
-            &to_bytes(response.into_body(), 1024 * 1024).await.unwrap(),
+            &to_bytes(response.into_body(), 1024 * 1024).await.must(),
         )
-        .unwrap();
+        .must();
         assert_eq!(body["extension"], "1001");
         assert_eq!(body["sip_username"], "1001");
         assert_eq!(body["sip_password"], "secret-123");
         assert_eq!(body["enabled"], true);
-        assert!(body["provisioning_uri"].as_str().unwrap().starts_with("sip:1001@"));
-        assert_eq!(body["server"], format!("sip:{}:5060", body["realm"].as_str().unwrap()));
+        assert!(body["provisioning_uri"].as_str().must().starts_with("sip:1001@"));
+        assert_eq!(body["server"], format!("sip:{}:5060", body["realm"].as_str().must()));
         assert_eq!(body["transport"], "udp");
         assert_eq!(body["port"], 5060);
         let payload: Value =
-            serde_json::from_str(body["qr_payload"].as_str().unwrap()).unwrap();
+            serde_json::from_str(body["qr_payload"].as_str().must()).must();
         assert_eq!(payload["extension"], "1001");
         assert_eq!(payload["password"], "secret-123");
-        let svg = body["qr_svg"].as_str().unwrap();
+        let svg = body["qr_svg"].as_str().must();
         assert!(svg.starts_with("<svg "));
         assert!(svg.contains("<path fill=\"#000\""));
         assert!(body["qr_svg_data_uri"]
             .as_str()
-            .unwrap()
+            .must()
             .starts_with("data:image/svg+xml;base64,"));
 
         let response = extension_provisioning(
@@ -1532,7 +1556,7 @@ mod tests {
         }
         .insert(db)
         .await
-        .expect("insert extension")
+        .must()
     }
 
     #[tokio::test]
@@ -1547,7 +1571,7 @@ mod tests {
         }
         .insert(db)
         .await
-        .expect("insert sales department");
+        .must();
 
         let support = department::ActiveModel {
             tenant_id: Set(1),
@@ -1556,7 +1580,7 @@ mod tests {
         }
         .insert(db)
         .await
-        .expect("insert support department");
+        .must();
 
         let ext_sales = insert_extension(db, "1001").await;
         let ext_support = insert_extension(db, "2002").await;
@@ -1564,13 +1588,13 @@ mod tests {
 
         ExtensionEntity::replace_departments(db, ext_sales.id, 1, &[sales.id])
             .await
-            .expect("map sales department");
+            .must();
         ExtensionEntity::replace_departments(db, ext_support.id, 1, &[support.id])
             .await
-            .expect("map support department");
+            .must();
         ExtensionEntity::replace_departments(db, ext_both.id, 1, &[sales.id, support.id])
             .await
-            .expect("map both departments");
+            .must();
 
         async fn fetch_extension_ids(state: Arc<ConsoleState>, dept_ids: Vec<i64>) -> Vec<i64> {
             let mut query: ListQuery<QueryExtensionsFilters> = Default::default();
@@ -1586,16 +1610,16 @@ mod tests {
 
             let body = to_bytes(response.into_body(), usize::MAX)
                 .await
-                .expect("read body");
-            let parsed: Value = serde_json::from_slice(&body).expect("parse json");
+                .must();
+            let parsed: Value = serde_json::from_slice(&body).must();
             parsed["items"]
                 .as_array()
-                .expect("items as array")
+                .must()
                 .iter()
                 .map(|item| {
                     item["extension"]["id"]
                         .as_i64()
-                        .expect("extension id as i64")
+                        .must()
                 })
                 .collect()
         }
@@ -1705,13 +1729,13 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body = to_bytes(resp.into_body(), usize::MAX)
             .await
-            .expect("read body");
-        let parsed: Value = serde_json::from_slice(&body).expect("parse json");
+            .must();
+        let parsed: Value = serde_json::from_slice(&body).must();
         assert_eq!(parsed["status"], "ok");
         assert_eq!(parsed["imported"], 2);
         assert_eq!(parsed["skipped"], 0);
 
-        let extensions = ExtensionEntity::find().all(state.db()).await.unwrap();
+        let extensions = ExtensionEntity::find().all(state.db()).await.must();
         let ext_names: Vec<&str> = extensions.iter().map(|e| e.extension.as_str()).collect();
         assert!(ext_names.contains(&"2001"));
         assert!(ext_names.contains(&"2002"));
@@ -1739,13 +1763,13 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body = to_bytes(resp.into_body(), usize::MAX)
             .await
-            .expect("read body");
-        let parsed: Value = serde_json::from_slice(&body).expect("parse json");
+            .must();
+        let parsed: Value = serde_json::from_slice(&body).must();
         assert_eq!(parsed["status"], "ok");
         assert_eq!(parsed["imported"], 1);
         assert_eq!(parsed["skipped"], 1);
-        let errors = parsed["errors"].as_array().unwrap();
-        assert!(errors[0].as_str().unwrap().contains("already exists"));
+        let errors = parsed["errors"].as_array().must();
+        assert!(errors[0].as_str().must().contains("already exists"));
     }
 
     #[tokio::test]
@@ -1762,15 +1786,15 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body = to_bytes(resp.into_body(), usize::MAX)
             .await
-            .expect("read body");
-        let parsed: Value = serde_json::from_slice(&body).expect("parse json");
+            .must();
+        let parsed: Value = serde_json::from_slice(&body).must();
         assert_eq!(parsed["status"], "error");
         assert_eq!(parsed["imported"], 0);
         assert_eq!(parsed["skipped"], 1);
         assert!(
             parsed["errors"][0]
                 .as_str()
-                .unwrap()
+                .must()
                 .contains("extension number is required")
         );
     }
@@ -1786,7 +1810,7 @@ mod tests {
         }
         .insert(db)
         .await
-        .expect("insert sales");
+        .must();
         let _ = department::ActiveModel {
             tenant_id: Set(1),
             name: Set("Support".to_string()),
@@ -1794,7 +1818,7 @@ mod tests {
         }
         .insert(db)
         .await
-        .expect("insert support");
+        .must();
 
         let user = superuser();
         let payload = CsvExtensionImportPayload {
@@ -1810,8 +1834,8 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body = to_bytes(resp.into_body(), usize::MAX)
             .await
-            .expect("read body");
-        let parsed: Value = serde_json::from_slice(&body).expect("parse json");
+            .must();
+        let parsed: Value = serde_json::from_slice(&body).must();
         assert_eq!(parsed["status"], "ok");
         assert_eq!(parsed["imported"], 1);
 
@@ -1819,13 +1843,13 @@ mod tests {
             .filter(ExtensionColumn::Extension.eq("4001"))
             .one(db)
             .await
-            .unwrap()
-            .expect("extension found");
+            .must()
+            .must();
         let ext_depts = ext
             .find_related(crate::models::department::Entity)
             .all(db)
             .await
-            .unwrap();
+            .must();
         let dept_names: Vec<&str> = ext_depts.iter().map(|d| d.name.as_str()).collect();
         assert!(dept_names.contains(&"Sales"));
         assert!(dept_names.contains(&"Support"));
@@ -1846,15 +1870,15 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body = to_bytes(resp.into_body(), usize::MAX)
             .await
-            .expect("read body");
-        let parsed: Value = serde_json::from_slice(&body).expect("parse json");
+            .must();
+        let parsed: Value = serde_json::from_slice(&body).must();
         assert_eq!(parsed["status"], "error");
         assert_eq!(parsed["imported"], 0);
         assert_eq!(parsed["skipped"], 1);
         assert!(
             parsed["errors"][0]
                 .as_str()
-                .unwrap()
+                .must()
                 .contains("invalid login_disabled")
         );
     }

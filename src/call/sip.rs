@@ -550,6 +550,28 @@ pub fn spawn_client_dialog_guard(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[tokio::test]
@@ -560,15 +582,15 @@ mod tests {
         let (logs, _log_guard, _interest) = crate::log_capture::LogCapture::start();
         let (server, _) = create_test_server().await;
         let request = create_test_request(rsipstack::sip::Method::Invite, "alice", None, "example.test", None);
-        let call_id = request.call_id_header().unwrap().value().to_string();
+        let call_id = request.call_id_header().must().value().to_string();
         let (tx, _endpoint) = create_transaction(request).await;
         let (state_tx, _state_rx) = server.dialog_layer.new_dialog_state_channel();
-        let dialog = server.dialog_layer.get_or_create_server_invite(&tx, state_tx, None, None).unwrap();
+        let dialog = server.dialog_layer.get_or_create_server_invite(&tx, state_tx, None, None).must();
         let id = dialog.id();
         drop(ClientDialogGuard::new(server.dialog_layer.clone(), id.clone()));
         assert!(server.dialog_layer.get_dialog(&id).is_none());
         let text = logs.text();
-        let removed = text.lines().find(|line| line.contains("client dialog removed on drop")).unwrap();
+        let removed = text.lines().find(|line| line.contains("client dialog removed on drop")).must();
         assert!(removed.contains(&format!("call_id={call_id}")), "{removed}");
         assert!(logs.search(&call_id).await.iter()
             .any(|line| line.contains("client dialog removed on drop")));

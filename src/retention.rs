@@ -761,4 +761,92 @@ voicemail_days = 180
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn worker_sweeps_periodically_and_stops_on_cancel() -> anyhow::Result<()> {
+        let dir = test_dir("worker")?;
+        let rec_root = dir.join("recordings");
+        std::fs::create_dir_all(&rec_root)?;
+        let old = write_aged(&rec_root, "20260101/w1_01_full.wav", 40)?;
+        let config = RetentionConfig {
+            cdr_days: None,
+            recording_days: Some(30),
+            transcript_days: None,
+            summary_days: None,
+            voicemail_days: None,
+            sweep_interval_secs: 1,
+        };
+        let db = test_db().await?;
+        let roots = RetentionRoots {
+            recording_root: Some(rec_root.clone()),
+            cdr_root: None,
+        };
+        let token = CancellationToken::new();
+        spawn_retention_worker(db, config, roots, token.clone());
+
+        let mut removed = false;
+        for _ in 0..100 {
+            if !old.exists() {
+                removed = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(removed, "worker must delete expired files on its first tick");
+
+        let next = write_aged(&rec_root, "20260101/w2_01_full.wav", 40)?;
+        token.cancel();
+        let deleted_after_cancel =
+            tokio::time::timeout(std::time::Duration::from_millis(1300), async {
+                loop {
+                    if !next.exists() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            })
+            .await;
+        assert!(
+            deleted_after_cancel.is_err(),
+            "canceled worker must stop sweeping"
+        );
+        assert!(next.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn worker_is_noop_when_disabled_or_interval_zero() -> anyhow::Result<()> {
+        let dir = test_dir("worker-off")?;
+        let rec_root = dir.join("recordings");
+        std::fs::create_dir_all(&rec_root)?;
+        let old = write_aged(&rec_root, "20260101/w3_01_full.wav", 40)?;
+        let db = test_db().await?;
+        let roots = RetentionRoots {
+            recording_root: Some(rec_root.clone()),
+            cdr_root: None,
+        };
+        spawn_retention_worker(
+            db.clone(),
+            RetentionConfig::default(),
+            roots.clone(),
+            CancellationToken::new(),
+        );
+        spawn_retention_worker(
+            db,
+            RetentionConfig {
+                recording_days: Some(30),
+                sweep_interval_secs: 0,
+                ..Default::default()
+            },
+            roots,
+            CancellationToken::new(),
+        );
+        tokio::task::yield_now().await;
+        assert!(old.exists(), "disabled/zero-interval worker must not sweep");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

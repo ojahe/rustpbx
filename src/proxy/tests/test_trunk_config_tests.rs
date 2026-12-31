@@ -10,6 +10,28 @@
 //! trunk destination server, which is beyond the scope of these unit tests.
 //! The existing wholesale E2E tests cover the actual call flow path.
 
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use crate::config::{MediaProxyMode, ProxyConfig};
 use crate::proxy::routing::{DestConfig, MatchConditions, RouteAction, RouteRule, TrunkConfig};
 use anyhow::Result;
@@ -189,10 +211,10 @@ mod tests {
         let trunks = server.server_ref.data_context.trunks_snapshot();
 
         let provider_a = &trunks["provider_a"];
-        let matching_ip: std::net::IpAddr = "203.0.113.10".parse().unwrap();
+        let matching_ip: std::net::IpAddr = "203.0.113.10".parse().must();
         assert!(provider_a.matches_inbound_ip(&matching_ip).await);
 
-        let non_matching_ip: std::net::IpAddr = "10.0.0.1".parse().unwrap();
+        let non_matching_ip: std::net::IpAddr = "10.0.0.1".parse().must();
         assert!(!provider_a.matches_inbound_ip(&non_matching_ip).await);
 
         server.stop();
@@ -207,7 +229,7 @@ mod tests {
         let mut config = trunk_test_proxy_config();
 
         // Add a route with multiple destinations
-        config.routes.as_mut().unwrap().push(RouteRule {
+        config.routes.as_mut().must().push(RouteRule {
             name: "route_premium_load_balanced".to_string(),
             description: Some("Premium route load balanced across providers".to_string()),
             priority: 5,
@@ -234,7 +256,7 @@ mod tests {
         let premium_route = routes
             .iter()
             .find(|r| r.name == "route_premium_load_balanced")
-            .unwrap();
+            .must();
         match &premium_route.action.dest {
             Some(DestConfig::Multiple(dests)) => {
                 assert_eq!(dests.len(), 2);

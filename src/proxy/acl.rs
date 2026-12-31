@@ -636,6 +636,30 @@ fn parse_rules(rules: Vec<String>) -> Vec<AclRule> {
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use crate::proxy::routing::{TrunkConfig, TrunkDirection};
     use crate::proxy::tests::common::{create_test_request, create_test_server_with_config};
@@ -704,7 +728,7 @@ mod tests {
         );
         let ctx = acl
             .is_from_trunk_context(&source_ip, None, &request)
-            .expect("inbound trunk should match");
+            .must();
 
         assert_eq!(ctx.id, Some(144));
         assert_eq!(ctx.name, "inbound-source");
@@ -741,7 +765,7 @@ mod tests {
 
         let ctx = acl
             .is_from_trunk_context(&source_ip, None, &request)
-            .expect("dest-only trunk should now match inbound source IP");
+            .must();
         assert_eq!(ctx.id, Some(144));
         assert_eq!(ctx.name, "inbound-dest-only");
     }
@@ -824,7 +848,7 @@ mod tests {
         );
         let ctx = acl
             .is_from_trunk_context(&source_ip, None, &matching_request)
-            .expect("matching prefix should select a trunk");
+            .must();
         assert_eq!(ctx.id, Some(145));
         assert_eq!(ctx.name, "prefix-86155");
 
@@ -837,7 +861,7 @@ mod tests {
         );
         let ctx = acl
             .is_from_trunk_context(&source_ip, None, &matching_bye)
-            .expect("BYE should use its From/To users for prefix matching");
+            .must();
         assert_eq!(ctx.id, Some(145));
         assert_eq!(ctx.name, "prefix-86155");
 
@@ -850,7 +874,7 @@ mod tests {
         );
         let ctx = acl
             .is_from_trunk_context(&source_ip, None, &broad_request)
-            .expect("broader CIDR should match after exact candidates reject the prefix");
+            .must();
         assert_eq!(ctx.id, Some(143));
 
         let unmatched_request = create_test_request(
@@ -868,14 +892,14 @@ mod tests {
         let cidr_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 25));
         assert_eq!(
             acl.is_from_trunk_context(&cidr_ip, None, &matching_request)
-                .expect("IPv4 CIDR should match")
+                .must()
                 .id,
             Some(146)
         );
-        let ipv6_ip = IpAddr::V6(Ipv6Addr::from_str("2001:db8::1234").unwrap());
+        let ipv6_ip = IpAddr::V6(Ipv6Addr::from_str("2001:db8::1234").must());
         assert_eq!(
             acl.is_from_trunk_context(&ipv6_ip, None, &matching_request)
-                .expect("IPv6 CIDR should match")
+                .must()
                 .id,
             Some(147)
         );
@@ -896,7 +920,7 @@ mod tests {
             .data_context
             .reload_trunks(false, Some(Arc::new(reloaded_config)))
             .await
-            .expect("runtime trunk reload should succeed");
+            .must();
         assert!(
             acl.is_from_trunk_context(&source_ip, None, &matching_request)
                 .is_none(),
@@ -904,7 +928,7 @@ mod tests {
         );
         assert_eq!(
             acl.is_from_trunk_context(&reloaded_ip, None, &matching_request)
-                .expect("reloaded trunk should match")
+                .must()
                 .id,
             Some(200)
         );
@@ -946,7 +970,7 @@ mod tests {
             Some("861234"),
         );
         assert_eq!(hit.as_ref().map(|c| c.id), Some(Some(301)));
-        assert_eq!(hit.unwrap().name, "carrier-a");
+        assert_eq!(hit.must().name, "carrier-a");
 
         // CIDR covers IP but callee prefix does not match -> None
         let miss = server.data_context.resolve_inbound_trunk_by_ip(
@@ -964,7 +988,7 @@ mod tests {
             None,
             None,
         );
-        assert_eq!(exact.unwrap().id, Some(302));
+        assert_eq!(exact.must().id, Some(302));
 
         // Uncovered IP -> None
         let none = server.data_context.resolve_inbound_trunk_by_ip(
@@ -1043,7 +1067,7 @@ mod tests {
             let inbound_trunks = server.data_context.acl_inbound_trunks.load();
             let candidates = inbound_trunks
                 .get(&ipnet::IpNet::from(source_ip))
-                .expect("source IP should have inbound trunk candidates");
+                .must();
             assert_eq!(
                 candidates.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
                 vec![
@@ -1066,7 +1090,7 @@ mod tests {
 
         let context = acl
             .is_from_trunk_context(&source_ip, None, &request)
-            .expect("the most specific trunk should match");
+            .must();
 
         assert_eq!(context.id, Some(303));
         assert_eq!(context.name, "long-caller-long-callee");
@@ -1117,13 +1141,13 @@ mod tests {
         // Matching port 5060 -> rts
         let matched_5060 = acl
             .is_from_trunk_context(&shared_ip, Some(5060), &request)
-            .expect("port 5060 should match rts");
+            .must();
         assert_eq!(matched_5060.name, "rts");
 
         // Matching port 5080 -> rts-alt
         let matched_5080 = acl
             .is_from_trunk_context(&shared_ip, Some(5080), &request)
-            .expect("port 5080 should match rts-alt");
+            .must();
         assert_eq!(matched_5080.name, "rts-alt");
 
         // Ephemeral client port on the same IP -> NOT a trunk
@@ -1190,7 +1214,7 @@ mod tests {
         // Lower ID wins regardless of port specificity
         assert_eq!(
             acl.is_from_trunk_context(&shared_ip, Some(5060), &request)
-                .expect("port 5060 should match lower-id-trunk")
+                .must()
                 .name,
             "lower-id-trunk"
         );
@@ -1198,20 +1222,20 @@ mod tests {
 
     #[test]
     fn test_parse_network() {
-        let (net, prefix) = parse_network("192.168.1.0/24").unwrap();
+        let (net, prefix) = parse_network("192.168.1.0/24").must();
         assert_eq!(net, IpAddr::V4(Ipv4Addr::new(192, 168, 1, 0)));
         assert_eq!(prefix, 24);
 
-        let (net, prefix) = parse_network("192.168.1.1").unwrap();
+        let (net, prefix) = parse_network("192.168.1.1").must();
         assert_eq!(net, IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)));
         assert_eq!(prefix, 32);
 
-        let (net, prefix) = parse_network("2001:db8::/32").unwrap();
-        assert_eq!(net, IpAddr::V6(Ipv6Addr::from_str("2001:db8::").unwrap()));
+        let (net, prefix) = parse_network("2001:db8::/32").must();
+        assert_eq!(net, IpAddr::V6(Ipv6Addr::from_str("2001:db8::").must()));
         assert_eq!(prefix, 32);
 
-        let (net, prefix) = parse_network("2001:db8::1").unwrap();
-        assert_eq!(net, IpAddr::V6(Ipv6Addr::from_str("2001:db8::1").unwrap()));
+        let (net, prefix) = parse_network("2001:db8::1").must();
+        assert_eq!(net, IpAddr::V6(Ipv6Addr::from_str("2001:db8::1").must()));
         assert_eq!(prefix, 128);
     }
 
@@ -1226,10 +1250,10 @@ mod tests {
 
         let acl = AclModule::new(config);
 
-        assert!(acl.is_ip_allowed(&"192.168.1.1".parse().unwrap()).await);
-        assert!(acl.is_ip_allowed(&"10.2.3.4".parse().unwrap()).await);
-        assert!(!acl.is_ip_allowed(&"192.168.1.100".parse().unwrap()).await);
-        assert!(!acl.is_ip_allowed(&"172.16.1.1".parse().unwrap()).await);
+        assert!(acl.is_ip_allowed(&"192.168.1.1".parse().must()).await);
+        assert!(acl.is_ip_allowed(&"10.2.3.4".parse().must()).await);
+        assert!(!acl.is_ip_allowed(&"192.168.1.100".parse().must()).await);
+        assert!(!acl.is_ip_allowed(&"172.16.1.1".parse().must()).await);
     }
 
     #[tokio::test]
@@ -1240,8 +1264,8 @@ mod tests {
         });
         let acl = AclModule::new(config);
 
-        assert!(acl.is_ip_allowed(&"192.168.1.1".parse().unwrap()).await);
-        assert!(acl.is_ip_allowed(&"10.0.0.1".parse().unwrap()).await);
+        assert!(acl.is_ip_allowed(&"192.168.1.1".parse().must()).await);
+        assert!(acl.is_ip_allowed(&"10.0.0.1".parse().must()).await);
     }
 
     // ── DoS protection unit tests ─────────────────────────────
@@ -1250,7 +1274,7 @@ mod tests {
     async fn test_dos_cps_limit() {
         let config = create_dos_config(true, 3, 100, 100, 60);
         let acl = AclModule::new(config);
-        let ip: IpAddr = "10.0.0.1".parse().unwrap();
+        let ip: IpAddr = "10.0.0.1".parse().must();
 
         for _ in 0..3 {
             assert!(acl.dos_check_and_track(ip).await.is_ok());
@@ -1262,7 +1286,7 @@ mod tests {
     async fn test_dos_concurrent_limit_and_release() {
         let config = create_dos_config(true, 100, 2, 100, 60);
         let acl = AclModule::new(config);
-        let ip: IpAddr = "10.0.0.2".parse().unwrap();
+        let ip: IpAddr = "10.0.0.2".parse().must();
 
         assert!(acl.dos_check_and_track(ip).await.is_ok());
         assert!(acl.dos_check_and_track(ip).await.is_ok());
@@ -1277,7 +1301,7 @@ mod tests {
     async fn test_dos_scan_detection() {
         let config = create_dos_config(true, 100, 100, 3, 60);
         let acl = AclModule::new(config);
-        let ip: IpAddr = "10.0.0.3".parse().unwrap();
+        let ip: IpAddr = "10.0.0.3".parse().must();
 
         // First 3 requests pass (recent.len() grows: 0→1, 1→2, 2→3)
         assert!(acl.dos_check_and_track(ip).await.is_ok());
@@ -1291,7 +1315,7 @@ mod tests {
     async fn test_dos_block_clears_after_window() {
         let config = create_dos_config(true, 1, 100, 100, 1); // 1 second block
         let acl = AclModule::new(config);
-        let ip: IpAddr = "10.0.0.4".parse().unwrap();
+        let ip: IpAddr = "10.0.0.4".parse().must();
 
         assert!(acl.dos_check_and_track(ip).await.is_ok());
         assert!(acl.dos_check_and_track(ip).await.is_err());
@@ -1305,8 +1329,8 @@ mod tests {
     async fn test_dos_independent_per_ip() {
         let config = create_dos_config(true, 1, 100, 100, 60);
         let acl = AclModule::new(config);
-        let ip1: IpAddr = "10.0.0.5".parse().unwrap();
-        let ip2: IpAddr = "10.0.0.6".parse().unwrap();
+        let ip1: IpAddr = "10.0.0.5".parse().must();
+        let ip2: IpAddr = "10.0.0.6".parse().must();
 
         assert!(acl.dos_check_and_track(ip1).await.is_ok());
         assert!(acl.dos_check_and_track(ip1).await.is_err()); // ip1 blocked

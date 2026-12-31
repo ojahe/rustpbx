@@ -1253,6 +1253,28 @@ fn allocate_target_video_payload_types(
 
 #[cfg(test)]
 mod video_pt_allocation_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::media::negotiate::NegotiatedVideoCodec;
 
@@ -1307,7 +1329,7 @@ mod video_pt_allocation_tests {
         ];
 
         let allocated =
-            allocate_target_video_payload_types(&offered, [111, 126], &existing).unwrap();
+            allocate_target_video_payload_types(&offered, [111, 126], &existing).must();
         assert_eq!(allocated[0].codec_name, "VP9");
         assert_eq!(allocated[1].codec_name, "H264");
         assert_eq!(allocated[1].payload_type, 104);
@@ -1315,7 +1337,7 @@ mod video_pt_allocation_tests {
         let mut without_previous_rtx = existing.clone();
         without_previous_rtx[2].rtx_payload_type = None;
         let allocated_without_previous_rtx =
-            allocate_target_video_payload_types(&offered, [111, 126], &without_previous_rtx).unwrap();
+            allocate_target_video_payload_types(&offered, [111, 126], &without_previous_rtx).must();
         assert_eq!(allocated_without_previous_rtx[1].payload_type, 104);
         assert_eq!(allocated_without_previous_rtx[1].rtx_payload_type, Some(105));
         assert!(

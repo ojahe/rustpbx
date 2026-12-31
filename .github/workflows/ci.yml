@@ -19,9 +19,27 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      # Advisory until the legacy Rust tree is formatted; never blocks releases.
+      - name: Rust formatting (advisory)
+        continue-on-error: true
+        run: cargo fmt --all -- --check
+      - name: Clippy (advisory)
+        run: cargo clippy --offline --workspace --lib --bins --features commerce
+      - name: Cargo audit (advisory)
+        continue-on-error: true
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Cargo deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans licenses sources
       - run: bash scripts/check_test_sleeps.sh
       - run: python3 scripts/check_unused_crates.py
       - run: python3 regression/scripts/check_assertion_quality.py

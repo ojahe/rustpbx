@@ -199,11 +199,33 @@ impl TtsService {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use axum::{Router, routing::get};
 
     fn make_wav_bytes() -> Vec<u8> {
-        let mut tmp = tempfile::NamedTempFile::with_suffix(".wav").unwrap();
+        let mut tmp = tempfile::NamedTempFile::with_suffix(".wav").must();
         {
             let spec = crate::media::wav_reader::WavSpec {
                 channels: 1,
@@ -215,18 +237,18 @@ mod tests {
                 std::io::BufWriter::new(tmp.as_file_mut()),
                 spec,
             )
-            .unwrap();
+            .must();
             for _ in 0..8000 {
-                writer.write_sample(0i16).unwrap();
+                writer.write_sample(0i16).must();
             }
-            writer.finalize().unwrap();
+            writer.finalize().must();
         }
-        std::fs::read(tmp.path()).unwrap()
+        std::fs::read(tmp.path()).must()
     }
 
     #[tokio::test]
     async fn test_tts_cache_hit() {
-        let cache_dir = tempfile::tempdir().unwrap();
+        let cache_dir = tempfile::tempdir().must();
         let config = TtsConfig {
             cache_dir: cache_dir.path().to_string_lossy().to_string(),
             cache_ttl_seconds: 3600,
@@ -246,10 +268,10 @@ mod tests {
         let path = service.cache_path(&service.cache_key("hello", Some("voice1")));
 
         // Pre-seed cache
-        tokio::fs::create_dir_all(cache_dir.path()).await.unwrap();
-        tokio::fs::write(&path, make_wav_bytes()).await.unwrap();
+        tokio::fs::create_dir_all(cache_dir.path()).await.must();
+        tokio::fs::write(&path, make_wav_bytes()).await.must();
 
-        let result = service.synthesize("hello", Some("voice1")).await.unwrap();
+        let result = service.synthesize("hello", Some("voice1")).await.must();
         assert_eq!(result, path);
     }
 
@@ -274,13 +296,13 @@ mod tests {
             ),
         );
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let port = listener.local_addr().must().port();
         crate::utils::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
 
-        let cache_dir = tempfile::tempdir().unwrap();
+        let cache_dir = tempfile::tempdir().must();
         let config = TtsConfig {
             cache_dir: cache_dir.path().to_string_lossy().to_string(),
             cache_ttl_seconds: 3600,
@@ -301,12 +323,12 @@ mod tests {
         };
 
         let service = TtsService::new(config);
-        let path = service.synthesize("hello world", None).await.unwrap();
+        let path = service.synthesize("hello world", None).await.must();
         assert!(
-            path.contains("rustpbx_tts_cache") || path.contains(cache_dir.path().to_str().unwrap())
+            path.contains("rustpbx_tts_cache") || path.contains(cache_dir.path().to_str().must())
         );
 
-        let written = tokio::fs::read(&path).await.unwrap();
+        let written = tokio::fs::read(&path).await.must();
         assert_eq!(written, wav);
     }
 }

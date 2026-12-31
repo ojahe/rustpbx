@@ -101,6 +101,28 @@ pub(crate) fn emit_rendered_lines(lines: Vec<String>) {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use axum::{Router, http::StatusCode, middleware, routing::get};
     use tower::ServiceExt;
@@ -173,20 +195,20 @@ mod tests {
                 Request::builder()
                     .uri("/api/cc/agents/1001")
                     .body(Body::empty())
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         let request_id = response
             .headers()
             .get("x-request-id")
-            .unwrap()
+            .must()
             .to_str()
-            .unwrap()
+            .must()
             .to_string();
 
-        let text = String::from_utf8(buf.0.lock().clone()).unwrap();
+        let text = String::from_utf8(buf.0.lock().clone()).must();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text}");
         assert!(
@@ -307,16 +329,16 @@ mod tests {
                 Request::builder()
                     .uri("/work")
                     .body(Body::empty())
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         let request_id = response
             .headers()
             .get("x-request-id")
-            .unwrap()
+            .must()
             .to_str()
-            .unwrap()
+            .must()
             .to_string();
 
         let ids = seen.lock().clone();
@@ -357,7 +379,7 @@ mod tests {
             uri: "/",
             client_ip: "0.0.0.0",
         }));
-        let text = String::from_utf8(buf.0.lock().clone()).unwrap();
+        let text = String::from_utf8(buf.0.lock().clone()).must();
         // The clean record is written; the newline element is dropped (the
         // drop notice is its own record — no embedded-newline record exists).
         assert!(text.contains("ok line"), "{text}");

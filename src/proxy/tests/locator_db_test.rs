@@ -1,3 +1,25 @@
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use crate::{
     call::Location,
     proxy::locator::{DialogTargetLocator, Locator},
@@ -17,12 +39,12 @@ async fn test_db_locator() {
             user: "alice".to_string(),
             password: None,
         }),
-        host_with_port: HostWithPort::try_from("rustpbx.com").unwrap(),
+        host_with_port: HostWithPort::try_from("rustpbx.com").must(),
         params: vec![],
         headers: vec![],
     };
 
-    let host_with_port = HostWithPort::try_from("127.0.0.1:5060").unwrap();
+    let host_with_port = HostWithPort::try_from("127.0.0.1:5060").must();
     let destination = SipAddr {
         r#type: Some(rsipstack::sip::transport::Transport::Udp),
         addr: host_with_port,
@@ -37,19 +59,19 @@ async fn test_db_locator() {
     };
 
     // Setup DB locator
-    let locator = DbLocator::new("sqlite::memory:".to_string()).await.unwrap();
+    let locator = DbLocator::new("sqlite::memory:".to_string()).await.must();
 
     // Test register
     locator
         .register("alice", Some("rustpbx.com"), location)
         .await
-        .unwrap();
+        .must();
 
     // Test lookup
     let locations = locator
-        .lookup(&"sip:alice@rustpbx.com".try_into().expect("invalid uri"))
+        .lookup(&"sip:alice@rustpbx.com".try_into().must())
         .await
-        .unwrap();
+        .must();
     assert_eq!(locations.len(), 1);
     assert_eq!(locations[0].aor.to_string(), aor.to_string());
     assert_eq!(locations[0].expires, 3600);
@@ -57,7 +79,7 @@ async fn test_db_locator() {
         locator
             .has_active_bindings("alice", Some("rustpbx.com"))
             .await
-            .unwrap()
+            .must()
     );
 
     // Match the relevant components of the SipAddr
@@ -70,7 +92,7 @@ async fn test_db_locator() {
                 }
                 _ => panic!("Expected IP address"),
             }
-            assert_eq!(addr.port.as_ref().unwrap().value().to_owned(), 5060);
+            assert_eq!(addr.port.as_ref().must().value().to_owned(), 5060);
         }
         None => panic!("Expected destination to be Some"),
     }
@@ -79,17 +101,17 @@ async fn test_db_locator() {
     locator
         .unregister("alice", Some("rustpbx.com"))
         .await
-        .unwrap();
+        .must();
     assert!(
         !locator
             .has_active_bindings("alice", Some("rustpbx.com"))
             .await
-            .unwrap()
+            .must()
     );
 
     // Lookup should now return none (empty) or an error, both acceptable
     let result = locator
-        .lookup(&"sip:alice@rustpbx.com".try_into().expect("invalid uri"))
+        .lookup(&"sip:alice@rustpbx.com".try_into().must())
         .await;
     if let Ok(v) = result {
         assert!(v.is_empty(), "Expected no locations after unregister")
@@ -99,7 +121,7 @@ async fn test_db_locator() {
 #[tokio::test]
 async fn test_db_locator_with_custom_table() {
     // Setup DB with custom table name
-    let locator = DbLocator::new("sqlite::memory:".to_string()).await.unwrap();
+    let locator = DbLocator::new("sqlite::memory:".to_string()).await.must();
 
     // Create a test location
     let aor = rsipstack::sip::Uri {
@@ -108,12 +130,12 @@ async fn test_db_locator_with_custom_table() {
             user: "bob".to_string(),
             password: None,
         }),
-        host_with_port: HostWithPort::try_from("rustpbx.com:5080").unwrap(),
+        host_with_port: HostWithPort::try_from("rustpbx.com:5080").must(),
         params: vec![],
         headers: vec![],
     };
 
-    let host_with_port = HostWithPort::try_from("192.168.1.1:5080").unwrap();
+    let host_with_port = HostWithPort::try_from("192.168.1.1:5080").must();
     let destination = SipAddr {
         r#type: Some(rsipstack::sip::transport::Transport::Tcp),
         addr: host_with_port,
@@ -131,13 +153,13 @@ async fn test_db_locator_with_custom_table() {
     locator
         .register("bob", Some("rustpbx.com"), location)
         .await
-        .unwrap();
+        .must();
 
     // Test lookup
     let locations = locator
-        .lookup(&"sip:bob@rustpbx.com:5080".try_into().expect("invalid uri"))
+        .lookup(&"sip:bob@rustpbx.com:5080".try_into().must())
         .await
-        .unwrap();
+        .must();
     assert_eq!(locations.len(), 1);
     assert_eq!(locations[0].aor.to_string(), aor.to_string());
     assert_eq!(locations[0].expires, 1800);
@@ -152,7 +174,7 @@ async fn test_db_locator_with_custom_table() {
                 }
                 _ => panic!("Expected IP address"),
             }
-            assert_eq!(addr.port.as_ref().unwrap().value().to_owned(), 5080);
+            assert_eq!(addr.port.as_ref().must().value().to_owned(), 5080);
         }
         None => panic!("Expected destination to be Some"),
     }
@@ -161,11 +183,11 @@ async fn test_db_locator_with_custom_table() {
     locator
         .unregister("bob", Some("rustpbx.com"))
         .await
-        .unwrap();
+        .must();
 
     // Lookup should now return none (empty) or an error, both acceptable
     let result = locator
-        .lookup(&"sip:bob@rustpbx.com".try_into().expect("invalid uri"))
+        .lookup(&"sip:bob@rustpbx.com".try_into().must())
         .await;
     if let Ok(v) = result {
         assert!(v.is_empty(), "Expected no locations after unregister")
@@ -175,7 +197,7 @@ async fn test_db_locator_with_custom_table() {
 #[tokio::test]
 async fn test_db_locator_multiple_lookups() {
     // Setup DB locator
-    let locator = DbLocator::new("sqlite::memory:".to_string()).await.unwrap();
+    let locator = DbLocator::new("sqlite::memory:".to_string()).await.must();
 
     // Create different transport type locations for the same user
     let aor1 = rsipstack::sip::Uri {
@@ -184,12 +206,12 @@ async fn test_db_locator_multiple_lookups() {
             user: "carol".to_string(),
             password: None,
         }),
-        host_with_port: HostWithPort::try_from("rustpbx.com").unwrap(),
+        host_with_port: HostWithPort::try_from("rustpbx.com").must(),
         params: vec![],
         headers: vec![],
     };
 
-    let host_with_port1 = HostWithPort::try_from("127.0.0.1:5060").unwrap();
+    let host_with_port1 = HostWithPort::try_from("127.0.0.1:5060").must();
     let destination1 = SipAddr {
         r#type: Some(rsipstack::sip::transport::Transport::Udp),
         addr: host_with_port1,
@@ -209,13 +231,13 @@ async fn test_db_locator_multiple_lookups() {
     locator
         .register("carol", Some("rustpbx.com"), location1)
         .await
-        .unwrap();
+        .must();
 
     // Look up the registered location
     let locations = locator
-        .lookup(&"sip:carol@rustpbx.com".try_into().expect("invalid uri"))
+        .lookup(&"sip:carol@rustpbx.com".try_into().must())
         .await
-        .unwrap();
+        .must();
     assert_eq!(locations.len(), 1);
 
     // Test with a different realm
@@ -225,12 +247,12 @@ async fn test_db_locator_multiple_lookups() {
             user: "carol".to_string(),
             password: None,
         }),
-        host_with_port: HostWithPort::try_from("otherrustpbx.com:5080").unwrap(),
+        host_with_port: HostWithPort::try_from("otherrustpbx.com:5080").must(),
         params: vec![],
         headers: vec![],
     };
 
-    let host_with_port2 = HostWithPort::try_from("192.168.1.10:5080").unwrap();
+    let host_with_port2 = HostWithPort::try_from("192.168.1.10:5080").must();
     let destination2 = SipAddr {
         r#type: Some(rsipstack::sip::transport::Transport::Tcp),
         addr: host_with_port2,
@@ -248,13 +270,13 @@ async fn test_db_locator_multiple_lookups() {
     locator
         .register("carol", Some("otherrustpbx.com"), location2)
         .await
-        .unwrap();
+        .must();
 
     // First realm lookup should still work
     let locations1 = locator
-        .lookup(&"sip:carol@rustpbx.com".try_into().expect("invalid uri"))
+        .lookup(&"sip:carol@rustpbx.com".try_into().must())
         .await
-        .unwrap();
+        .must();
     assert_eq!(locations1.len(), 1);
     assert_eq!(locations1[0].aor.to_string(), aor1.to_string());
 
@@ -263,10 +285,10 @@ async fn test_db_locator_multiple_lookups() {
         .lookup(
             &"sip:carol@otherrustpbx.com:5080"
                 .try_into()
-                .expect("invalid uri"),
+                .must(),
         )
         .await
-        .unwrap();
+        .must();
     assert_eq!(locations2.len(), 1);
     assert_eq!(locations2[0].aor.to_string(), aor2.to_string());
 
@@ -274,11 +296,11 @@ async fn test_db_locator_multiple_lookups() {
     locator
         .unregister("carol", Some("rustpbx.com"))
         .await
-        .unwrap();
+        .must();
 
     // First realm lookup should now be none (empty) or an error, both acceptable
     let result1 = locator
-        .lookup(&"sip:carol@rustpbx.com".try_into().expect("invalid uri"))
+        .lookup(&"sip:carol@rustpbx.com".try_into().must())
         .await;
     if let Ok(v) = result1 {
         assert!(
@@ -292,17 +314,17 @@ async fn test_db_locator_multiple_lookups() {
         .lookup(
             &"sip:carol@otherrustpbx.com:5080"
                 .try_into()
-                .expect("invalid uri"),
+                .must(),
         )
         .await
-        .unwrap();
+        .must();
     assert_eq!(locations2.len(), 1);
     assert_eq!(locations2[0].aor.to_string(), aor2.to_string());
 }
 
 #[tokio::test]
 async fn test_db_locator_localhost_alias() {
-    let locator = DbLocator::new("sqlite::memory:".to_string()).await.unwrap();
+    let locator = DbLocator::new("sqlite::memory:".to_string()).await.must();
 
     let aor = rsipstack::sip::Uri {
         scheme: Some(Scheme::Sip),
@@ -310,14 +332,14 @@ async fn test_db_locator_localhost_alias() {
             user: "dave".to_string(),
             password: None,
         }),
-        host_with_port: HostWithPort::try_from("192.168.3.181").unwrap(),
+        host_with_port: HostWithPort::try_from("192.168.3.181").must(),
         params: vec![],
         headers: vec![],
     };
 
     let destination = SipAddr {
         r#type: Some(rsipstack::sip::transport::Transport::Udp),
-        addr: HostWithPort::try_from("192.168.3.181:5060").unwrap(),
+        addr: HostWithPort::try_from("192.168.3.181:5060").must(),
     };
 
     locator
@@ -333,12 +355,12 @@ async fn test_db_locator_localhost_alias() {
             },
         )
         .await
-        .unwrap();
+        .must();
 
     let locations = locator
-        .lookup(&"sip:dave@localhost".try_into().expect("invalid uri"))
+        .lookup(&"sip:dave@localhost".try_into().must())
         .await
-        .unwrap();
+        .must();
 
     assert_eq!(locations.len(), 1);
     assert_eq!(locations[0].aor.to_string(), aor.to_string());
@@ -346,7 +368,7 @@ async fn test_db_locator_localhost_alias() {
 
 #[tokio::test]
 async fn test_db_locator_home_proxy_crud() {
-    let locator = DbLocator::new("sqlite::memory:".to_string()).await.unwrap();
+    let locator = DbLocator::new("sqlite::memory:".to_string()).await.must();
 
     let aor = rsipstack::sip::Uri {
         scheme: Some(Scheme::Sip),
@@ -354,19 +376,19 @@ async fn test_db_locator_home_proxy_crud() {
             user: "alice".to_string(),
             password: None,
         }),
-        host_with_port: HostWithPort::try_from("rustpbx.com").unwrap(),
+        host_with_port: HostWithPort::try_from("rustpbx.com").must(),
         params: vec![],
         headers: vec![],
     };
 
     let destination = SipAddr {
         r#type: Some(rsipstack::sip::transport::Transport::Udp),
-        addr: HostWithPort::try_from("192.168.1.10:5060").unwrap(),
+        addr: HostWithPort::try_from("192.168.1.10:5060").must(),
     };
 
     let home_proxy = SipAddr {
         r#type: Some(rsipstack::sip::transport::Transport::Tcp),
-        addr: HostWithPort::try_from("10.0.0.1:5060").unwrap(),
+        addr: HostWithPort::try_from("10.0.0.1:5060").must(),
     };
 
     // Register with home_proxy
@@ -384,13 +406,13 @@ async fn test_db_locator_home_proxy_crud() {
             },
         )
         .await
-        .unwrap();
+        .must();
 
     // Lookup should preserve home_proxy
     let locations = locator
-        .lookup(&"sip:alice@rustpbx.com".try_into().expect("invalid uri"))
+        .lookup(&"sip:alice@rustpbx.com".try_into().must())
         .await
-        .unwrap();
+        .must();
     assert_eq!(locations.len(), 1);
     assert_eq!(locations[0].destination, Some(destination.clone()));
     assert_eq!(locations[0].home_proxy, Some(home_proxy));
@@ -398,7 +420,7 @@ async fn test_db_locator_home_proxy_crud() {
     // Update: change home_proxy
     let new_home_proxy = SipAddr {
         r#type: Some(rsipstack::sip::transport::Transport::Udp),
-        addr: HostWithPort::try_from("10.0.0.2:5060").unwrap(),
+        addr: HostWithPort::try_from("10.0.0.2:5060").must(),
     };
     locator
         .register(
@@ -414,12 +436,12 @@ async fn test_db_locator_home_proxy_crud() {
             },
         )
         .await
-        .unwrap();
+        .must();
 
     let locations = locator
-        .lookup(&"sip:alice@rustpbx.com".try_into().expect("invalid uri"))
+        .lookup(&"sip:alice@rustpbx.com".try_into().must())
         .await
-        .unwrap();
+        .must();
     assert_eq!(locations.len(), 1);
     assert_eq!(locations[0].home_proxy, Some(new_home_proxy));
 
@@ -427,9 +449,9 @@ async fn test_db_locator_home_proxy_crud() {
     locator
         .unregister("alice", Some("rustpbx.com"))
         .await
-        .unwrap();
+        .must();
     let result = locator
-        .lookup(&"sip:alice@rustpbx.com".try_into().expect("invalid uri"))
+        .lookup(&"sip:alice@rustpbx.com".try_into().must())
         .await;
     if let Ok(v) = result {
         assert!(v.is_empty(), "Expected no locations after unregister");
@@ -438,18 +460,18 @@ async fn test_db_locator_home_proxy_crud() {
 
 #[tokio::test]
 async fn test_db_locator_rewrites_legacy_registered_aor_contact_to_canonical_aor() {
-    let locator = DbLocator::new("sqlite::memory:".to_string()).await.unwrap();
+    let locator = DbLocator::new("sqlite::memory:".to_string()).await.must();
 
     let contact_uri: rsipstack::sip::Uri = "sip:lp@172.25.52.29:51003;transport=UDP"
         .try_into()
-        .unwrap();
+        .must();
     let destination = SipAddr {
         r#type: Some(rsipstack::sip::transport::Transport::Udp),
-        addr: HostWithPort::try_from("172.25.52.29:51003").unwrap(),
+        addr: HostWithPort::try_from("172.25.52.29:51003").must(),
     };
     let home_proxy = SipAddr {
         r#type: Some(rsipstack::sip::transport::Transport::Udp),
-        addr: HostWithPort::try_from("10.145.213.70:8060").unwrap(),
+        addr: HostWithPort::try_from("10.145.213.70:8060").must(),
     };
 
     // Simulate legacy record where registered_aor is incorrectly equal to contact AoR
@@ -468,15 +490,15 @@ async fn test_db_locator_rewrites_legacy_registered_aor_contact_to_canonical_aor
             },
         )
         .await
-        .unwrap();
+        .must();
 
     let results = locator
-        .lookup(&"sip:lp@localhost".try_into().unwrap())
+        .lookup(&"sip:lp@localhost".try_into().must())
         .await
-        .unwrap();
+        .must();
     assert_eq!(results.len(), 1);
 
-    let canonical = results[0].registered_aor.as_ref().unwrap().to_string();
+    let canonical = results[0].registered_aor.as_ref().must().to_string();
     assert_eq!(canonical, "sip:lp@localhost");
 }
 
@@ -487,7 +509,7 @@ async fn test_db_locator_rewrites_legacy_registered_aor_contact_to_canonical_aor
 /// lookup host (domain).
 #[tokio::test]
 async fn test_db_locator_lookup_by_domain_when_registered_with_ip() {
-    let locator = DbLocator::new("sqlite::memory:".to_string()).await.unwrap();
+    let locator = DbLocator::new("sqlite::memory:".to_string()).await.must();
 
     // Simulate the realm_checker that SipServer installs — it recognises the
     // configured domain as a local realm so lookups get normalised to "localhost".
@@ -498,10 +520,10 @@ async fn test_db_locator_lookup_by_domain_when_registered_with_ip() {
         })
     }));
 
-    let contact_aor: rsipstack::sip::Uri = "sip:bp@172.28.47.170:57491".try_into().unwrap();
+    let contact_aor: rsipstack::sip::Uri = "sip:bp@172.28.47.170:57491".try_into().must();
     let destination = SipAddr {
         r#type: Some(rsipstack::sip::transport::Transport::Udp),
-        addr: HostWithPort::try_from("172.28.47.170:57491").unwrap(),
+        addr: HostWithPort::try_from("172.28.47.170:57491").must(),
     };
 
     // Register with a private-IP realm — the DB locator normalises this to "localhost".
@@ -518,13 +540,13 @@ async fn test_db_locator_lookup_by_domain_when_registered_with_ip() {
             },
         )
         .await
-        .unwrap();
+        .must();
 
     // Lookup by the configured domain name must return the record.
     let results = locator
-        .lookup(&"sip:bp@kefutest.xiaojukeji.com".try_into().unwrap())
+        .lookup(&"sip:bp@kefutest.xiaojukeji.com".try_into().must())
         .await
-        .unwrap();
+        .must();
     assert_eq!(
         results.len(),
         1,
@@ -534,15 +556,15 @@ async fn test_db_locator_lookup_by_domain_when_registered_with_ip() {
 
     // Sanity: looking up a different user on the same domain returns nothing.
     let empty = locator
-        .lookup(&"sip:wp@kefutest.xiaojukeji.com".try_into().unwrap())
+        .lookup(&"sip:wp@kefutest.xiaojukeji.com".try_into().must())
         .await
-        .unwrap();
+        .must();
     assert!(empty.is_empty(), "Different user should not match");
 }
 
 #[tokio::test]
 async fn test_db_locator_lookup_with_invalid_host() {
-    let locator = DbLocator::new("sqlite::memory:".to_string()).await.unwrap();
+    let locator = DbLocator::new("sqlite::memory:".to_string()).await.must();
 
     let aor = rsipstack::sip::Uri {
         scheme: Some(Scheme::Sip),
@@ -550,14 +572,14 @@ async fn test_db_locator_lookup_with_invalid_host() {
             user: "jssip_user".to_string(),
             password: None,
         }),
-        host_with_port: HostWithPort::try_from("pbx.real-domain.com").unwrap(),
+        host_with_port: HostWithPort::try_from("pbx.real-domain.com").must(),
         params: vec![],
         headers: vec![],
     };
 
     let destination = SipAddr {
         r#type: Some(rsipstack::sip::transport::Transport::Ws),
-        addr: HostWithPort::try_from("192.168.1.200:5060").unwrap(),
+        addr: HostWithPort::try_from("192.168.1.200:5060").must(),
     };
 
     locator
@@ -574,13 +596,13 @@ async fn test_db_locator_lookup_with_invalid_host() {
             },
         )
         .await
-        .unwrap();
+        .must();
 
     // Lookup with a random .invalid hostname (like JsSIP's Contact)
     let lookup_uri: rsipstack::sip::Uri = "sip:jssip_user@abcdef123456.invalid;transport=ws"
         .try_into()
-        .unwrap();
-    let locations = locator.lookup(&lookup_uri).await.unwrap();
+        .must();
+    let locations = locator.lookup(&lookup_uri).await.must();
     assert_eq!(
         locations.len(),
         1,
@@ -599,11 +621,11 @@ async fn test_db_locator_lookup_with_invalid_host() {
 /// ip:port) would have the old close delete the new registration.
 #[tokio::test]
 async fn test_db_locator_unregister_with_address_protects_fresh_registration() {
-    let locator = DbLocator::new("sqlite::memory:".to_string()).await.unwrap();
+    let locator = DbLocator::new("sqlite::memory:".to_string()).await.must();
 
     let destination = SipAddr {
         r#type: Some(rsipstack::sip::transport::Transport::Wss),
-        addr: HostWithPort::try_from("198.51.100.10:51234").unwrap(),
+        addr: HostWithPort::try_from("198.51.100.10:51234").must(),
     };
 
     locator
@@ -611,7 +633,7 @@ async fn test_db_locator_unregister_with_address_protects_fresh_registration() {
             "webphone",
             Some("rustpbx.com"),
             Location {
-                aor: "sip:webphone@abc.invalid;transport=ws".try_into().unwrap(),
+                aor: "sip:webphone@abc.invalid;transport=ws".try_into().must(),
                 expires: 3600,
                 destination: Some(destination.clone()),
                 transport: Some(rsipstack::sip::transport::Transport::Wss),
@@ -620,11 +642,11 @@ async fn test_db_locator_unregister_with_address_protects_fresh_registration() {
             },
         )
         .await
-        .unwrap();
+        .must();
 
     // Simulate the stale close event for the *previous* connection that used
     // the same NAT address. This must NOT delete the just-registered row.
-    let removed = locator.unregister_with_address(&destination).await.unwrap();
+    let removed = locator.unregister_with_address(&destination).await.must();
     assert!(
         removed.is_none(),
         "fresh registration (< grace window) must not be removed by unregister_with_address"
@@ -632,9 +654,9 @@ async fn test_db_locator_unregister_with_address_protects_fresh_registration() {
 
     // The row must still be present.
     let locations = locator
-        .lookup(&"sip:webphone@abc.invalid;transport=ws".try_into().unwrap())
+        .lookup(&"sip:webphone@abc.invalid;transport=ws".try_into().must())
         .await
-        .unwrap();
+        .must();
     assert_eq!(
         locations.len(),
         1,
@@ -653,11 +675,11 @@ async fn test_db_locator_unregister_with_address_protects_fresh_registration() {
 /// Helper: build a WebRTC (.invalid) registration on a given node.
 fn make_webrtc_location(contact: &str, home_proxy: SipAddr, ws_destination: SipAddr) -> Location {
     Location {
-        aor: contact.try_into().unwrap(),
+        aor: contact.try_into().must(),
         expires: 3600,
         destination: Some(ws_destination),
         home_proxy: Some(home_proxy),
-        registered_aor: Some("sip:bob@rustpbx.com".try_into().unwrap()),
+        registered_aor: Some("sip:bob@rustpbx.com".try_into().must()),
         transport: Some(rsipstack::sip::transport::Transport::Wss),
         supports_webrtc: true,
         last_modified: Some(Instant::now()),
@@ -668,7 +690,7 @@ fn make_webrtc_location(contact: &str, home_proxy: SipAddr, ws_destination: SipA
 fn sip_addr(host: &str, transport: rsipstack::sip::transport::Transport) -> SipAddr {
     SipAddr {
         r#type: Some(transport),
-        addr: HostWithPort::try_from(host).unwrap(),
+        addr: HostWithPort::try_from(host).must(),
     }
 }
 
@@ -678,7 +700,7 @@ fn sip_addr(host: &str, transport: rsipstack::sip::transport::Transport) -> SipA
 #[tokio::test]
 async fn test_cross_cluster_invalid_bye_routes_to_remote_home_proxy() {
     let locator: Arc<Box<dyn Locator>> = Arc::new(Box::new(
-        DbLocator::new("sqlite::memory:".to_string()).await.unwrap(),
+        DbLocator::new("sqlite::memory:".to_string()).await.must(),
     ));
 
     let node_a = sip_addr("10.0.0.5:5060", rsipstack::sip::transport::Transport::Udp);
@@ -686,7 +708,7 @@ async fn test_cross_cluster_invalid_bye_routes_to_remote_home_proxy() {
         "198.51.100.10:51234",
         rsipstack::sip::transport::Transport::Wss,
     );
-    let contact_a: rsipstack::sip::Uri = "sip:bob@7s8f2k.invalid;transport=ws".try_into().unwrap();
+    let contact_a: rsipstack::sip::Uri = "sip:bob@7s8f2k.invalid;transport=ws".try_into().must();
 
     // Client registers on Node A
     locator
@@ -700,13 +722,13 @@ async fn test_cross_cluster_invalid_bye_routes_to_remote_home_proxy() {
             ),
         )
         .await
-        .unwrap();
+        .must();
 
     // DialogTargetLocator on Node B (cluster enabled; Node A is remote)
     let node_b = sip_addr("10.0.0.6:5060", rsipstack::sip::transport::Transport::Udp);
     let dtl = DialogTargetLocator::new(locator.clone(), vec![node_b], true, None);
 
-    let result = dtl.locate(&contact_a).await.unwrap();
+    let result = dtl.locate(&contact_a).await.must();
     assert_eq!(
         result, node_a,
         "cross-node BYE with .invalid contact must route to remote home_proxy"
@@ -719,7 +741,7 @@ async fn test_cross_cluster_invalid_bye_routes_to_remote_home_proxy() {
 #[tokio::test]
 async fn test_cross_cluster_invalid_bye_delivers_to_local_ws() {
     let locator: Arc<Box<dyn Locator>> = Arc::new(Box::new(
-        DbLocator::new("sqlite::memory:".to_string()).await.unwrap(),
+        DbLocator::new("sqlite::memory:".to_string()).await.must(),
     ));
 
     let node_a = sip_addr("10.0.0.5:5060", rsipstack::sip::transport::Transport::Udp);
@@ -727,7 +749,7 @@ async fn test_cross_cluster_invalid_bye_delivers_to_local_ws() {
         "198.51.100.10:51234",
         rsipstack::sip::transport::Transport::Wss,
     );
-    let contact_a: rsipstack::sip::Uri = "sip:bob@7s8f2k.invalid;transport=ws".try_into().unwrap();
+    let contact_a: rsipstack::sip::Uri = "sip:bob@7s8f2k.invalid;transport=ws".try_into().must();
 
     locator
         .register(
@@ -740,12 +762,12 @@ async fn test_cross_cluster_invalid_bye_delivers_to_local_ws() {
             ),
         )
         .await
-        .unwrap();
+        .must();
 
     // DialogTargetLocator on Node A (home node; home_proxy is local)
     let dtl = DialogTargetLocator::new(locator.clone(), vec![node_a], true, None);
 
-    let result = dtl.locate(&contact_a).await.unwrap();
+    let result = dtl.locate(&contact_a).await.must();
     assert_eq!(
         result, ws_a,
         "home-node BYE with .invalid contact must deliver to local WS destination"
@@ -761,7 +783,7 @@ async fn test_cross_cluster_invalid_bye_delivers_to_local_ws() {
 #[tokio::test]
 async fn test_cross_cluster_multi_node_same_user_routes_correctly() {
     let locator: Arc<Box<dyn Locator>> = Arc::new(Box::new(
-        DbLocator::new("sqlite::memory:".to_string()).await.unwrap(),
+        DbLocator::new("sqlite::memory:".to_string()).await.must(),
     ));
 
     let node_a = sip_addr("10.0.0.5:5060", rsipstack::sip::transport::Transport::Udp);
@@ -775,8 +797,8 @@ async fn test_cross_cluster_multi_node_same_user_routes_correctly() {
         rsipstack::sip::transport::Transport::Wss,
     );
 
-    let contact_a: rsipstack::sip::Uri = "sip:bob@aaa123.invalid;transport=ws".try_into().unwrap();
-    let contact_b: rsipstack::sip::Uri = "sip:bob@bbb456.invalid;transport=ws".try_into().unwrap();
+    let contact_a: rsipstack::sip::Uri = "sip:bob@aaa123.invalid;transport=ws".try_into().must();
+    let contact_b: rsipstack::sip::Uri = "sip:bob@bbb456.invalid;transport=ws".try_into().must();
 
     // Register bob on Node A
     locator
@@ -790,7 +812,7 @@ async fn test_cross_cluster_multi_node_same_user_routes_correctly() {
             ),
         )
         .await
-        .unwrap();
+        .must();
 
     // Register bob on Node B (different contact)
     locator
@@ -804,19 +826,19 @@ async fn test_cross_cluster_multi_node_same_user_routes_correctly() {
             ),
         )
         .await
-        .unwrap();
+        .must();
 
     // DialogTargetLocator on Node A
     let dtl_a = DialogTargetLocator::new(locator.clone(), vec![node_a.clone()], true, None);
     // Own contact → local WS
     assert_eq!(
-        dtl_a.locate(&contact_a).await.unwrap(),
+        dtl_a.locate(&contact_a).await.must(),
         ws_a,
         "Node A → own .invalid contact must reach local WS"
     );
     // Other node's contact → remote home_proxy
     assert_eq!(
-        dtl_a.locate(&contact_b).await.unwrap(),
+        dtl_a.locate(&contact_b).await.must(),
         node_b,
         "Node A → Node B's .invalid contact must route to Node B home_proxy"
     );
@@ -825,13 +847,13 @@ async fn test_cross_cluster_multi_node_same_user_routes_correctly() {
     let dtl_b = DialogTargetLocator::new(locator.clone(), vec![node_b.clone()], true, None);
     // Own contact → local WS
     assert_eq!(
-        dtl_b.locate(&contact_b).await.unwrap(),
+        dtl_b.locate(&contact_b).await.must(),
         ws_b,
         "Node B → own .invalid contact must reach local WS"
     );
     // Other node's contact → remote home_proxy
     assert_eq!(
-        dtl_b.locate(&contact_a).await.unwrap(),
+        dtl_b.locate(&contact_a).await.must(),
         node_a,
         "Node B → Node A's .invalid contact must route to Node A home_proxy"
     );

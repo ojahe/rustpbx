@@ -72,6 +72,28 @@ impl Default for ArchiveAddon {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -130,22 +152,22 @@ mod tests {
         );
 
         let mut writer = csv::Writer::from_writer(Vec::new());
-        writer.serialize(archive_csv_record(record)).unwrap();
-        let bytes = writer.into_inner().unwrap();
+        writer.serialize(archive_csv_record(record)).must();
+        let bytes = writer.into_inner().must();
         let mut reader = csv::Reader::from_reader(bytes.as_slice());
-        let headers = reader.headers().unwrap().clone();
-        let row = reader.records().next().unwrap().unwrap();
+        let headers = reader.headers().must().clone();
+        let row = reader.records().next().must().must();
 
         assert_eq!(
-            row.get(headers.iter().position(|h| h == "tags").unwrap()),
+            row.get(headers.iter().position(|h| h == "tags").must()),
             Some(r#"["customer","priority"]"#)
         );
         assert_eq!(
-            row.get(headers.iter().position(|h| h == "leg_timeline").unwrap()),
+            row.get(headers.iter().position(|h| h == "leg_timeline").must()),
             Some(r#"{"events":[]}"#)
         );
         assert_eq!(
-            row.get(headers.iter().position(|h| h == "metadata").unwrap()),
+            row.get(headers.iter().position(|h| h == "metadata").must()),
             Some(r#"{"account_id":"123"}"#)
         );
     }
@@ -162,10 +184,10 @@ mod tests {
 
     #[tokio::test]
     async fn load_config_reads_archive_toml_next_to_main_config() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let main_config = dir.path().join("rustpbx.toml");
         let archive_config = dir.path().join("archive.toml");
-        std::fs::write(&main_config, "[proxy]\naddons = [\"archive\"]\n").unwrap();
+        std::fs::write(&main_config, "[proxy]\naddons = [\"archive\"]\n").must();
         std::fs::write(
             &archive_config,
             r#"enabled = true
@@ -176,11 +198,11 @@ archive_after_days = 7
 archive_dir = "/tmp/rustpbx-archive"
 "#,
         )
-        .unwrap();
+        .must();
 
         let loaded =
             ArchiveAddon::load_config(&Some(main_config.to_string_lossy().to_string())).await;
-        let loaded = loaded.expect("archive config should load");
+        let loaded = loaded.must();
 
         assert!(loaded.enabled);
         assert_eq!(loaded.archive_time, "03:00");
@@ -192,7 +214,7 @@ archive_dir = "/tmp/rustpbx-archive"
 
     #[tokio::test]
     async fn load_config_falls_back_to_archive_table_in_main_config() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let main_config = dir.path().join("rustpbx.toml");
         std::fs::write(
             &main_config,
@@ -207,11 +229,11 @@ retention_days = 14
 archive_after_days = 3
 "#,
         )
-        .unwrap();
+        .must();
 
         let loaded =
             ArchiveAddon::load_config(&Some(main_config.to_string_lossy().to_string())).await;
-        let loaded = loaded.expect("archive config should load from main config");
+        let loaded = loaded.must();
 
         assert!(loaded.enabled);
         assert_eq!(loaded.archive_time, "04:00");

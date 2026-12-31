@@ -763,12 +763,34 @@ impl ProxyModule for RegistrarModule {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
     fn parse_contact_with_gruu_and_instance() {
         let value = "\"Alice\" <sip:alice@rustpbx.com;transport=ws>;expires=600;+sip.instance=\"urn:uuid:1234\";pub-gruu=\"sip:alice-gruu@rustpbx.com\"";
-        let parsed = parse_contact_entry(value).expect("parse contact");
+        let parsed = parse_contact_entry(value).must();
         assert!(!parsed.is_wildcard());
         assert_eq!(parsed.expires(), Some(600));
         assert_eq!(parsed.instance_id().as_deref(), Some("urn:uuid:1234"));
@@ -781,14 +803,14 @@ mod tests {
 
     #[test]
     fn parse_contact_wildcard() {
-        let parsed = parse_contact_entry("*").expect("parse wildcard");
+        let parsed = parse_contact_entry("*").must();
         assert!(parsed.is_wildcard());
     }
 
     #[test]
     fn parse_contact_without_angle_brackets() {
         let value = "sip:alice@rustpbx.com;transport=ws;expires=120";
-        let parsed = parse_contact_entry(value).expect("parse contact");
+        let parsed = parse_contact_entry(value).must();
         assert!(!parsed.is_wildcard());
         let rendered = parsed.contact_value(60);
         assert!(rendered.starts_with("sip:alice@rustpbx.com"));

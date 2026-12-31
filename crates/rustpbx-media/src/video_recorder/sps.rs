@@ -218,6 +218,29 @@ pub fn parse_sps_geometry(nal: &[u8]) -> Option<SpsGeometry> {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
 
     /// NAL header (type 7, nal_ref_idc 3) + SPS body for a baseline stream.
@@ -230,7 +253,7 @@ mod tests {
     #[test]
     fn baseline_640x480() {
         let nal = sps_nal(66, 40, 30, false); // 40*16 x 30*16
-        let geo = parse_sps_geometry(&nal).expect("parses");
+        let geo = parse_sps_geometry(&nal).must();
         assert_eq!(geo.width, 640);
         assert_eq!(geo.height, 480);
     }
@@ -239,7 +262,7 @@ mod tests {
     fn baseline_with_crop() {
         // (64*16 - 16) x (36*16 - 8)
         let nal = sps_nal(66, 64, 36, true);
-        let geo = parse_sps_geometry(&nal).expect("parses");
+        let geo = parse_sps_geometry(&nal).must();
         assert_eq!(geo.width, 1008);
         assert_eq!(geo.height, 568);
     }
@@ -247,7 +270,7 @@ mod tests {
     #[test]
     fn high_profile_1280x720() {
         let nal = sps_nal(100, 80, 45, false); // 80*16 x 45*16
-        let geo = parse_sps_geometry(&nal).expect("parses");
+        let geo = parse_sps_geometry(&nal).must();
         assert_eq!(geo.width, 1280);
         assert_eq!(geo.height, 720);
     }

@@ -349,6 +349,12 @@ impl ConsoleState {
                 .verify_password(password.as_bytes(), &parsed)
                 .is_ok()
             {
+                // Reject authentication for users of a disabled tenant. The
+                // status check happens after password verification so it does
+                // not become a tenant-state enumeration oracle.
+                if !tenant::tenant_is_active(&self.db, user.tenant_id).await? {
+                    return Ok(None);
+                }
                 return Ok(Some(user));
             }
         } else {
@@ -719,7 +725,22 @@ impl ConsoleState {
                 .context("failed to lookup current user")?;
             // Reject tokens issued before the last password change/reset: the
             // token epoch must match the user's current `session_epoch`.
-            Ok(user.filter(|u| u.is_active && u.session_epoch == epoch))
+            if let Some(user) = user
+                && user.is_active
+                && user.session_epoch == epoch
+            {
+                // A disabled tenant immediately invalidates every console
+                // session belonging to it.
+                match tenant::tenant_is_active(&self.db, user.tenant_id).await {
+                    Ok(true) => return Ok(Some(user)),
+                    Ok(false) => return Ok(None),
+                    Err(err) => {
+                        warn!("failed to load tenant status for user: {}", err);
+                        return Ok(None);
+                    }
+                }
+            }
+            Ok(None)
         } else {
             Ok(None)
         }
@@ -1009,6 +1030,28 @@ impl ConsoleState {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::{config::ConsoleConfig, models::migration::Migrator};
     use sea_orm::Database;
@@ -1018,8 +1061,8 @@ mod tests {
     async fn setup_state(allow_registration: bool) -> Arc<ConsoleState> {
         let db = Database::connect("sqlite::memory:")
             .await
-            .expect("connect in-memory sqlite");
-        Migrator::up(&db, None).await.expect("apply migrations");
+            .must();
+        Migrator::up(&db, None).await.must();
         ConsoleState::initialize(
             db,
             ConsoleConfig {
@@ -1035,13 +1078,13 @@ mod tests {
             None,
         )
         .await
-        .expect("init console state")
+        .must()
     }
 
     #[tokio::test]
     async fn registration_policy_allows_initial_user() {
         let state = setup_state(false).await;
-        let policy = state.registration_policy().await.expect("policy");
+        let policy = state.registration_policy().await.must();
         assert!(policy.allowed);
         assert!(policy.first_user);
     }
@@ -1052,11 +1095,11 @@ mod tests {
         let first = state
             .create_user("owner@rustpbx.com", "owner", "password123")
             .await
-            .expect("create first user");
+            .must();
         assert!(first.is_superuser);
         assert!(first.is_staff);
 
-        let policy_after = state.registration_policy().await.expect("policy");
+        let policy_after = state.registration_policy().await.must();
         assert!(!policy_after.allowed);
         assert!(!policy_after.first_user);
 
@@ -1076,17 +1119,17 @@ mod tests {
         let first = state
             .create_user("root@rustpbx.com", "root", "password123")
             .await
-            .expect("create first user");
+            .must();
         assert!(first.is_superuser);
 
-        let policy_after = state.registration_policy().await.expect("policy");
+        let policy_after = state.registration_policy().await.must();
         assert!(policy_after.allowed);
         assert!(!policy_after.first_user);
 
         let second = state
             .create_user("member@rustpbx.com", "member", "password123")
             .await
-            .expect("create second user");
+            .must();
         assert!(!second.is_superuser);
         assert!(!second.is_staff);
     }
@@ -1095,7 +1138,7 @@ mod tests {
         use totp_rs::{Algorithm, Secret, TOTP};
         let bytes = Secret::Encoded(secret.to_string())
             .to_bytes()
-            .expect("valid base32 secret");
+            .must();
         let totp = TOTP::new(
             Algorithm::SHA1,
             6,
@@ -1105,8 +1148,8 @@ mod tests {
             Some(crate::config::BRAND_NAME.to_string()),
             email.to_string(),
         )
-        .expect("build totp");
-        totp.generate_current().expect("generate code")
+        .must();
+        totp.generate_current().must()
     }
 
     fn enrollment_secret() -> String {
@@ -1120,7 +1163,7 @@ mod tests {
         let user = state
             .create_user("mfa@rustpbx.com", "mfauser", "password123")
             .await
-            .expect("create user");
+            .must();
         let secret = enrollment_secret();
         let code = current_totp_code(&secret, &user.email);
 
@@ -1128,11 +1171,11 @@ mod tests {
             state
                 .enable_mfa(&user, &secret, &code)
                 .await
-                .expect("enable mfa")
+                .must()
         );
 
-        let reloaded = state.find_user_by_email(&user.email).await.expect("reload");
-        let reloaded = reloaded.expect("user exists");
+        let reloaded = state.find_user_by_email(&user.email).await.must();
+        let reloaded = reloaded.must();
         assert!(reloaded.mfa_enabled);
         assert_eq!(reloaded.mfa_secret.as_deref(), Some(secret.as_str()));
         assert!(ConsoleState::verify_mfa_code(&reloaded, &code));
@@ -1144,18 +1187,18 @@ mod tests {
         let user = state
             .create_user("wrongcode@rustpbx.com", "wrongcode", "password123")
             .await
-            .expect("create user");
+            .must();
         let secret = enrollment_secret();
 
         assert!(
             !state
                 .enable_mfa(&user, &secret, "000000")
                 .await
-                .expect("enable mfa returns false")
+                .must()
         );
 
-        let reloaded = state.find_user_by_email(&user.email).await.expect("reload");
-        let reloaded = reloaded.expect("user exists");
+        let reloaded = state.find_user_by_email(&user.email).await.must();
+        let reloaded = reloaded.must();
         assert!(!reloaded.mfa_enabled);
         assert!(reloaded.mfa_secret.is_none());
     }
@@ -1166,20 +1209,20 @@ mod tests {
         let user = state
             .create_user("disable@rustpbx.com", "disableuser", "password123")
             .await
-            .expect("create user");
+            .must();
         let secret = enrollment_secret();
         let code = current_totp_code(&secret, &user.email);
         state
             .enable_mfa(&user, &secret, &code)
             .await
-            .expect("enable mfa");
+            .must();
 
-        let enabled = state.find_user_by_email(&user.email).await.expect("reload");
-        let enabled = enabled.expect("user exists");
-        state.disable_mfa(&enabled).await.expect("disable mfa");
+        let enabled = state.find_user_by_email(&user.email).await.must();
+        let enabled = enabled.must();
+        state.disable_mfa(&enabled).await.must();
 
-        let reloaded = state.find_user_by_email(&user.email).await.expect("reload");
-        let reloaded = reloaded.expect("user exists");
+        let reloaded = state.find_user_by_email(&user.email).await.must();
+        let reloaded = reloaded.must();
         assert!(!reloaded.mfa_enabled);
         assert!(reloaded.mfa_secret.is_none());
         assert!(!ConsoleState::verify_mfa_code(&reloaded, &code));
@@ -1187,11 +1230,11 @@ mod tests {
 
     #[tokio::test]
     async fn mfa_limiter_locks_after_five_failures_and_clears() {
-        let db = Database::connect("sqlite::memory:").await.expect("connect");
-        Migrator::up(&db, None).await.expect("migrations");
+        let db = Database::connect("sqlite::memory:").await.must();
+        Migrator::up(&db, None).await.must();
         let state = ConsoleState::initialize(db, ConsoleConfig::default(), None)
             .await
-            .expect("init console state");
+            .must();
 
         assert!(!state.mfa_is_locked(7));
         for _ in 0..(crate::console::MFA_MAX_ATTEMPTS - 1) {

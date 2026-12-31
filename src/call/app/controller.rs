@@ -983,6 +983,28 @@ impl Drop for CallController {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::call::domain::CallCommand;
     use tokio::sync::mpsc;
@@ -1028,7 +1050,7 @@ mod tests {
 
         let result = timeout(Duration::from_secs(1), controller.stop_recording()).await;
         assert!(result.is_ok());
-        let info = result.unwrap().unwrap();
+        let info = result.must().must();
         assert_eq!(info.path, "/tmp/test.wav");
         assert_eq!(info.duration, Duration::from_secs(5));
         assert_eq!(info.size_bytes, 1024);
@@ -1051,7 +1073,7 @@ mod tests {
 
         let result = timeout(Duration::from_secs(1), controller.stop_recording()).await;
         assert!(result.is_ok());
-        let result = result.unwrap();
+        let result = result.must();
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(err.contains("hung up"));
@@ -1086,7 +1108,7 @@ mod tests {
 
         let result = timeout(Duration::from_secs(1), controller.stop_recording()).await;
         assert!(result.is_ok());
-        let info = result.unwrap().unwrap();
+        let info = result.must().must();
         assert_eq!(info.path, "/tmp/test2.wav");
         assert_eq!(info.duration, Duration::from_secs(10));
         assert_eq!(info.size_bytes, 2048);
@@ -1106,15 +1128,15 @@ mod tests {
         controller
             .play_audio_with_options("prompt.wav", None, false, true)
             .await
-            .expect("play_audio_with_options should succeed");
+            .must();
 
         let cmd = timeout(Duration::from_secs(1), cmd_rx.recv())
             .await
-            .expect("timed out waiting for Play command")
-            .expect("cmd channel closed");
+            .must()
+            .must();
         match cmd {
             CallCommand::Play { options, .. } => {
-                let opts = options.expect("Play must carry options");
+                let opts = options.must();
                 assert!(
                     !opts.await_completion,
                     "app-originated playback must never request await_completion \

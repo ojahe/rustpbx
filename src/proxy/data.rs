@@ -2033,6 +2033,30 @@ fn extract_string_array(value: Option<serde_json::value::Value>) -> Vec<String> 
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use sea_orm::{ActiveModelTrait, ActiveValue::Set, Database};
     use sea_orm_migration::{MigrationTrait, SchemaManager};
@@ -2041,12 +2065,12 @@ mod tests {
     async fn startup_generates_and_loads_active_trunks_from_database() {
         let db = Database::connect("sqlite::memory:")
             .await
-            .expect("connect in-memory sqlite");
+            .must();
         let manager = SchemaManager::new(&db);
         sip_trunk::Migration
             .up(&manager)
             .await
-            .expect("create sip trunk table");
+            .must();
 
         let active = sip_trunk::ActiveModel {
             name: Set("database-inbound".to_string()),
@@ -2059,7 +2083,7 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert active trunk");
+        .must();
         sip_trunk::ActiveModel {
             name: Set("inactive-database-inbound".to_string()),
             direction: Set(sip_trunk::SipTrunkDirection::Inbound),
@@ -2069,16 +2093,16 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert inactive trunk");
+        .must();
 
-        let generated_dir = tempfile::tempdir().expect("create temporary generated config dir");
+        let generated_dir = tempfile::tempdir().must();
         let mut config = ProxyConfig::default();
         config.acl_rules = None;
         config.generated_dir = generated_dir.path().to_string_lossy().to_string();
 
         let context = ProxyDataContext::new(Arc::new(config), Some(db), None)
             .await
-            .expect("initialize proxy data without a generated trunk file");
+            .must();
         let trunks = context.trunks_snapshot();
 
         assert_eq!(
@@ -2088,7 +2112,7 @@ mod tests {
         assert_eq!(trunks.len(), 1);
         let trunk = trunks
             .get("database-inbound")
-            .expect("active database trunk should be loaded at startup");
+            .must();
         assert_eq!(trunk.id, Some(active.id));
         assert_eq!(trunk.inbound_hosts, vec!["203.0.113.10"]);
         assert_eq!(
@@ -2112,7 +2136,7 @@ mod tests {
         let source_network = IpNet::from(
             "203.0.113.10"
                 .parse::<IpAddr>()
-                .expect("parse inbound source IP"),
+                .must(),
         );
         assert!(
             context
@@ -2163,7 +2187,7 @@ mod tests {
 
         let context = ProxyDataContext::new(Arc::new(config), None, None)
             .await
-            .expect("initialize proxy data");
+            .must();
         let route_names: Vec<_> = context
             .routes_snapshot()
             .into_iter()
@@ -2207,8 +2231,8 @@ mod tests {
         let trunk_lookup = HashMap::new();
         let route = convert_route(model, &trunk_lookup, None, None)
             .await
-            .expect("convert route")
-            .expect("route produced");
+            .must()
+            .must();
         assert_eq!(route.id, Some(42));
         assert_eq!(route.name, "us-outbound");
     }
@@ -2254,10 +2278,10 @@ mod tests {
             None,
         )
         .await
-        .expect("convert paused route")
-        .expect("paused route produced");
+        .must()
+        .must();
         assert_eq!(paused.disabled, Some(true));
-        let paused_toml = serialize_routes_toml(&[paused]).expect("serialize paused route");
+        let paused_toml = serialize_routes_toml(&[paused]).must();
         assert!(paused_toml.contains("disabled = true"));
 
         let active = convert_route(
@@ -2267,10 +2291,10 @@ mod tests {
             None,
         )
         .await
-        .expect("convert active route")
-        .expect("active route produced");
+        .must()
+        .must();
         assert_eq!(active.disabled, None);
-        let active_toml = serialize_routes_toml(&[active]).expect("serialize active route");
+        let active_toml = serialize_routes_toml(&[active]).must();
         assert!(!active_toml.contains("disabled"));
     }
 
@@ -2278,16 +2302,16 @@ mod tests {
     async fn load_routes_from_db_exports_paused_routes_as_disabled() {
         let db = Database::connect("sqlite::memory:")
             .await
-            .expect("connect in-memory sqlite");
+            .must();
         let manager = SchemaManager::new(&db);
         sip_trunk::Migration
             .up(&manager)
             .await
-            .expect("create sip trunk table");
+            .must();
         routing::Migration
             .up(&manager)
             .await
-            .expect("create routing table");
+            .must();
 
         routing::ActiveModel {
             name: Set("active-first".to_string()),
@@ -2298,7 +2322,7 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert active route");
+        .must();
         routing::ActiveModel {
             name: Set("paused-second".to_string()),
             priority: Set(5),
@@ -2308,12 +2332,12 @@ mod tests {
         }
         .insert(&db)
         .await
-        .expect("insert paused route");
+        .must();
 
         let trunk_lookup = HashMap::new();
         let routes = load_routes_from_db(&db, &trunk_lookup, None, None)
             .await
-            .expect("load routes from db");
+            .must();
 
         // Both routes are exported, ordered by priority (higher first), and
         // the paused one carries `disabled = true`.
@@ -2384,7 +2408,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
 "#;
 
     fn parse_generated_routes(toml_str: &str) -> Vec<RouteRule> {
-        let data: RouteIncludeFile = toml::from_str(toml_str).expect("parse generated routes toml");
+        let data: RouteIncludeFile = toml::from_str(toml_str).must();
         let mut routes = data.routes;
         // Mirror `reload_routes`: same sort the runtime snapshot uses.
         routes.sort_by_key(|route| Reverse(route.priority));
@@ -2398,7 +2422,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
         use crate::proxy::tests::common::create_test_request;
         use rsipstack::dialog::invitation::InviteOption;
 
-        let uri = rsipstack::sip::Uri::try_from("sip:88880002@10.0.0.1").expect("callee uri");
+        let uri = rsipstack::sip::Uri::try_from("sip:88880002@10.0.0.1").must();
         let option = InviteOption {
             caller: uri.clone(),
             callee: uri,
@@ -2425,7 +2449,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             &mut trace,
         )
         .await
-        .expect("match invite");
+        .must();
         assert!(
             matches!(result, crate::config::RouteResult::Application { .. }),
             "expected an ivr application route"
@@ -2443,7 +2467,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
         let stale = routes
             .iter()
             .find(|route| route.name == "chunsun-drivers-test")
-            .expect("chunsun-drivers-test route present");
+            .must();
         assert_eq!(stale.disabled, Some(true));
         assert_eq!(stale.priority, 1001);
 
@@ -2467,7 +2491,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
         let stale = routes
             .iter_mut()
             .find(|route| route.name == "chunsun-drivers-test")
-            .expect("chunsun-drivers-test route present");
+            .must();
         stale.disabled = None; // old snapshot: route was still active
 
         let trace = match_callee_88880002(&routes).await;
@@ -2504,7 +2528,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
         };
         apply_route_metadata(&mut action, meta, None, None).await;
         assert_eq!(action.app.as_deref(), Some("voicemail"));
-        let params = action.app_params.unwrap();
+        let params = action.app_params.must();
         assert_eq!(params["extension"], "1001");
     }
 
@@ -2520,7 +2544,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
         };
         apply_route_metadata(&mut action, meta, None, None).await;
         assert_eq!(action.app.as_deref(), Some("ivr"));
-        let params = action.app_params.unwrap();
+        let params = action.app_params.must();
         assert_eq!(params["file"], "config/ivr/main.toml");
     }
 
@@ -2536,7 +2560,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
         };
         apply_route_metadata(&mut action, meta, None, None).await;
         assert_eq!(action.app.as_deref(), Some("realtime"));
-        let params = action.app_params.unwrap();
+        let params = action.app_params.must();
         assert_eq!(params["preset"], "support-bot");
 
         // An empty preset name must not produce a broken realtime action.
@@ -2611,9 +2635,9 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             }
         }"#,
         )
-        .unwrap();
+        .must();
         let cfg = sbc_config_from_metadata(&meta);
-        let rb = cfg.ringback.as_ref().expect("ringback should be parsed");
+        let rb = cfg.ringback.as_ref().must();
         assert_eq!(rb.busy, Some("/sounds/busy.wav".to_string()));
         assert_eq!(rb.reject, Some("/sounds/reject.wav".to_string()));
     }
@@ -2621,7 +2645,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
     #[test]
     fn sbc_config_ringback_absent_when_not_in_metadata() {
         let meta: serde_json::Value =
-            serde_json::from_str(r#"{"sbc": {"media_mode": "bypass"}}"#).unwrap();
+            serde_json::from_str(r#"{"sbc": {"media_mode": "bypass"}}"#).must();
         let cfg = sbc_config_from_metadata(&meta);
         assert!(
             cfg.ringback.is_none(),
@@ -2633,26 +2657,26 @@ file = "db://ivr/lf-step-ivr.generated.toml"
     async fn registration_identity_migration_preserves_existing_auth() {
         use sea_orm::{ConnectionTrait, Database, Statement, DbBackend};
         use sea_orm_migration::{MigrationTrait, SchemaManager};
-        let db = Database::connect("sqlite::memory:").await.unwrap();
-        db.execute_unprepared("CREATE TABLE rustpbx_sip_trunks (id INTEGER PRIMARY KEY, auth_username VARCHAR(160))").await.unwrap();
-        db.execute_unprepared("INSERT INTO rustpbx_sip_trunks (id, auth_username) VALUES (1, 'legacy@ims.test')").await.unwrap();
+        let db = Database::connect("sqlite::memory:").await.must();
+        db.execute_unprepared("CREATE TABLE rustpbx_sip_trunks (id INTEGER PRIMARY KEY, auth_username VARCHAR(160))").await.must();
+        db.execute_unprepared("INSERT INTO rustpbx_sip_trunks (id, auth_username) VALUES (1, 'legacy@ims.test')").await.must();
         let manager = SchemaManager::new(&db);
         let migration = crate::models::add_sip_trunk_register_username::Migration;
-        migration.up(&manager).await.unwrap();
-        migration.up(&manager).await.unwrap();
+        migration.up(&manager).await.must();
+        migration.up(&manager).await.must();
         let row = db.query_one_raw(Statement::from_string(DbBackend::Sqlite,
             "SELECT auth_username, register_username FROM rustpbx_sip_trunks WHERE id = 1"
-        )).await.unwrap().unwrap();
-        assert_eq!(row.try_get::<String>("", "auth_username").unwrap(), "legacy@ims.test");
-        assert_eq!(row.try_get::<Option<String>>("", "register_username").unwrap(), None);
+        )).await.must().must();
+        assert_eq!(row.try_get::<String>("", "auth_username").must(), "legacy@ims.test");
+        assert_eq!(row.try_get::<Option<String>>("", "register_username").must(), None);
     }
 
     #[tokio::test]
     async fn trunk_pai_is_per_trunk_and_defaults_to_disabled() {
-        let generated_dir = tempfile::tempdir().unwrap();
+        let generated_dir = tempfile::tempdir().must();
         let mut config = ProxyConfig::default();
         config.generated_dir = generated_dir.path().to_string_lossy().to_string();
-        let context = ProxyDataContext::new(Arc::new(config), None, None).await.unwrap();
+        let context = ProxyDataContext::new(Arc::new(config), None, None).await.must();
         for (name, setting) in [("default", None), ("on", Some(true)), ("off", Some(false))] {
             context.trunks.insert(name.into(), TrunkConfig {
                 dest: "sip:ims.example.com".into(),
@@ -2663,10 +2687,10 @@ file = "db://ivr/lf-step-ivr.generated.toml"
         let snapshot = context.trunks_snapshot();
         for (name, expected) in [("default", false), ("on", true), ("off", false)] {
             assert_eq!(snapshot[name].send_p_asserted_identity.unwrap_or(false), expected);
-            assert_eq!(context.get_trunk(name).unwrap().send_p_asserted_identity.unwrap_or(false), expected);
+            assert_eq!(context.get_trunk(name).must().send_p_asserted_identity.unwrap_or(false), expected);
         }
-        assert_eq!(context.trunks.get("default").unwrap().send_p_asserted_identity, None);
-        assert!(serde_json::to_value(ProxyConfig::default()).unwrap().get("send_p_asserted_identity").is_none());
+        assert_eq!(context.trunks.get("default").must().send_p_asserted_identity, None);
+        assert!(serde_json::to_value(ProxyConfig::default()).must().get("send_p_asserted_identity").is_none());
     }
 
     #[test]
@@ -2681,7 +2705,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
                 metadata,
                 ..Default::default()
             };
-            let (_, trunk) = convert_trunk(model).unwrap();
+            let (_, trunk) = convert_trunk(model).must();
             assert_eq!(trunk.send_p_asserted_identity, setting);
         }
     }
@@ -2698,7 +2722,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
                 metadata,
                 ..Default::default()
             };
-            let (_, trunk) = convert_trunk(model).unwrap();
+            let (_, trunk) = convert_trunk(model).must();
             assert_eq!(trunk.support_prack, setting);
         }
     }
@@ -2713,7 +2737,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
                 auth_username: Some("12025550123@ims.example.com".into()),
                 ..Default::default()
             };
-            let (_, trunk) = convert_trunk(model).unwrap();
+            let (_, trunk) = convert_trunk(model).must();
             assert_eq!(trunk.username.as_deref(), Some(identity.filter(|s| !s.is_empty())
                 .unwrap_or("12025550123@ims.example.com")));
             assert_eq!(trunk.auth_username.as_deref(), Some("12025550123@ims.example.com"));
@@ -2736,8 +2760,8 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             })),
             ..Default::default()
         };
-        let (_, trunk) = convert_trunk(model).expect("should convert");
-        let rb = trunk.ringback.as_ref().expect("ringback should be merged");
+        let (_, trunk) = convert_trunk(model).must();
+        let rb = trunk.ringback.as_ref().must();
         assert_eq!(rb.offline, Some("/sounds/offline.wav".to_string()));
         assert_eq!(rb.notfound, Some("/sounds/notfound.wav".to_string()));
     }
@@ -2754,7 +2778,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             metadata: Some(serde_json::json!({"sbc": {"ice_lite": true}})),
             ..Default::default()
         };
-        let (_, trunk) = convert_trunk(model).expect("should convert");
+        let (_, trunk) = convert_trunk(model).must();
         assert_eq!(trunk.ice_lite, Some(true));
 
         let model = sip_trunk::Model {
@@ -2763,7 +2787,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             sip_server: Some("sip:1.2.3.4:5060".to_string()),
             ..Default::default()
         };
-        let (_, trunk) = convert_trunk(model).expect("should convert");
+        let (_, trunk) = convert_trunk(model).must();
         assert_eq!(trunk.ice_lite, None);
     }
 
@@ -2780,7 +2804,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             metadata: Some(serde_json::json!({"sbc": {"passthrough_custom_sdp_attrs": false}})),
             ..Default::default()
         };
-        let (_, trunk) = convert_trunk(model).expect("should convert");
+        let (_, trunk) = convert_trunk(model).must();
         assert_eq!(trunk.passthrough_custom_sdp_attrs, Some(false));
 
         let model = sip_trunk::Model {
@@ -2789,7 +2813,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             sip_server: Some("sip:1.2.3.4:5060".to_string()),
             ..Default::default()
         };
-        let (_, trunk) = convert_trunk(model).expect("should convert");
+        let (_, trunk) = convert_trunk(model).must();
         assert_eq!(trunk.passthrough_custom_sdp_attrs, None);
     }
 
@@ -2812,25 +2836,25 @@ file = "db://ivr/lf-step-ivr.generated.toml"
         // Default: pass-through enabled.
         let mut hints = None;
         merge_trunk_media_hints(&mut hints, &enabled);
-        assert_eq!(hints.as_ref().unwrap().passthrough_custom_sdp_attrs, Some(true));
+        assert_eq!(hints.as_ref().must().passthrough_custom_sdp_attrs, Some(true));
 
         // Source disabled + destination enabled → disabled.
         let mut hints = None;
         merge_trunk_media_hints(&mut hints, &disabled);
         merge_trunk_media_hints(&mut hints, &enabled);
-        assert_eq!(hints.as_ref().unwrap().passthrough_custom_sdp_attrs, Some(false));
+        assert_eq!(hints.as_ref().must().passthrough_custom_sdp_attrs, Some(false));
 
         // Source enabled + destination disabled → disabled.
         let mut hints = None;
         merge_trunk_media_hints(&mut hints, &enabled);
         merge_trunk_media_hints(&mut hints, &disabled);
-        assert_eq!(hints.as_ref().unwrap().passthrough_custom_sdp_attrs, Some(false));
+        assert_eq!(hints.as_ref().must().passthrough_custom_sdp_attrs, Some(false));
 
         // Both enabled → enabled.
         let mut hints = None;
         merge_trunk_media_hints(&mut hints, &enabled);
         merge_trunk_media_hints(&mut hints, &enabled);
-        assert_eq!(hints.as_ref().unwrap().passthrough_custom_sdp_attrs, Some(true));
+        assert_eq!(hints.as_ref().must().passthrough_custom_sdp_attrs, Some(true));
     }
 
     #[test]
@@ -2842,7 +2866,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             outbound_proxy: Some("sbc.carrier.example:5060".to_string()),
             ..Default::default()
         };
-        let (_, trunk) = convert_trunk(model).expect("should convert");
+        let (_, trunk) = convert_trunk(model).must();
         assert_eq!(trunk.dest, "sip:registrar.carrier.example");
         assert_eq!(trunk.outbound_proxy.as_deref(), Some("sbc.carrier.example:5060"));
 
@@ -2853,7 +2877,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             outbound_proxy: Some("sbc.carrier.example".to_string()),
             ..Default::default()
         };
-        let (_, trunk) = convert_trunk(model).expect("should convert");
+        let (_, trunk) = convert_trunk(model).must();
         assert_eq!(trunk.dest, "sbc.carrier.example");
         assert_eq!(trunk.outbound_proxy, None);
     }
@@ -2871,14 +2895,14 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             }})),
             ..Default::default()
         };
-        let (_, trunk) = convert_trunk(model).expect("should convert");
-        let policy = trunk.retry_policy.as_ref().expect("policy should be merged");
+        let (_, trunk) = convert_trunk(model).must();
+        let policy = trunk.retry_policy.as_ref().must();
         assert_eq!(policy.status_codes, vec![408, 503]);
         assert_eq!(trunk.max_ring_time, Some(20));
         assert_eq!(trunk.ice_lite, Some(true));
 
-        let encoded = toml::to_string(&trunk).expect("serialize trunk config");
-        let decoded: TrunkConfig = toml::from_str(&encoded).expect("read trunk config");
+        let encoded = toml::to_string(&trunk).must();
+        let decoded: TrunkConfig = toml::from_str(&encoded).must();
         assert_eq!(decoded.retry_policy, trunk.retry_policy);
         assert!(sbc_config_from_metadata(&serde_json::json!({})).retry_policy.is_none());
         assert!(sbc_config_from_metadata(&serde_json::json!({"sbc": {
@@ -2901,7 +2925,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             })),
             ..Default::default()
         };
-        let (_, trunk) = convert_trunk(model).expect("should convert");
+        let (_, trunk) = convert_trunk(model).must();
         assert_eq!(
             trunk.session_id_header.as_deref(),
             Some("X-GSession-ID")
@@ -2917,7 +2941,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             metadata: None,
             ..Default::default()
         };
-        let (_, trunk) = convert_trunk(model).expect("should convert");
+        let (_, trunk) = convert_trunk(model).must();
         assert!(trunk.ringback.is_none(), "no metadata → no ringback");
     }
 
@@ -2933,7 +2957,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
         };
         let limit = |secs| {
             convert_trunk(model(secs))
-                .expect("should convert")
+                .must()
                 .1
                 .max_call_duration
         };
@@ -2952,38 +2976,38 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             metadata: Some(serde_json::json!({"sbc": {"nat_fix": false}})),
             ..Default::default()
         };
-        let (_, trunk) = convert_trunk(model).unwrap();
+        let (_, trunk) = convert_trunk(model).must();
         assert_eq!(trunk.nat_fix, Some(false));
     }
 
     #[test]
     fn dest_to_ipnet_bare_ip() {
         let net = ProxyDataContext::dest_to_ipnet("192.168.1.1");
-        assert_eq!(net, Some("192.168.1.1/32".parse().unwrap()));
+        assert_eq!(net, Some("192.168.1.1/32".parse().must()));
     }
 
     #[test]
     fn dest_to_ipnet_ip_with_port() {
         let net = ProxyDataContext::dest_to_ipnet("198.51.100.210:7731");
-        assert_eq!(net, Some("198.51.100.210/32".parse().unwrap()));
+        assert_eq!(net, Some("198.51.100.210/32".parse().must()));
     }
 
     #[test]
     fn dest_to_ipnet_cidr() {
         let net = ProxyDataContext::dest_to_ipnet("10.0.0.0/24");
-        assert_eq!(net, Some("10.0.0.0/24".parse().unwrap()));
+        assert_eq!(net, Some("10.0.0.0/24".parse().must()));
     }
 
     #[test]
     fn dest_to_ipnet_sip_prefix() {
         let net = ProxyDataContext::dest_to_ipnet("sip:192.168.1.1");
-        assert_eq!(net, Some("192.168.1.1/32".parse().unwrap()));
+        assert_eq!(net, Some("192.168.1.1/32".parse().must()));
     }
 
     #[test]
     fn dest_to_ipnet_sip_with_port() {
         let net = ProxyDataContext::dest_to_ipnet("sip:198.51.100.210:7731");
-        assert_eq!(net, Some("198.51.100.210/32".parse().unwrap()));
+        assert_eq!(net, Some("198.51.100.210/32".parse().must()));
     }
 
     #[test]
@@ -2991,7 +3015,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
         for value in ["sips:198.51.100.210:5061", "SIPS:198.51.100.210:5061"] {
             assert_eq!(
                 ProxyDataContext::dest_to_ipnet(value),
-                Some("198.51.100.210/32".parse().unwrap())
+                Some("198.51.100.210/32".parse().must())
             );
         }
     }
@@ -3017,13 +3041,13 @@ file = "db://ivr/lf-step-ivr.generated.toml"
     #[test]
     fn dest_to_ipnet_ipv6() {
         let net = ProxyDataContext::dest_to_ipnet("[::1]:5060");
-        assert_eq!(net, Some("::1/128".parse().unwrap()));
+        assert_eq!(net, Some("::1/128".parse().must()));
     }
 
     #[test]
     fn dest_to_ipnet_sip_ipv6() {
         let net = ProxyDataContext::dest_to_ipnet("sip:[::1]:5060");
-        assert_eq!(net, Some("::1/128".parse().unwrap()));
+        assert_eq!(net, Some("::1/128".parse().must()));
     }
 
     // ── resolve_ivr_file in DB mode ──────────────────────────────────────────
@@ -3031,7 +3055,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
     #[tokio::test]
     async fn resolve_ivr_file_db_mode_returns_db_uri() {
         // Setup DB with required tables
-        let db = Database::connect("sqlite::memory:").await.unwrap();
+        let db = Database::connect("sqlite::memory:").await.must();
         {
             use sea_orm::Schema;
             use sea_orm::{ConnectionTrait, sea_query::SqliteQueryBuilder};
@@ -3039,17 +3063,17 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             // config_entries table is needed for config store
             let stmt = schema.create_table_from_entity(crate::models::config_entry::Entity);
             let sql = stmt.to_string(SqliteQueryBuilder);
-            db.execute_unprepared(&sql).await.unwrap();
+            db.execute_unprepared(&sql).await.must();
             db.execute_unprepared(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_config_entries_category_name \
                  ON config_entries (category, entry_name)",
             )
             .await
-            .unwrap();
+            .must();
             // sip_trunks table is needed by ProxyDataContext::new -> reload_trunks
             let stmt = schema.create_table_from_entity(crate::models::sip_trunk::Entity);
             let sql = stmt.to_string(SqliteQueryBuilder);
-            db.execute_unprepared(&sql).await.unwrap();
+            db.execute_unprepared(&sql).await.must();
         }
         let store = GeneratedConfigStore::Database { db: db.clone(), cipher: None };
 
@@ -3057,10 +3081,10 @@ file = "db://ivr/lf-step-ivr.generated.toml"
         store
             .write("ivr", "my-ivr.generated.toml", "content")
             .await
-            .unwrap();
+            .must();
 
         // Create ProxyDataContext with generated_db = true
-        let generated_dir = tempfile::tempdir().unwrap();
+        let generated_dir = tempfile::tempdir().must();
         let mut config = ProxyConfig::default();
         config.generated_db = true;
         config.acl_rules = None;
@@ -3068,7 +3092,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
 
         let context = ProxyDataContext::new(Arc::new(config), Some(db), None)
             .await
-            .unwrap();
+            .must();
 
         let uri = context.resolve_ivr_file("my-ivr").await;
         assert_eq!(uri, "db://ivr/my-ivr.generated.toml");
@@ -3076,7 +3100,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
 
     #[tokio::test]
     async fn resolve_ivr_file_db_mode_nonexistent_returns_name() {
-        let db = Database::connect("sqlite::memory:").await.unwrap();
+        let db = Database::connect("sqlite::memory:").await.must();
         {
             use sea_orm::Schema;
             use sea_orm::{ConnectionTrait, sea_query::SqliteQueryBuilder};
@@ -3084,19 +3108,19 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             // config_entries and sip_trunks tables are needed for ProxyDataContext
             let stmt = schema.create_table_from_entity(crate::models::config_entry::Entity);
             let sql = stmt.to_string(SqliteQueryBuilder);
-            db.execute_unprepared(&sql).await.unwrap();
+            db.execute_unprepared(&sql).await.must();
             db.execute_unprepared(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_config_entries_category_name \
                  ON config_entries (category, entry_name)",
             )
             .await
-            .unwrap();
+            .must();
             let stmt = schema.create_table_from_entity(crate::models::sip_trunk::Entity);
             let sql = stmt.to_string(SqliteQueryBuilder);
-            db.execute_unprepared(&sql).await.unwrap();
+            db.execute_unprepared(&sql).await.must();
         }
 
-        let generated_dir = tempfile::tempdir().unwrap();
+        let generated_dir = tempfile::tempdir().must();
         let mut config = ProxyConfig::default();
         config.generated_db = true;
         config.acl_rules = None;
@@ -3104,7 +3128,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
 
         let context = ProxyDataContext::new(Arc::new(config), Some(db), None)
             .await
-            .unwrap();
+            .must();
 
         let uri = context.resolve_ivr_file("nonexistent-ivr").await;
         // When not found, resolve_ivr_file returns the ivr_name itself as fallback
@@ -3113,7 +3137,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
 
     #[tokio::test]
     async fn resolve_ivr_file_db_mode_respects_non_generated_file() {
-        let db = Database::connect("sqlite::memory:").await.unwrap();
+        let db = Database::connect("sqlite::memory:").await.must();
         {
             use sea_orm::Schema;
             use sea_orm::{ConnectionTrait, sea_query::SqliteQueryBuilder};
@@ -3121,16 +3145,16 @@ file = "db://ivr/lf-step-ivr.generated.toml"
             // config_entries and sip_trunks tables are needed for ProxyDataContext
             let stmt = schema.create_table_from_entity(crate::models::config_entry::Entity);
             let sql = stmt.to_string(SqliteQueryBuilder);
-            db.execute_unprepared(&sql).await.unwrap();
+            db.execute_unprepared(&sql).await.must();
             db.execute_unprepared(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_config_entries_category_name \
                  ON config_entries (category, entry_name)",
             )
             .await
-            .unwrap();
+            .must();
             let stmt = schema.create_table_from_entity(crate::models::sip_trunk::Entity);
             let sql = stmt.to_string(SqliteQueryBuilder);
-            db.execute_unprepared(&sql).await.unwrap();
+            db.execute_unprepared(&sql).await.must();
         }
         let store = GeneratedConfigStore::Database { db: db.clone(), cipher: None };
 
@@ -3138,9 +3162,9 @@ file = "db://ivr/lf-step-ivr.generated.toml"
         store
             .write("ivr", "my-ivr.toml", "handwritten content")
             .await
-            .unwrap();
+            .must();
 
-        let generated_dir = tempfile::tempdir().unwrap();
+        let generated_dir = tempfile::tempdir().must();
         let mut config = ProxyConfig::default();
         config.generated_db = true;
         config.acl_rules = None;
@@ -3148,7 +3172,7 @@ file = "db://ivr/lf-step-ivr.generated.toml"
 
         let context = ProxyDataContext::new(Arc::new(config), Some(db), None)
             .await
-            .unwrap();
+            .must();
 
         // Should prefer .toml when no .generated.toml exists
         let uri = context.resolve_ivr_file("my-ivr").await;
@@ -3158,6 +3182,28 @@ file = "db://ivr/lf-step-ivr.generated.toml"
 
 #[cfg(test)]
 mod credential_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use rustpbx_crypto::FieldCipher;
     use sea_orm::{ActiveModelTrait, ActiveValue::Set, Database};
@@ -3210,9 +3256,9 @@ mod credential_tests {
     }
 
     async fn trunk_db() -> DatabaseConnection {
-        let db = Database::connect("sqlite::memory:").await.expect("connect");
+        let db = Database::connect("sqlite::memory:").await.must();
         let manager = SchemaManager::new(&db);
-        sip_trunk::Migration.up(&manager).await.expect("migrate");
+        sip_trunk::Migration.up(&manager).await.must();
         db
     }
 
@@ -3226,7 +3272,7 @@ mod credential_tests {
         }
         .insert(db)
         .await
-        .expect("insert trunk");
+        .must();
     }
 
     #[tokio::test]
@@ -3236,17 +3282,17 @@ mod credential_tests {
         let encoded = FakeCredCipher
             .encode_many(&["reg-user", "reg-secret"])
             .await
-            .unwrap();
+            .must();
         insert_trunk(&db, "cred-trunk", &encoded[0], &encoded[1]).await;
         // Row B: legacy plaintext (pre-cipher) — dual-read.
         insert_trunk(&db, "legacy-trunk", "legacy-user", "legacy-secret").await;
 
         // Raw row A stays enveloped at rest.
-        let raw = sip_trunk::Entity::find().all(&db).await.unwrap();
-        let a = raw.iter().find(|t| t.name == "cred-trunk").unwrap();
+        let raw = sip_trunk::Entity::find().all(&db).await.must();
+        let a = raw.iter().find(|t| t.name == "cred-trunk").must();
         assert_eq!(a.auth_password.as_deref(), Some("e1.cred.reg-secret"));
 
-        let generated_dir = tempfile::tempdir().unwrap();
+        let generated_dir = tempfile::tempdir().must();
         let mut config = ProxyConfig::default();
         config.acl_rules = None;
         config.generated_dir = generated_dir.path().to_string_lossy().to_string();
@@ -3256,18 +3302,18 @@ mod credential_tests {
             Some(Arc::new(FakeCredCipher) as Arc<dyn rustpbx_crypto::FieldCipher>),
         )
         .await
-        .unwrap();
+        .must();
         let trunks = context.trunks_snapshot();
         assert_eq!(
-            trunks.get("cred-trunk").unwrap().password.as_deref(),
+            trunks.get("cred-trunk").must().password.as_deref(),
             Some("reg-secret")
         );
         assert_eq!(
-            trunks.get("cred-trunk").unwrap().username.as_deref(),
+            trunks.get("cred-trunk").must().username.as_deref(),
             Some("reg-user")
         );
         assert_eq!(
-            trunks.get("legacy-trunk").unwrap().password.as_deref(),
+            trunks.get("legacy-trunk").must().password.as_deref(),
             Some("legacy-secret")
         );
     }
@@ -3281,7 +3327,7 @@ mod credential_tests {
         // Legacy plaintext row must still load.
         insert_trunk(&db, "live-trunk", "plain-user", "plain-secret").await;
 
-        let generated_dir = tempfile::tempdir().unwrap();
+        let generated_dir = tempfile::tempdir().must();
         let mut config = ProxyConfig::default();
         config.acl_rules = None;
         config.generated_dir = generated_dir.path().to_string_lossy().to_string();
@@ -3291,7 +3337,7 @@ mod credential_tests {
             Some(Arc::new(BrokenCredCipher) as Arc<dyn rustpbx_crypto::FieldCipher>),
         )
         .await
-        .unwrap();
+        .must();
         let trunks = context.trunks_snapshot();
         // Fail-closed: the dead trunk is skipped entirely (registration with
         // a garbage credential would fail anyway), the plaintext trunk loads.

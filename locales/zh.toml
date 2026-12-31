@@ -66,6 +66,7 @@ addons = "插件"
 notifications = "通知"
 settings = "设置"
 account_security = "账户安全"
+tenants = "租户"
 
 [auth]
 login = "登录"

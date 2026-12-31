@@ -1630,6 +1630,28 @@ impl MediaNegotiator {
 
 #[cfg(test)]
 pub(crate) mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     pub(crate) fn test_video_codecs() -> Vec<rustrtc::config::VideoCapability> {
@@ -1703,7 +1725,7 @@ a=rtcp-fb:104 nack\r\n";
             generated_offer,
             &source_caps,
         )
-        .unwrap();
+        .must();
 
         assert!(rewritten.contains("m=video 9 UDP/TLS/RTP/SAVPF 96 97\r\n"));
         assert!(rewritten.contains("a=rtpmap:96 H264/90000\r\n"));
@@ -1736,7 +1758,7 @@ a=fmtp:96 packetization-mode=1;profile-level-id=42e01f\r\n";
             generated_answer,
             &source_caps,
         )
-        .unwrap();
+        .must();
 
         assert!(answer.contains("m=video 4000 UDP/TLS/RTP/SAVPF 97\r\n"));
         assert!(answer.contains("a=rtpmap:97 H264/90000\r\n"));
@@ -1759,20 +1781,20 @@ a=extmap:5 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extension
         let mut caps = [video_cap(
             97, "H264", Some("profile-level-id=42801F"), &["nack pli", "ccm tmmbr"],
         )];
-        let offer = MediaNegotiator::rewrite_video_capabilities(SdpType::Offer, sdp, &caps).unwrap();
+        let offer = MediaNegotiator::rewrite_video_capabilities(SdpType::Offer, sdp, &caps).must();
         assert!(offer.contains("a=rtcp-fb:97 transport-cc\r\n"));
         assert!(offer.contains("a=rtcp-fb:97 nack pli\r\n"));
         assert!(!offer.contains("ccm tmmbr"));
 
-        let answer = MediaNegotiator::rewrite_video_capabilities(SdpType::Answer, sdp, &caps).unwrap();
+        let answer = MediaNegotiator::rewrite_video_capabilities(SdpType::Answer, sdp, &caps).must();
         assert!(!answer.contains("a=rtcp-fb:97 transport-cc"));
 
         caps[0].rtcp_fbs.push("transport-cc".into());
-        let answer = MediaNegotiator::rewrite_video_capabilities(SdpType::Answer, sdp, &caps).unwrap();
+        let answer = MediaNegotiator::rewrite_video_capabilities(SdpType::Answer, sdp, &caps).must();
         assert!(answer.contains("a=rtcp-fb:97 transport-cc\r\n"));
 
-        let sip = sdp.split("a=extmap:").next().unwrap().replace("UDP/TLS/RTP/SAVPF", "RTP/AVP");
-        let offer = MediaNegotiator::rewrite_video_capabilities(SdpType::Offer, &sip, &caps).unwrap();
+        let sip = sdp.split("a=extmap:").next().must().replace("UDP/TLS/RTP/SAVPF", "RTP/AVP");
+        let offer = MediaNegotiator::rewrite_video_capabilities(SdpType::Offer, &sip, &caps).must();
         assert!(!offer.contains("transport-cc"));
         assert!(!offer.contains("ccm tmmbr"));
         assert!(offer.contains("a=rtcp-fb:97 nack pli\r\n"));
@@ -1817,7 +1839,7 @@ m=video 5000 RTP/AVP 110 111\r\n\
 a=rtpmap:110 H264/90000\r\n\
 a=rtpmap:111 rtx/90000\r\n\
 a=fmtp:111 apt=110\r\n";
-        let peer_offer_desc = SessionDescription::parse(SdpType::Offer, peer_offer).unwrap();
+        let peer_offer_desc = SessionDescription::parse(SdpType::Offer, peer_offer).must();
         let mutually_accepted = MediaNegotiator::accepted_video_capabilities(
             &offered, peer_offer, Some(&peer_offer_desc),
         );
@@ -1846,7 +1868,7 @@ a=ssrc:123 cname:video\r\n\
 a=ssrc:456 cname:video\r\n";
         let answer = MediaNegotiator::rewrite_video_capabilities(
             SdpType::Answer, draft, &accepted_primary,
-        ).unwrap();
+        ).must();
         assert!(answer.contains("m=video 5002 RTP/AVP 102\r\n"));
         assert!(answer.contains("a=ssrc:123 cname:video"));
         assert!(answer.contains("a=rtcp-fb:102 nack\r\n"));
@@ -1859,7 +1881,7 @@ a=ssrc:456 cname:video\r\n";
 
         let answer = MediaNegotiator::rewrite_video_capabilities(
             SdpType::Answer, draft, &mutually_accepted,
-        ).unwrap();
+        ).must();
         assert!(answer.contains("m=video 5002 RTP/AVP 102 103\r\n"));
         assert!(answer.contains("a=ssrc-group:FID 123 456"));
         assert!(answer.contains("a=fmtp:103 apt=102"));
@@ -1883,7 +1905,7 @@ a=rtpmap:97 H264/90000\r\n\
 a=fmtp:97 profile-level-id=42e01f;packetization-mode=1\r\n\
 a=rtpmap:121 rtx/90000\r\n\
 a=fmtp:121 apt=97\r\n";
-        let callee_offer = SessionDescription::parse(SdpType::Offer, callee_sdp).unwrap();
+        let callee_offer = SessionDescription::parse(SdpType::Offer, callee_sdp).must();
         let accepted = MediaNegotiator::accepted_video_capabilities(
             &offered,
             callee_sdp,
@@ -1907,7 +1929,7 @@ a=rtpmap:121 rtx/90000\r\n\
 a=fmtp:121 apt=97\r\n\
 a=rtpmap:98 H264/90000\r\n\
 a=fmtp:98 profile-level-id=42e01f;packetization-mode=1\r\n";
-        let both_offer = SessionDescription::parse(SdpType::Offer, both_sdp).unwrap();
+        let both_offer = SessionDescription::parse(SdpType::Offer, both_sdp).must();
         let both_accepted = MediaNegotiator::accepted_video_capabilities(
             &offered,
             both_sdp,
@@ -1964,7 +1986,7 @@ a=rtpmap:98 H264/90000\r\n\
 a=fmtp:98 profile-level-id=42e01f;packetization-mode=1\r\n\
 a=rtpmap:121 rtx/90000\r\n\
 a=fmtp:121 apt=98\r\n";
-        let remapped_offer = SessionDescription::parse(SdpType::Offer, remapped_offer_sdp).unwrap();
+        let remapped_offer = SessionDescription::parse(SdpType::Offer, remapped_offer_sdp).must();
         let selective = MediaNegotiator::accepted_video_capabilities(
             &both_rtx_offered,
             selective_answer_sdp,
@@ -2094,7 +2116,7 @@ a=rtpmap:96 H264/90000\r\n";
             bundle_only_sdp,
             &caps,
         )
-        .unwrap();
+        .must();
         assert!(active.contains("m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"));
         assert!(!active.contains("a=bundle-only"));
         assert!(active.contains("a=group:BUNDLE 0 1\r\n"));
@@ -2105,7 +2127,7 @@ a=rtpmap:96 H264/90000\r\n";
             bundle_only_sdp,
             &caps,
         )
-        .unwrap();
+        .must();
         assert!(offer.contains("m=video 0 UDP/TLS/RTP/SAVPF 96\r\n"));
         assert!(offer.contains("a=bundle-only\r\n"));
 
@@ -2124,8 +2146,8 @@ a=rtpmap:96 H264/90000\r\n";
             unbundled_sip,
             &caps,
         )
-        .unwrap();
-        let video_part = unbundled.split("m=video ").nth(1).unwrap();
+        .must();
+        let video_part = unbundled.split("m=video ").nth(1).must();
         assert!(!video_part.contains("a=rtcp-mux"));
 
         let rejected = MediaNegotiator::rewrite_video_capabilities(
@@ -2133,7 +2155,7 @@ a=rtpmap:96 H264/90000\r\n";
             bundle_only_sdp,
             &[],
         )
-        .unwrap();
+        .must();
         assert!(rejected.contains("m=video 0 UDP/TLS/RTP/SAVPF"));
         assert!(!rejected.contains("a=bundle-only"));
         assert!(rejected.contains("a=group:BUNDLE 0\r\n"));
@@ -2160,7 +2182,7 @@ a=rtpmap:96 VP8/90000\r\n";
             generated_offer,
             &source_caps,
         )
-        .expect("video offer rewrite");
+        .must();
 
         assert!(offer.contains("m=audio 4000 RTP/AVP 96\r\n"));
         assert!(offer.contains("m=video 4002 RTP/AVP 96 97\r\n"));
@@ -2169,7 +2191,7 @@ a=rtpmap:96 VP8/90000\r\n";
 
         let mut bundle_caps = source_caps;
         MediaNegotiator::remap_bundle_video_payload_types(&mut bundle_caps, [96])
-            .expect("BUNDLE video payload remap");
+            .must();
         assert_eq!(bundle_caps[0].payload_type, 97);
         assert_eq!(bundle_caps[1].payload_type, 98);
     }
@@ -2205,7 +2227,7 @@ a=rtcp-fb:102 nack\r\n";
             generated_offer,
             &caps,
         )
-        .expect("video offer rewrite");
+        .must();
 
         assert!(
             offer.contains("m=video 9 "),
@@ -2214,7 +2236,7 @@ a=rtcp-fb:102 nack\r\n";
         let video_section = offer
             .split("m=video ")
             .nth(1)
-            .expect("video section present");
+            .must();
         assert!(
             video_section.contains("a=rtcp-mux\r\n"),
             "BUNDLE-grouped video m-line must carry a=rtcp-mux, got: {offer}"
@@ -2240,7 +2262,7 @@ a=rtpmap:96 VP8/90000\r\n";
             generated_offer,
             &caps,
         )
-        .expect("video offer rewrite");
+        .must();
 
         assert!(
             offer.contains("m=video 0 RTP/AVP"),
@@ -2276,7 +2298,7 @@ a=rtcp-mux\r\n";
             generated_offer,
             &caps,
         )
-        .expect("video offer rewrite");
+        .must();
 
         assert!(
             offer.contains("m=video 9 UDP/TLS/RTP/SAVPF 102 103\r\n"),
@@ -2295,7 +2317,7 @@ a=rtcp-mux\r\n";
         // → rtx must be re-seated; the primary itself never moves.
         let mut caps = vec![video_cap_with_rtx(96, 99, "H264", None, &[])];
         MediaNegotiator::remap_bundle_video_payload_types(&mut caps, [99u8])
-            .expect("remap");
+            .must();
         assert_eq!(caps[0].payload_type, 96, "primary not colliding stays");
         assert_ne!(
             caps[0].rtx_payload_type,
@@ -2321,7 +2343,7 @@ a=rtcp-mux\r\n";
             video_cap_with_rtx(97, 96, "VP8", None, &[]),
         ];
         MediaNegotiator::remap_bundle_video_payload_types(&mut caps, [96u8])
-            .expect("remap");
+            .must();
         let pts: Vec<u8> = caps
             .iter()
             .flat_map(|cap| [Some(cap.payload_type), cap.rtx_payload_type])
@@ -2473,7 +2495,7 @@ a=rtpmap:96 VP8/90000\r\n";
         }];
         let matched = MediaNegotiator::find_common_video_codec(&a, &b);
         assert!(matched.is_some());
-        let (ca, cb) = matched.unwrap();
+        let (ca, cb) = matched.must();
         assert_eq!(ca.name, "H264");
         assert_eq!(ca.payload_type, 96);
         assert_eq!(cb.name, "h264");
@@ -2521,7 +2543,7 @@ a=rtpmap:96 VP8/90000\r\n";
         }];
 
         let matched =
-            MediaNegotiator::find_common_video_codec(&a, &b).expect("VP8 must be relay-compatible");
+            MediaNegotiator::find_common_video_codec(&a, &b).must();
         assert_eq!(matched.0.payload_type, 96);
         assert_eq!(matched.1.payload_type, 110);
     }
@@ -2590,7 +2612,7 @@ a=rtpmap:96 VP8/90000\r\n";
             m=video 4001 RTP/AVP 96\r\n\
             a=rtpmap:96 H264/90000\r\n\
             a=sendrecv\r\n";
-        let stripped = MediaNegotiator::strip_video_from_sdp(sdp).expect("parses");
+        let stripped = MediaNegotiator::strip_video_from_sdp(sdp).must();
         assert!(
             stripped.contains("m=video 0 "),
             "video port must be 0:\n{stripped}"
@@ -2620,12 +2642,12 @@ a=rtpmap:96 VP8/90000\r\n";
             a=rtpmap:8 PCMA/8000\r\n\
             a=rtpmap:101 telephone-event/8000\r\n";
 
-        let desc = SessionDescription::parse(SdpType::Offer, sdp).unwrap();
+        let desc = SessionDescription::parse(SdpType::Offer, sdp).must();
         let section = desc
             .media_sections
             .iter()
             .find(|m| m.kind == MediaKind::Audio)
-            .unwrap();
+            .must();
 
         let rtp_map = MediaNegotiator::parse_rtp_map_from_section(section);
 
@@ -2716,12 +2738,12 @@ a=rtpmap:96 VP8/90000\r\n";
             m=audio 10000 RTP/AVP 0 8 101\r\n\
             a=rtpmap:101 telephone-event/8000\r\n";
 
-        let desc = SessionDescription::parse(SdpType::Offer, sdp).unwrap();
+        let desc = SessionDescription::parse(SdpType::Offer, sdp).must();
         let section = desc
             .media_sections
             .iter()
             .find(|m| m.kind == MediaKind::Audio)
-            .unwrap();
+            .must();
         let rtp_map = MediaNegotiator::parse_rtp_map_from_section(section);
 
         // Should find PCMU (0) and PCMA (8) even without rtpmap
@@ -2748,12 +2770,12 @@ a=rtpmap:96 VP8/90000\r\n";
             t=0 0\r\n\
             m=audio 10000 RTP/AVP 96\r\n"; // 96 without rtpmap
 
-        let desc = SessionDescription::parse(SdpType::Offer, sdp).unwrap();
+        let desc = SessionDescription::parse(SdpType::Offer, sdp).must();
         let section = desc
             .media_sections
             .iter()
             .find(|m| m.kind == MediaKind::Audio)
-            .unwrap();
+            .must();
         let rtp_map = MediaNegotiator::parse_rtp_map_from_section(section);
 
         // This expects the permissive behavior we are about to implement
@@ -2775,12 +2797,12 @@ a=rtpmap:96 VP8/90000\r\n";
             t=0 0\r\n\
             m=audio 10000 RTP/AVP 111\r\n"; // 111 without rtpmap
 
-        let desc = SessionDescription::parse(SdpType::Offer, sdp).unwrap();
+        let desc = SessionDescription::parse(SdpType::Offer, sdp).must();
         let section = desc
             .media_sections
             .iter()
             .find(|m| m.kind == MediaKind::Audio)
-            .unwrap();
+            .must();
         let rtp_map = MediaNegotiator::parse_rtp_map_from_section(section);
 
         assert!(
@@ -2828,7 +2850,7 @@ a=rtpmap:96 VP8/90000\r\n";
         let g722_info = codecs.audio.iter().find(|c| c.codec == CodecType::G722);
         assert!(g722_info.is_some(), "G722 should be parsed");
 
-        let g722_info = g722_info.unwrap();
+        let g722_info = g722_info.must();
         assert_eq!(
             g722_info.clock_rate, 16000,
             "G722 clock rate should now follow the SDP value as offered"
@@ -2839,7 +2861,7 @@ a=rtpmap:96 VP8/90000\r\n";
         // Verify other codecs are not affected
         let g729_info = codecs.audio.iter().find(|c| c.codec == CodecType::G729);
         assert!(g729_info.is_some());
-        assert_eq!(g729_info.unwrap().clock_rate, 8000);
+        assert_eq!(g729_info.must().clock_rate, 8000);
     }
 
     // ── Bridge codec list tests ──────────────────────────────────
@@ -3049,7 +3071,7 @@ a=rtpmap:101 telephone-event/8000\r\n";
         let caller_pcmu = caller_side
             .iter()
             .find(|c| c.codec == CodecType::PCMU)
-            .unwrap();
+            .must();
         assert_eq!(
             caller_pcmu.payload_type, 0,
             "Caller side should preserve caller PT 0"
@@ -3058,7 +3080,7 @@ a=rtpmap:101 telephone-event/8000\r\n";
         let callee_pcmu = callee_side
             .iter()
             .find(|c| c.codec == CodecType::PCMU)
-            .unwrap();
+            .must();
         assert_eq!(
             callee_pcmu.payload_type, 0,
             "Callee side should preserve caller PT 0"
@@ -3412,10 +3434,10 @@ a=rtpmap:101 telephone-event/8000\r\n";
         };
 
         assert_eq!(
-            with_fmtp.to_audio_capability().unwrap().fmtp.as_deref(),
+            with_fmtp.to_audio_capability().must().fmtp.as_deref(),
             Some("useinbandfec=1")
         );
-        assert_eq!(without_fmtp.to_audio_capability().unwrap().fmtp, None);
+        assert_eq!(without_fmtp.to_audio_capability().must().fmtp, None);
     }
 
     /// PSTN caller offers AMR/EVS codecs at dynamic PTs 96/111.
@@ -3687,7 +3709,7 @@ a=rtpmap:8 PCMA/8000\r\n";
         );
 
         let rewritten = MediaNegotiator::rewrite_sdp_codec_list(caller_sdp, &new_codecs)
-            .expect("rewrite must succeed");
+            .must();
 
         // Connection info preserved
         assert!(
@@ -3707,8 +3729,8 @@ a=rtpmap:8 PCMA/8000\r\n";
 
         // PCMA (8) and PCMU (0) survive; the m-line keeps the caller's offer
         // order (PCMU before PCMA) since G722(9) was filtered out.
-        let m_line_pos = rewritten.find("m=audio").unwrap();
-        let m_line_end = rewritten[m_line_pos..].find("\r\n").unwrap() + m_line_pos;
+        let m_line_pos = rewritten.find("m=audio").must();
+        let m_line_end = rewritten[m_line_pos..].find("\r\n").must() + m_line_pos;
         let m_line = &rewritten[m_line_pos..m_line_end];
         let pos_0 = m_line
             .find(" 0 ")
@@ -3742,7 +3764,7 @@ a=fmtp:101 0-15\r\n";
             &[CodecType::Opus, CodecType::G729],
         );
         let rewritten = MediaNegotiator::rewrite_sdp_codec_list(caller_sdp, &selected)
-            .expect("rewrite must succeed");
+            .must();
 
         assert!(rewritten.contains("a=fmtp:96 useinbandfec=1\r\n"));
         assert!(rewritten.contains("a=fmtp:18 annexb=no\r\n"));
@@ -3763,7 +3785,7 @@ a=rtpmap:96 opus/48000/2\r\n";
 
         let selected = MediaNegotiator::build_codec_list_from_offer(caller_sdp, &[CodecType::Opus]);
         let rewritten = MediaNegotiator::rewrite_sdp_codec_list(caller_sdp, &selected)
-            .expect("rewrite must succeed");
+            .must();
 
         assert!(rewritten.contains("a=rtpmap:96 opus/48000/2\r\n"));
         assert!(!rewritten.contains("a=fmtp:96 "));
@@ -3785,7 +3807,7 @@ a=rtpmap:0 PCMU/8000\r\n";
         );
 
         let rewritten = MediaNegotiator::rewrite_sdp_codec_list(caller_sdp, &new_codecs)
-            .expect("rewrite must succeed");
+            .must();
 
         assert!(rewritten.contains("a=rtpmap:101 telephone-event/8000"));
         assert!(rewritten.contains("a=rtpmap:102 telephone-event/48000"));
@@ -3842,7 +3864,7 @@ a=rtpmap:0 PCMU/8000\r\n";
 
         let profile = MediaNegotiator::extract_leg_profile(sdp);
         assert!(profile.audio.is_some());
-        let audio = profile.audio.unwrap();
+        let audio = profile.audio.must();
         assert_eq!(audio.codec, CodecType::G722);
         assert_eq!(audio.payload_type, 9);
         assert!(profile.dtmf.is_some());
@@ -3862,7 +3884,7 @@ a=rtpmap:0 PCMU/8000\r\n";
 
         let profile = MediaNegotiator::extract_leg_profile(sdp);
         assert!(profile.audio.is_some());
-        let audio = profile.audio.unwrap();
+        let audio = profile.audio.must();
         assert_eq!(
             audio.codec,
             CodecType::G729,
@@ -3886,7 +3908,7 @@ a=rtpmap:0 PCMU/8000\r\n";
             caller_sdp,
             &[CodecType::G722, CodecType::PCMU, CodecType::TelephoneEvent],
         );
-        let g722 = codecs.iter().find(|c| c.codec == CodecType::G722).unwrap();
+        let g722 = codecs.iter().find(|c| c.codec == CodecType::G722).must();
         assert_eq!(g722.payload_type, 9, "G722 PT must preserve caller's PT 9");
     }
 
@@ -3905,7 +3927,7 @@ a=rtpmap:0 PCMU/8000\r\n";
             caller_sdp,
             &[CodecType::G729, CodecType::PCMU, CodecType::TelephoneEvent],
         );
-        let g729 = codecs.iter().find(|c| c.codec == CodecType::G729).unwrap();
+        let g729 = codecs.iter().find(|c| c.codec == CodecType::G729).must();
         assert_eq!(
             g729.payload_type, 18,
             "G729 PT must preserve caller's PT 18"
@@ -3978,7 +4000,7 @@ a=rtpmap:0 PCMU/8000\r\n";
         let codecs = MediaNegotiator::build_callee_codec_offer_with_allow(caller_sdp, &[]);
         let g722 = codecs.iter().find(|c| c.codec == CodecType::G722);
         assert!(g722.is_some(), "G722 should be in callee offer");
-        let g722 = g722.unwrap();
+        let g722 = g722.must();
         assert_eq!(g722.payload_type, 9);
     }
 
@@ -4055,8 +4077,8 @@ a=rtpmap:0 PCMU/8000\r\n";
             a=rtpmap:101 telephone-event/8000\r\n\
             a=fmtp:101 0-15\r\n";
         let profile = MediaNegotiator::extract_leg_profile(sdp);
-        let audio = profile.audio.expect("G729 audio");
-        let dtmf = profile.dtmf.expect("DTMF");
+        let audio = profile.audio.must();
+        let dtmf = profile.dtmf.must();
         assert_eq!(audio.fmtp.as_deref(), Some("annexb=no"));
         assert_eq!(dtmf.fmtp.as_deref(), Some("0-15"));
         assert_eq!(audio.to_codec_info().fmtp.as_deref(), Some("annexb=no"));
@@ -4099,8 +4121,8 @@ a=rtpmap:0 PCMU/8000\r\n";
                 None,
                 &[CodecType::G729],
             )
-            .expect("G729 selected");
-            let g729 = selected.iter().find(|c| c.codec == CodecType::G729).unwrap();
+            .must();
+            let g729 = selected.iter().find(|c| c.codec == CodecType::G729).must();
             assert_eq!(
                 g729.fmtp.as_deref(),
                 Some("annexb=no"),
@@ -4115,11 +4137,11 @@ a=rtpmap:0 PCMU/8000\r\n";
             None,
             &[CodecType::G729],
         )
-        .expect("G729 selected");
+        .must();
         let g729 = selected_keep_no
             .iter()
             .find(|c| c.codec == CodecType::G729)
-            .unwrap();
+            .must();
         assert_eq!(g729.fmtp.as_deref(), Some("annexb=no"));
 
         // Neither side disables Annex B -> omitted fmtp is not invented.
@@ -4129,11 +4151,11 @@ a=rtpmap:0 PCMU/8000\r\n";
             None,
             &[CodecType::G729],
         )
-        .expect("G729 selected");
+        .must();
         let g729 = selected_default
             .iter()
             .find(|c| c.codec == CodecType::G729)
-            .unwrap();
+            .must();
         assert_eq!(g729.fmtp, None);
     }
 }

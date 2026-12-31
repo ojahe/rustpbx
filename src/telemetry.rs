@@ -146,6 +146,28 @@ impl CallRecordHook for CallQualityHook {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::callrecord::{CallDetails, CallRecord};
     use chrono::Utc;
@@ -170,13 +192,13 @@ mod tests {
                 "lossPct": 2.5
             }
         ]);
-        let inbound = parse_trunk_rtp_quality(Some(&quality), "inbound").unwrap();
+        let inbound = parse_trunk_rtp_quality(Some(&quality), "inbound").must();
         assert_eq!(inbound.packets_received, 500);
         assert_eq!(inbound.packets_sent, 510);
         assert!((inbound.jitter_ms - 1.2).abs() < 1e-9);
         assert!((inbound.loss_percent - 0.5).abs() < 1e-9);
 
-        let outbound = parse_trunk_rtp_quality(Some(&quality), "outbound").unwrap();
+        let outbound = parse_trunk_rtp_quality(Some(&quality), "outbound").must();
         assert_eq!(outbound.packets_received, 480);
         assert_eq!(outbound.packets_sent, 490);
         assert!((outbound.jitter_ms - 25.0).abs() < 1e-9);
@@ -192,7 +214,7 @@ mod tests {
             "jitter_us": 4000.0,
             "loss_pct": 1.25
         }]);
-        let outbound = parse_trunk_rtp_quality(Some(&quality), "outbound").unwrap();
+        let outbound = parse_trunk_rtp_quality(Some(&quality), "outbound").must();
         assert_eq!(outbound.packets_received, 100);
         assert_eq!(outbound.packets_sent, 120);
         assert!((outbound.jitter_ms - 4.0).abs() < 1e-9);
@@ -241,7 +263,7 @@ mod tests {
         CallQualityHook
             .on_record_completed(&mut records)
             .await
-            .unwrap();
+            .must();
 
         let snapshot = call_quality_snapshot();
         assert_eq!(snapshot.len(), 1);
@@ -270,18 +292,18 @@ mod tests {
         CallQualityHook
             .on_record_completed(&mut no_quality)
             .await
-            .unwrap();
+            .must();
         assert!(call_quality_snapshot().is_empty());
 
         let mut records = vec![record_with_quality("telemetry-hook-call-3", "inbound")];
-        let metadata = records[0].details.metadata.as_mut().unwrap();
+        let metadata = records[0].details.metadata.as_mut().must();
         metadata.remove("tenant_id");
         metadata.remove("outbound_trunk_name");
         records[0].details.sip_gateway = Some("edge-gw".to_string());
         CallQualityHook
             .on_record_completed(&mut records)
             .await
-            .unwrap();
+            .must();
         let snapshot = call_quality_snapshot();
         assert_eq!(snapshot[0].labels.tenant_id, rustpbx_tenant::PLATFORM_TENANT_ID);
         assert_eq!(snapshot[0].labels.trunk, "edge-gw");
@@ -294,16 +316,16 @@ mod tests {
         CallQualityHook
             .on_record_completed(&mut records)
             .await
-            .unwrap();
-        let body = otlp_metrics_json(1_000, 2_000).expect("sample should be exported");
-        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+            .must();
+        let body = otlp_metrics_json(1_000, 2_000).must();
+        let parsed: serde_json::Value = serde_json::from_str(&body).must();
         assert_eq!(
             parsed["resourceMetrics"][0]["resource"]["attributes"][0]["value"]["stringValue"],
             "rustpbx"
         );
         let metrics = parsed["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
             .as_array()
-            .unwrap();
+            .must();
         assert_eq!(metrics.len(), 5);
         let point = &metrics[0]["gauge"]["dataPoints"][0];
         assert_eq!(point["attributes"][0]["value"]["stringValue"], "otlp-call-1");

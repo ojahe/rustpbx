@@ -9,6 +9,28 @@
 //! 2. `PresenceModule` SUBSCRIBE + NOTIFY-fail prune + locator Offline
 //! 3. `ClusterEventHub` remote Offline prune + dialog_layer remove
 
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use super::common::{
     create_test_request, create_test_server, create_test_server_with_config, create_transaction,
 };
@@ -37,7 +59,7 @@ fn dialog_id(call_id: &str) -> DialogId {
 }
 
 fn watcher(user: &str, host: &str) -> Uri {
-    Uri::try_from(format!("sip:{user}@{host}")).unwrap()
+    Uri::try_from(format!("sip:{user}@{host}")).must()
 }
 
 fn presence_sub(aor: Uri, call_id: &str, ttl_secs: u64) -> Subscriber {
@@ -62,7 +84,7 @@ fn webrtc_location(extension: &str, contact_user: &str) -> Location {
         aor: Uri::try_from(format!(
             "sip:{contact_user}@gc1g9pmgn89n.invalid;transport=ws"
         ))
-        .unwrap(),
+        .must(),
         expires: 50,
         supports_webrtc: true,
         registered_aor: Some(watcher(extension, "192.168.3.227")),
@@ -86,7 +108,7 @@ fn subscribe_to(
     );
     let to = rsipstack::sip::typed::To {
         display_name: None,
-        uri: Uri::try_from(format!("sip:{to_user}@{realm}")).unwrap(),
+        uri: Uri::try_from(format!("sip:{to_user}@{realm}")).must(),
         params: vec![],
     };
     req.headers
@@ -295,7 +317,7 @@ async fn manager_mwi_replace_remove_and_expire_mirror_presence() {
             aor: watcher("2002", "pbx.local"),
             dialog_id: dialog_id("mwi-expired"),
             account_uri: "sip:1001@pbx.local".into(),
-            expires: Instant::now().checked_sub(Duration::from_secs(5)).unwrap(),
+            expires: Instant::now().checked_sub(Duration::from_secs(5)).must(),
         },
     );
     assert_eq!(manager.mwi_subscriber_bindings_len(), 2);
@@ -349,7 +371,7 @@ async fn manager_offline_also_prunes_mwi_for_watcher() {
 async fn module_initial_subscribe_sends_ok_for_created_dialog() {
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let module = PresenceModule::create(server, config).unwrap();
+    let module = PresenceModule::create(server, config).must();
     let (mut tx, _) = create_transaction(subscribe_to(
         "alice",
         "bob",
@@ -366,12 +388,12 @@ async fn module_initial_subscribe_sends_ok_for_created_dialog() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     let response = tx.last_response.as_ref()
-        .expect("initial SUBSCRIBE must send a response");
+        .must();
     assert_eq!(response.status_code, StatusCode::OK);
-    let response_dialog = DialogId::try_from((response, TransactionRole::Server)).unwrap();
+    let response_dialog = DialogId::try_from((response, TransactionRole::Server)).must();
     let subscription = manager.get_subscribers("bob");
     assert_eq!(subscription.len(), 1);
     assert_eq!(response_dialog, subscription[0].dialog_id);
@@ -384,7 +406,7 @@ async fn module_initial_subscribe_sends_ok_for_created_dialog() {
 async fn module_subscribe_200_ok_echoes_granted_expires() {
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let module = PresenceModule::create(server, config).unwrap();
+    let module = PresenceModule::create(server, config).must();
     let (mut tx, _) = create_transaction(subscribe_to(
         "alice",
         "bob",
@@ -401,10 +423,10 @@ async fn module_subscribe_200_ok_echoes_granted_expires() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     let response = tx.last_response.as_ref()
-        .expect("initial SUBSCRIBE must send a response");
+        .must();
     assert_eq!(response.status_code, StatusCode::OK);
     let echoed = response
         .headers
@@ -413,7 +435,7 @@ async fn module_subscribe_200_ok_echoes_granted_expires() {
             rsipstack::sip::Header::Expires(e) => Some(e.value().to_string()),
             _ => None,
         })
-        .expect("SUBSCRIBE 200 OK must carry an Expires header");
+        .must();
     assert_eq!(echoed, "3600");
 
     // The stored subscription lifetime matches the advertised value, so the
@@ -438,7 +460,7 @@ async fn module_subscribe_expires_capped_by_max_subscription_expires() {
     cfg.max_subscription_expires = Some(120);
     let (server, config) = create_test_server_with_config(cfg).await;
     let manager = server.presence_manager.clone();
-    let module = PresenceModule::create(server, config).unwrap();
+    let module = PresenceModule::create(server, config).must();
     let (mut tx, _) = create_transaction(subscribe_to(
         "alice",
         "bob",
@@ -455,10 +477,10 @@ async fn module_subscribe_expires_capped_by_max_subscription_expires() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     let response = tx.last_response.as_ref()
-        .expect("initial SUBSCRIBE must send a response");
+        .must();
     assert_eq!(response.status_code, StatusCode::OK);
     let echoed = response
         .headers
@@ -467,7 +489,7 @@ async fn module_subscribe_expires_capped_by_max_subscription_expires() {
             rsipstack::sip::Header::Expires(e) => Some(e.value().to_string()),
             _ => None,
         })
-        .expect("SUBSCRIBE 200 OK must carry an Expires header");
+        .must();
     assert_eq!(echoed, "120");
     let subs = manager.get_subscribers("bob");
     assert_eq!(subs.len(), 1);
@@ -485,7 +507,7 @@ async fn module_subscribe_expires_capped_by_max_subscription_expires() {
 async fn module_resubscribe_same_watcher_does_not_accumulate() {
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let module = PresenceModule::create(server.clone(), config).unwrap();
+    let module = PresenceModule::create(server.clone(), config).must();
 
     for i in 0..5 {
         let _ = i;
@@ -500,7 +522,7 @@ async fn module_resubscribe_same_watcher_does_not_accumulate() {
                 TransactionCookie::default(),
             )
             .await
-            .unwrap();
+            .must();
         assert!(matches!(action, ProxyAction::Abort));
     }
 
@@ -521,7 +543,7 @@ async fn module_resubscribe_same_watcher_does_not_accumulate() {
 async fn module_expires_zero_unsubscribes_watcher() {
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let module = PresenceModule::create(server.clone(), config).unwrap();
+    let module = PresenceModule::create(server.clone(), config).must();
 
     let (mut tx_sub, _) = create_transaction(subscribe_to(
         "alice",
@@ -538,7 +560,7 @@ async fn module_expires_zero_unsubscribes_watcher() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert!(
         wait_until(Duration::from_secs(1), || {
             manager.subscriber_bindings_len() == 1
@@ -561,7 +583,7 @@ async fn module_expires_zero_unsubscribes_watcher() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     assert!(
         wait_until(Duration::from_secs(1), || {
@@ -576,8 +598,8 @@ async fn module_expires_zero_unsubscribes_watcher() {
 async fn module_notify_missing_dialog_prunes_dead_binding() {
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let mut module = PresenceModule::create(server.clone(), config).unwrap();
-    module.on_start().await.unwrap();
+    let mut module = PresenceModule::create(server.clone(), config).must();
+    module.on_start().await.must();
 
     // Inject a binding whose dialog was never created in dialog_layer.
     let dead_id = dialog_id("ghost-dialog");
@@ -618,8 +640,8 @@ async fn module_notify_missing_dialog_prunes_dead_binding() {
 async fn module_locator_offline_clears_subscription_and_dialog() {
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let mut module = PresenceModule::create(server.clone(), config).unwrap();
-    module.on_start().await.unwrap();
+    let mut module = PresenceModule::create(server.clone(), config).must();
+    module.on_start().await.must();
 
     let (mut tx_sub, _) = create_transaction(subscribe_to(
         "alice",
@@ -636,7 +658,7 @@ async fn module_locator_offline_clears_subscription_and_dialog() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     assert!(
         wait_until(Duration::from_secs(1), || {
@@ -650,7 +672,7 @@ async fn module_locator_offline_clears_subscription_and_dialog() {
         "SUBSCRIBE must register a dialog_layer entry"
     );
 
-    let events = server.locator_events.as_ref().expect("locator_events");
+    let events = server.locator_events.as_ref().must();
     events
         .send(LocatorEvent::Offline(
             vec![Location {
@@ -660,7 +682,7 @@ async fn module_locator_offline_clears_subscription_and_dialog() {
             }],
             crate::proxy::locator::LocatorOfflineReason::TransportClosed,
         ))
-        .unwrap();
+        .must();
 
     assert!(
         wait_until(Duration::from_secs(2), || {
@@ -677,8 +699,8 @@ async fn module_locator_offline_clears_subscription_and_dialog() {
 async fn module_mwi_subscribe_then_offline_clears_binding() {
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let mut module = PresenceModule::create(server.clone(), config).unwrap();
-    module.on_start().await.unwrap();
+    let mut module = PresenceModule::create(server.clone(), config).must();
+    module.on_start().await.must();
 
     let (mut tx_sub, _) = create_transaction(subscribe_to(
         "alice",
@@ -695,7 +717,7 @@ async fn module_mwi_subscribe_then_offline_clears_binding() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     assert!(
         wait_until(Duration::from_secs(1), || {
@@ -708,13 +730,13 @@ async fn module_mwi_subscribe_then_offline_clears_binding() {
     server
         .locator_events
         .as_ref()
-        .unwrap()
+        .must()
         .send(LocatorEvent::Unregistered(Location {
             aor: watcher("alice", "rustpbx.com"),
             registered_aor: Some(watcher("alice", "rustpbx.com")),
             ..Default::default()
         }))
-        .unwrap();
+        .must();
 
     assert!(
         wait_until(Duration::from_secs(2), || {
@@ -766,7 +788,7 @@ async fn cluster_remote_offline_prunes_subscriptions() {
 async fn cluster_remote_offline_removes_dialog_when_layer_attached() {
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let module = PresenceModule::create(server.clone(), config).unwrap();
+    let module = PresenceModule::create(server.clone(), config).must();
 
     // Create a real subscription dialog on this node's dialog_layer.
     let (mut tx_sub, _) = create_transaction(subscribe_to(
@@ -784,7 +806,7 @@ async fn cluster_remote_offline_removes_dialog_when_layer_attached() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert!(
         wait_until(Duration::from_secs(1), || {
             manager.subscriber_bindings_len() == 1
@@ -852,20 +874,20 @@ async fn reconnect_storm_never_grows_bindings_linearly() {
     // Direct regression for the production log pattern: N reconnects ⇒ N NOTIFYs.
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let mut module = PresenceModule::create(server.clone(), config).unwrap();
-    module.on_start().await.unwrap();
+    let mut module = PresenceModule::create(server.clone(), config).must();
+    module.on_start().await.must();
 
     for round in 0..11 {
         if round > 0 {
             server
                 .locator_events
                 .as_ref()
-                .unwrap()
+                .must()
                 .send(LocatorEvent::Offline(
                     vec![webrtc_location("1001", "vsfbt0co")],
                     crate::proxy::locator::LocatorOfflineReason::TransportClosed,
                 ))
-                .unwrap();
+                .must();
             assert!(
                 wait_until(Duration::from_secs(2), || {
                     manager.get_state("1001").status == PresenceStatus::Offline
@@ -894,7 +916,7 @@ async fn reconnect_storm_never_grows_bindings_linearly() {
                 TransactionCookie::default(),
             )
             .await
-            .unwrap();
+            .must();
 
         assert!(
             wait_until(Duration::from_secs(1), || {
@@ -930,7 +952,7 @@ async fn reconnect_storm_never_grows_bindings_linearly() {
 async fn module_in_dialog_refresh_keeps_subscription() {
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let module = PresenceModule::create(server.clone(), config).unwrap();
+    let module = PresenceModule::create(server.clone(), config).must();
 
     // Initial subscription.
     let (mut tx1, _) = create_transaction(subscribe_to(
@@ -948,14 +970,14 @@ async fn module_in_dialog_refresh_keeps_subscription() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert!(
         wait_until(Duration::from_secs(1), || {
             manager.subscriber_bindings_len() == 1
         })
         .await
     );
-    let sub = manager.get_subscribers("bob").pop().unwrap();
+    let sub = manager.get_subscribers("bob").pop().must();
     let did = sub.dialog_id;
 
     // In-dialog refresh: same Call-ID, same From tag, To carries the dialog's
@@ -998,7 +1020,7 @@ async fn module_in_dialog_refresh_keeps_subscription() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     // Give any misbehaving guard task time to run.
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1034,7 +1056,7 @@ impl Drop for PresenceWireUa {
 
 impl PresenceWireUa {
     async fn start() -> Self {
-        let port = portpicker::pick_unused_port().unwrap();
+        let port = portpicker::pick_unused_port().must();
         let config = Arc::new(ProxyConfig {
             addr: "127.0.0.1".into(),
             udp_port: Some(port),
@@ -1048,21 +1070,21 @@ impl PresenceWireUa {
                 .register_module("presence", PresenceModule::create)
                 .build()
                 .await
-                .unwrap(),
+                .must(),
         );
         let server_ref = server.get_inner();
         let serve = crate::utils::spawn(async move {
-            server.serve().await.unwrap();
+            server.serve().await.must();
         });
-        let socket = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let socket = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.must());
         let (response_tx, responses) = tokio::sync::mpsc::unbounded_channel();
         let (notify_tx, notifications) = tokio::sync::mpsc::unbounded_channel();
         let receiver = socket.clone();
         let receive = crate::utils::spawn(async move {
             let mut buffer = [0; 16384];
             loop {
-                let (length, source) = receiver.recv_from(&mut buffer).await.unwrap();
-                let message = String::from_utf8(buffer[..length].to_vec()).unwrap();
+                let (length, source) = receiver.recv_from(&mut buffer).await.must();
+                let message = String::from_utf8(buffer[..length].to_vec()).must();
                 if message.starts_with("NOTIFY ") {
                     // Echo transaction headers so the actual server NOTIFY completes.
                     let headers = message
@@ -1076,10 +1098,10 @@ impl PresenceWireUa {
                         .collect::<Vec<_>>()
                         .join("\r\n");
                     let reply = format!("SIP/2.0 200 OK\r\n{headers}\r\nContent-Length: 0\r\n\r\n");
-                    receiver.send_to(reply.as_bytes(), source).await.unwrap();
-                    notify_tx.send(message).unwrap();
+                    receiver.send_to(reply.as_bytes(), source).await.must();
+                    notify_tx.send(message).must();
                 } else if message.starts_with("SIP/2.0 ") {
-                    response_tx.send(message).unwrap();
+                    response_tx.send(message).must();
                 }
             }
         });
@@ -1099,7 +1121,7 @@ impl PresenceWireUa {
     }
 
     async fn request_event(&mut self, method: &str, from: &str, to: &str, body: &str, event: &str) {
-        let local = self.socket.local_addr().unwrap();
+        let local = self.socket.local_addr().must();
         let id = rsipstack::transaction::random_text(12);
         let request = format!(
             "{method} sip:{to}@{server} SIP/2.0\r\nVia: SIP/2.0/UDP {local};branch=z9hG4bK{id}\r\nFrom: <sip:{from}@127.0.0.1>;tag={id}\r\nTo: <sip:{to}@127.0.0.1>\r\nCall-ID: {id}\r\nCSeq: 1 {method}\r\nContact: <sip:{from}@{local}>\r\nMax-Forwards: 70\r\nEvent: {event}\r\nExpires: 3600\r\nContent-Type: application/pidf+xml\r\nContent-Length: {length}\r\n\r\n{body}",
@@ -1109,11 +1131,11 @@ impl PresenceWireUa {
         self.socket
             .send_to(request.as_bytes(), self.address)
             .await
-            .unwrap();
+            .must();
         let response = tokio::time::timeout(Duration::from_secs(2), self.responses.recv())
             .await
-            .expect("SIP response")
-            .unwrap();
+            .must()
+            .must();
         assert!(
             response.starts_with("SIP/2.0 200 "),
             "{method} must be accepted: {response}"
@@ -1123,8 +1145,8 @@ impl PresenceWireUa {
     async fn notify(&mut self) -> String {
         tokio::time::timeout(Duration::from_secs(2), self.notifications.recv())
             .await
-            .expect("actual NOTIFY must reach the UDP watcher")
-            .unwrap()
+            .must()
+            .must()
     }
 }
 
@@ -1176,7 +1198,7 @@ async fn oc_self_reconnect_suppresses_stale_offline_but_delivers_idle() {
         .presence_manager
         .handle_locator_event(
             LocatorEvent::Registered(Location {
-                registered_aor: Some("sip:alice@127.0.0.1".parse().unwrap()),
+                registered_aor: Some("sip:alice@127.0.0.1".parse().must()),
                 ..Default::default()
             }),
             &EventSource::Local,
@@ -1214,8 +1236,8 @@ async fn oc_self_reconnect_suppresses_stale_offline_but_delivers_idle() {
 async fn oc_invalid_dialog_is_not_counted_as_sent() {
     let (server, config) = create_test_server().await;
     let manager = server.presence_manager.clone();
-    let mut module = PresenceModule::create(server, config).unwrap();
-    module.on_start().await.unwrap();
+    let mut module = PresenceModule::create(server, config).must();
+    module.on_start().await.must();
     manager.add_subscriber(
         "bob",
         presence_sub(watcher("alice", "rustpbx.com"), "missing", 3600),
@@ -1255,7 +1277,7 @@ async fn oc_publish_offline_survives_register_keepalive() {
         .presence_manager
         .handle_locator_event(
             LocatorEvent::Refreshed(Location {
-                registered_aor: Some("sip:bob@127.0.0.1".parse().unwrap()),
+                registered_aor: Some("sip:bob@127.0.0.1".parse().must()),
                 ..Default::default()
             }),
             &EventSource::Local,
@@ -1317,20 +1339,20 @@ async fn queued_offline_after_reconnect_preserves_new_subscriptions_and_delivery
                 &EventSource::Local,
             )
             .await;
-        let events = ua.server.locator_events.as_ref().unwrap();
+        let events = ua.server.locator_events.as_ref().must();
         events
             .send(LocatorEvent::Registered(Location {
                 registered_aor: Some(watcher("gate", "127.0.0.1")),
                 ..Default::default()
             }))
-            .unwrap();
+            .must();
         tokio::time::timeout(Duration::from_secs(2), barrier.entered.notified())
             .await
-            .unwrap();
+            .must();
         let old = webrtc_location("alice", "old-contact");
         let offline = LocatorEvent::Offline(vec![old], reason);
         if !remote {
-            events.send(offline.clone()).unwrap();
+            events.send(offline.clone()).must();
         }
         // Same critical section used by the production REGISTER writer.
         {
@@ -1341,9 +1363,9 @@ async fn queued_offline_after_reconnect_preserves_new_subscriptions_and_delivery
                     "alice",
                     Some("127.0.0.1"),
                     Location {
-                        aor: format!("sip:alice@{}", ua.socket.local_addr().unwrap())
+                        aor: format!("sip:alice@{}", ua.socket.local_addr().must())
                             .parse()
-                            .unwrap(),
+                            .must(),
                         registered_aor: Some(watcher("alice", "127.0.0.1")),
                         expires: 3600,
                         last_modified: Some(Instant::now()),
@@ -1351,7 +1373,7 @@ async fn queued_offline_after_reconnect_preserves_new_subscriptions_and_delivery
                     },
                 )
                 .await
-                .unwrap();
+                .must();
         }
         ua.request("SUBSCRIBE", "alice", "bob", "").await;
         ua.notify().await;
@@ -1364,26 +1386,26 @@ async fn queued_offline_after_reconnect_preserves_new_subscriptions_and_delivery
             ua.server
                 .cluster_event_hub
                 .as_ref()
-                .unwrap()
+                .must()
                 .on_remote_locator_event(
                     offline,
-                    EventSource::Remote("127.0.0.2:5060".parse().unwrap()),
+                    EventSource::Remote("127.0.0.2:5060".parse().must()),
                 )
                 .await;
         }
         ua.server
             .locator_events
             .as_ref()
-            .unwrap()
+            .must()
             .send(LocatorEvent::Registered(Location {
                 registered_aor: Some(watcher("sentinel", "127.0.0.1")),
                 ..Default::default()
             }))
-            .unwrap();
+            .must();
         barrier.release.notify_one();
         tokio::time::timeout(Duration::from_secs(2), barrier.drained.notified())
             .await
-            .unwrap();
+            .must();
         assert_eq!(
             manager.get_subscribers("bob").len(),
             1,
@@ -1428,7 +1450,7 @@ async fn offline_cleanup_rechecks_registration_after_waiting_for_writer() {
     let manager = ua.server.presence_manager.clone();
     let (entered, ready) = tokio::sync::oneshot::channel();
     let consumer = tokio::spawn(async move {
-        entered.send(()).unwrap();
+        entered.send(()).must();
         manager
             .handle_locator_event(
                 LocatorEvent::Offline(
@@ -1439,7 +1461,7 @@ async fn offline_cleanup_rechecks_registration_after_waiting_for_writer() {
             )
             .await
     });
-    ready.await.unwrap();
+    ready.await.must();
     tokio::task::yield_now().await;
     assert!(
         !consumer.is_finished(),
@@ -1451,9 +1473,9 @@ async fn offline_cleanup_rechecks_registration_after_waiting_for_writer() {
             "alice",
             Some("127.0.0.1"),
             Location {
-                aor: format!("sip:alice@{}", ua.socket.local_addr().unwrap())
+                aor: format!("sip:alice@{}", ua.socket.local_addr().must())
                     .parse()
-                    .unwrap(),
+                    .must(),
                 registered_aor: Some(watcher("alice", "127.0.0.1")),
                 expires: 3600,
                 last_modified: Some(Instant::now()),
@@ -1461,13 +1483,13 @@ async fn offline_cleanup_rechecks_registration_after_waiting_for_writer() {
             },
         )
         .await
-        .unwrap();
+        .must();
     drop(guard);
     assert!(
         tokio::time::timeout(Duration::from_secs(2), consumer)
             .await
-            .unwrap()
-            .unwrap()
+            .must()
+            .must()
             .is_empty()
     );
     assert_eq!(ua.server.presence_manager.get_subscribers("bob").len(), 1);

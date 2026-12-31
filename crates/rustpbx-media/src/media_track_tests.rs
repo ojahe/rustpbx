@@ -1,3 +1,25 @@
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use super::*;
 use crate::TransportMode;
 
@@ -18,7 +40,7 @@ async fn test_media_track_webrtc_mode_basic() {
         offer.err()
     );
 
-    let offer_sdp = offer.unwrap();
+    let offer_sdp = offer.must();
     assert!(offer_sdp.contains("v=0"), "SDP should contain version");
     assert!(
         offer_sdp.contains("m=audio"),
@@ -44,7 +66,7 @@ async fn test_media_track_rtp_mode_basic() {
         offer.err()
     );
 
-    let offer_sdp = offer.unwrap();
+    let offer_sdp = offer.must();
     assert!(offer_sdp.contains("v=0"), "SDP should contain version");
     assert!(
         offer_sdp.contains("m=audio"),
@@ -58,7 +80,7 @@ async fn test_media_track_rtp_with_external_ip() {
     let track = RtpTrackBuilder::new("test-track-rtp-ext-ip".to_string())
         .with_mode(TransportMode::Rtp)
         .with_rtp_range(30000, 30100)
-        .with_external_ips(vec!["203.0.113.1".parse().unwrap()])
+        .with_external_ips(vec!["203.0.113.1".parse().must()])
         .build();
 
     let offer = track.local_description().await;
@@ -68,7 +90,7 @@ async fn test_media_track_rtp_with_external_ip() {
         offer.err()
     );
 
-    let offer_sdp = offer.unwrap();
+    let offer_sdp = offer.must();
     // External IP might appear in connection line (c=) or as a candidate
     // Just verify the SDP is valid and contains basic elements
     assert!(offer_sdp.contains("v=0"), "SDP should contain version");
@@ -88,7 +110,7 @@ async fn test_media_track_codec_preference() {
     let offer = track.local_description().await;
     assert!(offer.is_ok());
 
-    let offer_sdp = offer.unwrap();
+    let offer_sdp = offer.must();
     // Check that PCMU (payload type 0) appears in the SDP
     assert!(
         offer_sdp.contains("PCMU") || offer_sdp.contains("0 PCMU"),
@@ -107,7 +129,7 @@ async fn test_pcmu_only_preference_excludes_wideband_codecs() {
         .with_codec_preference(vec![CodecType::PCMU])
         .build();
 
-    let offer_sdp = track.local_description().await.unwrap();
+    let offer_sdp = track.local_description().await.must();
 
     assert!(
         offer_sdp.contains("PCMU"),
@@ -150,7 +172,7 @@ async fn test_media_track_preserves_custom_dtmf_rtpmap() {
         ])
         .build();
 
-    let offer_sdp = track.local_description().await.unwrap();
+    let offer_sdp = track.local_description().await.must();
     assert!(
         offer_sdp.contains("a=fmtp:96 minptime=10;useinbandfec=1"),
         "SDP should preserve the configured Opus fmtp"
@@ -183,13 +205,13 @@ async fn test_media_track_handshake() {
         .build();
 
     // Track1 creates offer
-    let offer = track1.local_description().await.unwrap();
+    let offer = track1.local_description().await.must();
 
     // Track2 responds with answer
     let answer = track2.handshake(offer, rustrtc::SdpType::Answer).await;
     assert!(answer.is_ok(), "Handshake failed: {:?}", answer.err());
 
-    let answer_sdp = answer.unwrap();
+    let answer_sdp = answer.must();
     assert!(answer_sdp.contains("v=0"));
     assert!(answer_sdp.contains("m=audio"));
 }
@@ -203,24 +225,24 @@ async fn test_media_track_pranswer_then_answer_reuses_rtp_transport() {
         .with_mode(TransportMode::Rtp)
         .build();
 
-    let offer = offerer.local_description().await.unwrap();
-    let offer_desc = rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, &offer).unwrap();
-    let offerer_port = offer_desc.first_audio_section().unwrap().port;
+    let offer = offerer.local_description().await.must();
+    let offer_desc = rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, &offer).must();
+    let offerer_port = offer_desc.first_audio_section().must().port;
 
     let pranswer = answerer
         .handshake(offer.clone(), rustrtc::SdpType::Pranswer)
         .await
-        .unwrap();
+        .must();
     let pranswer_desc =
-        rustrtc::SessionDescription::parse(rustrtc::SdpType::Pranswer, &pranswer).unwrap();
-    let answerer_port = pranswer_desc.first_audio_section().unwrap().port;
+        rustrtc::SessionDescription::parse(rustrtc::SdpType::Pranswer, &pranswer).must();
+    let answerer_port = pranswer_desc.first_audio_section().must().port;
     offerer
         .set_remote_description(&pranswer, rustrtc::SdpType::Pranswer)
         .await
-        .unwrap();
+        .must();
 
-    let offerer_pc = offerer.get_peer_connection().await.unwrap();
-    let answerer_pc = answerer.get_peer_connection().await.unwrap();
+    let offerer_pc = offerer.get_peer_connection().await.must();
+    let answerer_pc = answerer.get_peer_connection().await.must();
     assert_eq!(
         offerer_pc.signaling_state(),
         rustrtc::SignalingState::HaveLocalOffer
@@ -233,11 +255,11 @@ async fn test_media_track_pranswer_then_answer_reuses_rtp_transport() {
     let answer = answerer
         .handshake(offer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
     let answer_desc =
-        rustrtc::SessionDescription::parse(rustrtc::SdpType::Answer, &answer).unwrap();
+        rustrtc::SessionDescription::parse(rustrtc::SdpType::Answer, &answer).must();
     assert_eq!(
-        answer_desc.first_audio_section().unwrap().port,
+        answer_desc.first_audio_section().must().port,
         answerer_port,
         "the final answer must keep the RTP port allocated for the 183"
     );
@@ -245,7 +267,7 @@ async fn test_media_track_pranswer_then_answer_reuses_rtp_transport() {
     offerer
         .set_remote_description(&answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
     assert_eq!(
         offerer_pc.signaling_state(),
         rustrtc::SignalingState::Stable
@@ -255,9 +277,9 @@ async fn test_media_track_pranswer_then_answer_reuses_rtp_transport() {
         rustrtc::SignalingState::Stable
     );
 
-    let final_offer = offerer_pc.local_description().unwrap();
+    let final_offer = offerer_pc.local_description().must();
     assert_eq!(
-        final_offer.first_audio_section().unwrap().port,
+        final_offer.first_audio_section().must().port,
         offerer_port,
         "processing 183 then 200 must not replace the offerer's RTP socket"
     );
@@ -300,5 +322,5 @@ async fn test_media_track_multiple_operations() {
     assert!(offer2.is_ok());
 
     // Both should be identical since PC state hasn't changed
-    assert_eq!(offer1.unwrap(), offer2.unwrap());
+    assert_eq!(offer1.must(), offer2.must());
 }

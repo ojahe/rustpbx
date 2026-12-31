@@ -62,6 +62,7 @@ pub mod version;
 
 #[cfg(test)]
 #[ctor::ctor(unsafe)]
+#[allow(deprecated)] // ring is the pinned provider for this build (see builder::main_with_addons)
 fn init_rustls_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }

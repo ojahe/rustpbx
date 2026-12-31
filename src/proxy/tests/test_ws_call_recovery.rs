@@ -1,5 +1,27 @@
 //! Real WS loss/re-registration must preserve an established call and its recording.
 
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use super::cdr_capture::CdrCapture;
 use super::rtp_utils::{RtpPacket, RtpSender, extract_media_endpoint};
 use super::test_helpers::standard_test_users;
@@ -29,16 +51,16 @@ async fn connect(port: u16) -> Ws {
 pub async fn connect_ws(port: u16, secure: bool) -> Ws {
     let mut request = format!("ws://127.0.0.1:{port}/")
         .into_client_request()
-        .unwrap();
+        .must();
     request
         .headers_mut()
-        .insert("sec-websocket-protocol", "sip".parse().unwrap());
+        .insert("sec-websocket-protocol", "sip".parse().must());
     if secure {
         request
             .headers_mut()
-            .insert("x-forwarded-proto", "https".parse().unwrap());
+            .insert("x-forwarded-proto", "https".parse().must());
     }
-    tokio_tungstenite::connect_async(request).await.unwrap().0
+    tokio_tungstenite::connect_async(request).await.must().0
 }
 
 // Use the production HTTP-upgraded channel adapter, including its close semantics.
@@ -67,15 +89,15 @@ pub async fn serve_ws(
             ws_router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap();
+        .must();
     })
 }
 
 pub async fn receive(ws: &mut Ws) -> SipMessage {
     loop {
-        match ws.next().await.expect("WS remains open").unwrap() {
-            Message::Text(text) => return SipMessage::try_from(text.as_bytes()).unwrap(),
-            Message::Ping(_) => ws.flush().await.unwrap(),
+        match ws.next().await.must().must() {
+            Message::Text(text) => return SipMessage::try_from(text.as_bytes()).must(),
+            Message::Ping(_) => ws.flush().await.must(),
             message => panic!("unexpected WebSocket message: {message:?}"),
         }
     }
@@ -102,7 +124,7 @@ async fn send(
     };
     ws.send(Message::Text(format!(
         "{method} sip:{target} SIP/2.0\r\nVia: SIP/2.0/WS 127.0.0.1:9999;branch=z9hG4bK-{method}-{cseq}\r\nFrom: <sip:alice@127.0.0.1>;tag=recovery-caller\r\nTo: {to}\r\nCall-ID: {call_id}\r\nCSeq: {cseq} {method}\r\nContact: <sip:alice@127.0.0.1:9999;transport=ws>\r\nMax-Forwards: 70\r\nExpires: 60\r\n{content_type}Content-Length: {}\r\n\r\n{body}", body.len()
-    ).into())).await.unwrap();
+    ).into())).await.must();
 }
 
 async fn register(ws: &mut Ws, port: u16, generation: u32) {
@@ -118,7 +140,7 @@ async fn register(ws: &mut Ws, port: u16, generation: u32) {
     .await;
     let SipMessage::Response(response) = tokio::time::timeout(Duration::from_secs(2), receive(ws))
         .await
-        .unwrap()
+        .must()
     else {
         panic!("REGISTER must receive a SIP response");
     };
@@ -166,10 +188,10 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
         .with_env_filter("rustpbx::proxy=debug")
         .with_test_writer()
         .try_init();
-    let port = portpicker::pick_unused_port().unwrap();
-    let ws_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let ws_port = ws_listener.local_addr().unwrap().port();
-    let recordings = tempfile::tempdir().unwrap();
+    let port = portpicker::pick_unused_port().must();
+    let ws_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let ws_port = ws_listener.local_addr().must().port();
+    let recordings = tempfile::tempdir().must();
     let config = Arc::new(ProxyConfig {
         addr: "127.0.0.1".into(),
         udp_port: Some(port),
@@ -194,14 +216,14 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
     // Use the real owner directory on both nodes: original dialog aliases
     // must be published by the real session path, never injected by the test.
     use sea_orm_migration::{MigrationTrait, SchemaManager};
-    let shared_database = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+    let shared_database = sea_orm::Database::connect("sqlite::memory:").await.must();
     crate::models::cluster_session::Migration
         .up(&SchemaManager::new(&shared_database))
         .await
-        .unwrap();
+        .must();
     let users = MemoryUserBackend::new(None);
     for user in standard_test_users() {
-        users.create_user(user).await.unwrap();
+        users.create_user(user).await.must();
     }
     let cancel = CancellationToken::new();
     let _guard = cancel.clone().drop_guard();
@@ -215,7 +237,7 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
             .register_module("call", CallModule::create)
             .build()
             .await
-            .unwrap(),
+            .must(),
     );
     let inner = server.get_inner();
     // Exercise the same HTTP-upgraded channel adapter used by production,
@@ -239,7 +261,7 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
             ws_router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap();
+        .must();
     });
     let serving = tokio::spawn({
         let server = server.clone();
@@ -247,37 +269,37 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
     });
     // Listeners are already bound; the REGISTER response below synchronizes startup.
 
-    let caller_rtp = RtpSender::bind().await.unwrap();
-    let callee_rtp = Arc::new(RtpSender::bind().await.unwrap());
+    let caller_rtp = RtpSender::bind().await.must();
+    let callee_rtp = Arc::new(RtpSender::bind().await.must());
     let mut bob = TestUa::new(TestUaConfig {
         username: "bob".into(),
         password: "password456".into(),
         realm: "127.0.0.1".into(),
-        local_port: portpicker::pick_unused_port().unwrap(),
-        proxy_addr: format!("127.0.0.1:{port}").parse().unwrap(),
+        local_port: portpicker::pick_unused_port().must(),
+        proxy_addr: format!("127.0.0.1:{port}").parse().must(),
         webrtc: false,
         extra_invite_headers: vec![],
     });
-    bob.start().await.unwrap();
-    bob.register().await.unwrap();
+    bob.start().await.must();
+    bob.register().await.must();
     let peer = tokio::spawn({
         let callee_rtp = callee_rtp.clone();
         async move {
             loop {
-                for event in bob.process_dialog_events().await.unwrap() {
+                for event in bob.process_dialog_events().await.must() {
                     match event {
                         TestUaEvent::IncomingCall(id, offer) => {
                             if !answer_before_loss {
-                                bob.send_ringing(&id, None).await.unwrap();
+                                bob.send_ringing(&id, None).await.must();
                                 continue;
                             }
-                            let target = extract_media_endpoint(&offer.unwrap()).unwrap();
+                            let target = extract_media_endpoint(&offer.must()).must();
                             bob.answer_call(
                                 &id,
-                                Some(sdp(callee_rtp.local_addr().unwrap().port())),
+                                Some(sdp(callee_rtp.local_addr().must().port())),
                             )
                             .await
-                            .unwrap();
+                            .must();
                             callee_rtp.start_sending(
                                 target,
                                 (0..1000)
@@ -306,7 +328,7 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
         "<sip:bob@127.0.0.1>",
         call_id,
         1,
-        &sdp(caller_rtp.local_addr().unwrap().port()),
+        &sdp(caller_rtp.local_addr().must().port()),
     )
     .await;
     let response = tokio::time::timeout(Duration::from_secs(5), async {
@@ -329,23 +351,23 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
         }
     })
     .await
-    .unwrap();
+    .must();
     let session_id = inner
         .active_call_registry
         .session_ids()
         .into_iter()
         .next()
-        .expect("call must be registered");
+        .must();
     if !answer_before_loss {
         drop(ws);
         tokio::time::timeout(Duration::from_secs(3), peer)
             .await
-            .expect("WS loss while ringing must cancel the downstream INVITE")
-            .unwrap();
+            .must()
+            .must();
         let record = cdrs
             .wait_for_record(&session_id, Duration::from_secs(5))
             .await
-            .expect("cancelled setup must finish its CDR");
+            .must();
         assert!(
             record.answer_time.is_none(),
             "offline caller must not be marked answered"
@@ -355,7 +377,7 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
             "unanswered call must not start recording"
         );
         assert!(inner.active_call_registry.get(&session_id).is_none());
-        assert_eq!(std::fs::read_dir(recordings.path()).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(recordings.path()).must().count(), 0);
         cancel.cancel();
         serving.abort();
         ws_serving.abort();
@@ -365,11 +387,11 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
         drop(ws);
         tokio::time::timeout(Duration::from_secs(5), peer)
             .await
-            .expect("WS loss before caller ACK must terminate the answered downstream leg")
-            .unwrap();
+            .must()
+            .must();
         cdrs.wait_for_record(&session_id, Duration::from_secs(5))
             .await
-            .expect("unconfirmed dialog must not leave a live call");
+            .must();
         assert!(inner.active_call_registry.get(&session_id).is_none());
         caller_rtp.stop();
         callee_rtp.stop();
@@ -378,9 +400,9 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
         ws_serving.abort();
         return;
     }
-    let to = response.to_header().unwrap().value().to_string();
+    let to = response.to_header().must().value().to_string();
     send(&mut ws, port, "ACK", &to, call_id, 1, "").await;
-    let target = extract_media_endpoint(std::str::from_utf8(&response.body).unwrap()).unwrap();
+    let target = extract_media_endpoint(std::str::from_utf8(&response.body).must()).must();
     caller_rtp.start_sending(
         target,
         (0..1000)
@@ -403,24 +425,24 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
         }
     })
     .await
-    .expect("caller ACK must establish the original dialog before the reset");
+    .must();
 
     if matches!(loss, FlowLoss::MediaLost) {
         caller_rtp
             .receive_latest(Duration::from_secs(2))
             .await
-            .unwrap();
+            .must();
         callee_rtp
             .receive_latest(Duration::from_secs(2))
             .await
-            .unwrap();
+            .must();
         drop(ws);
         caller_rtp.stop();
         callee_rtp.stop();
         let record = cdrs
             .wait_for_record(&session_id, Duration::from_secs(10))
             .await
-            .expect("lost signaling and media must not leave a live call or recording");
+            .must();
         assert_eq!(
             record.hangup_reason,
             Some(crate::callrecord::CallRecordHangupReason::RtpTimeout)
@@ -430,14 +452,14 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
         let recording = &record.recorder[0];
         assert!(recording.size > 44);
         assert_eq!(
-            std::fs::metadata(&recording.path).unwrap().len(),
+            std::fs::metadata(&recording.path).must().len(),
             recording.size
         );
         assert!(inner.active_call_registry.get(&session_id).is_none());
         tokio::time::timeout(Duration::from_secs(2), peer)
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         cancel.cancel();
         serving.abort();
         ws_serving.abort();
@@ -448,11 +470,11 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
         let caller_before = caller_rtp
             .receive_latest(Duration::from_secs(2))
             .await
-            .unwrap();
+            .must();
         let callee_before = callee_rtp
             .receive_latest(Duration::from_secs(2))
             .await
-            .unwrap();
+            .must();
         drop(ws); // TCP loss without a WebSocket Close handshake, as during ingress reload.
         ws = connect(ws_port).await;
         register(&mut ws, ws_port, generation).await;
@@ -465,11 +487,11 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
         let caller_after = caller_rtp
             .receive_latest(Duration::from_secs(2))
             .await
-            .unwrap();
+            .must();
         let callee_after = callee_rtp
             .receive_latest(Duration::from_secs(2))
             .await
-            .unwrap();
+            .must();
         for (before, after) in [(caller_before, caller_after), (callee_before, callee_after)] {
             assert_eq!(after.payload_type, 0);
             assert!(!after.payload.is_empty());
@@ -492,19 +514,19 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
     let SipMessage::Response(response) =
         tokio::time::timeout(Duration::from_secs(3), receive(&mut ws))
             .await
-            .unwrap()
+            .must()
     else {
         panic!("BYE response")
     };
     assert_eq!(response.status_code.code(), 200);
     tokio::time::timeout(Duration::from_secs(5), peer)
         .await
-        .unwrap()
-        .unwrap();
+        .must()
+        .must();
     let record = cdrs
         .wait_for_record(&session_id, Duration::from_secs(5))
         .await
-        .expect("explicit BYE must finish the original CDR");
+        .must();
     assert!(record.answer_time.is_some());
     assert_eq!(
         record.recorder.len(),
@@ -512,12 +534,12 @@ async fn exercise_outbound_connection_loss(loss: FlowLoss) {
         "reconnect must preserve a single recording"
     );
     let recording = &record.recorder[0];
-    let wav = std::fs::read(&recording.path).expect("recorded WAV must exist");
+    let wav = std::fs::read(&recording.path).must();
     assert!(
         wav.starts_with(b"RIFF") && wav.len() > 44,
         "recording must contain audio"
     );
-    let bytes_per_second = u32::from_le_bytes(wav[28..32].try_into().unwrap()) as usize;
+    let bytes_per_second = u32::from_le_bytes(wav[28..32].try_into().must()) as usize;
     assert!(
         bytes_per_second > 0 && wav.len() - 44 >= bytes_per_second * 6,
         "recording must retain audio across both reconnect windows"
@@ -541,9 +563,9 @@ async fn websocket_in_dialog_invite_from_unregistered_flow_gets_no_response() {
         .with_env_filter("rustpbx::proxy=debug")
         .with_test_writer()
         .try_init();
-    let port = portpicker::pick_unused_port().unwrap();
-    let ws_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let ws_port = ws_listener.local_addr().unwrap().port();
+    let port = portpicker::pick_unused_port().must();
+    let ws_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let ws_port = ws_listener.local_addr().must().port();
     let config = Arc::new(ProxyConfig {
         addr: "127.0.0.1".into(),
         udp_port: Some(port),
@@ -552,7 +574,7 @@ async fn websocket_in_dialog_invite_from_unregistered_flow_gets_no_response() {
     });
     let users = MemoryUserBackend::new(None);
     for user in standard_test_users() {
-        users.create_user(user).await.unwrap();
+        users.create_user(user).await.must();
     }
     let cancel = CancellationToken::new();
     let _guard = cancel.clone().drop_guard();
@@ -564,7 +586,7 @@ async fn websocket_in_dialog_invite_from_unregistered_flow_gets_no_response() {
             .register_module("call", CallModule::create)
             .build()
             .await
-            .unwrap(),
+            .must(),
     );
     let inner = server.get_inner();
     let endpoint = inner.endpoint.inner.clone();
@@ -587,7 +609,7 @@ async fn websocket_in_dialog_invite_from_unregistered_flow_gets_no_response() {
             ws_router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
         )
         .await
-        .unwrap();
+        .must();
     });
     let serving = tokio::spawn({
         let server = server.clone();
@@ -601,7 +623,7 @@ async fn websocket_in_dialog_invite_from_unregistered_flow_gets_no_response() {
     // Flow B: unregistered — knows alice's AOR + a guessed live Call-ID, and
     // spoofs alice's Contact so the locator lookup finds the registration.
     let mut unregistered = connect(ws_port).await;
-    let body = sdp(portpicker::pick_unused_port().unwrap());
+    let body = sdp(portpicker::pick_unused_port().must());
     let probe = format!(
         "INVITE sip:alice@127.0.0.1:{ws_port} SIP/2.0\r\n\
          Via: SIP/2.0/WS 127.0.0.1:9999;branch=z9hG4bK-ownership-probe\r\n\
@@ -619,7 +641,7 @@ async fn websocket_in_dialog_invite_from_unregistered_flow_gets_no_response() {
     unregistered
         .send(Message::Text(probe.into()))
         .await
-        .unwrap();
+        .must();
     assert!(
         tokio::time::timeout(Duration::from_millis(300), receive(&mut unregistered))
             .await

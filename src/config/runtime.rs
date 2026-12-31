@@ -342,6 +342,8 @@ impl Default for Config {
             cdr_rollup_interval: default_cdr_rollup_interval(),
             log_rotation: String::new(),
             http_access_skip_paths: Vec::new(),
+            http_cors_allowed_origins: Vec::new(),
+            http_security_headers: true,
             proxy: ProxyConfig::default(),
             callrecord: None,
             ice_servers: None,
@@ -382,6 +384,7 @@ impl Default for Config {
             cluster: None,
             outbound: None,
             campaign: None,
+            billing: None,
             ai: None,
             realtime: None,
             cipher: None,
@@ -479,8 +482,8 @@ impl Config {
         Ok(config)
     }
 
-    /// Validate the optional `[proxy.stir_shaken]` and `[proxy.siprec]`
-    /// sections at boot so misconfigured keys / servers fail fast.
+    /// Validate the optional `[proxy.stir_shaken]`, `[proxy.siprec]` and
+    /// `[billing]` sections at boot so misconfigured keys / servers fail fast.
     pub(crate) fn validate_proxy_security_sections(&self) -> Result<(), Error> {
         if let Some(cfg) = self.proxy.stir_shaken.as_ref() {
             cfg.validate()
@@ -489,6 +492,10 @@ impl Config {
         if let Some(cfg) = self.proxy.siprec.as_ref() {
             cfg.validate()
                 .map_err(|err| anyhow::anyhow!("invalid [proxy.siprec]: {err}"))?;
+        }
+        if let Some(cfg) = self.billing.as_ref().filter(|cfg| cfg.enabled) {
+            cfg.validate()
+                .map_err(|err| anyhow::anyhow!("invalid [billing]: {err}"))?;
         }
         Ok(())
     }

@@ -693,6 +693,28 @@ fn spawn_quality_connection(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
 
@@ -747,7 +769,7 @@ mod tests {
         writer
             .send_all(&mut messages)
             .await
-            .expect("idle audio is not a blocked write");
+            .must();
     }
 
     #[cfg(feature = "console")]
@@ -756,7 +778,7 @@ mod tests {
         let event: QualityEvent = serde_json::from_str(
             r#"{"type":"command","command":{"action":"mute","track_id":"caller"}}"#,
         )
-        .expect("command event parses");
+        .must();
         let QualityEvent::Command { command } = event else {
             panic!("expected Command variant");
         };
@@ -769,7 +791,7 @@ mod tests {
     #[test]
     fn quality_switch_wire_format_parses() {
         let event: QualityEvent =
-            serde_json::from_str(r#"{"type":"switch","sides":"both"}"#).expect("switch parses");
+            serde_json::from_str(r#"{"type":"switch","sides":"both"}"#).must();
         let QualityEvent::Switch { sides } = event else {
             panic!("expected Switch variant");
         };
@@ -786,10 +808,10 @@ mod tests {
         let cmd = crate::call::domain::CallCommand::QualitySwitchSides {
             sides: QualitySides::Callee,
         };
-        let json = serde_json::to_value(&cmd).unwrap();
+        let json = serde_json::to_value(&cmd).must();
         assert_eq!(json["type"], "quality_switch_sides");
         assert_eq!(json["sides"], "callee");
-        let back: crate::call::domain::CallCommand = serde_json::from_value(json).unwrap();
+        let back: crate::call::domain::CallCommand = serde_json::from_value(json).must();
         assert!(matches!(
             back,
             crate::call::domain::CallCommand::QualitySwitchSides {
@@ -845,7 +867,7 @@ mod tests {
             serde_json::json!({"action":"start_quality_check"}),
             serde_json::json!({"action":"stop_quality_check"}),
         ] {
-            let command: CallCommandPayload = serde_json::from_value(rejected).unwrap();
+            let command: CallCommandPayload = serde_json::from_value(rejected).must();
             assert!(
                 !quality_command_allowed(&command),
                 "{command:?} must be rejected by the allowlist"
@@ -859,7 +881,7 @@ mod tests {
             serde_json::json!({"action":"play","source":{"type":"tone","frequency":440,"duration_ms":1000}}),
             serde_json::json!({"action":"hangup","reason":null,"code":null,"initiator":null}),
         ] {
-            let command: CallCommandPayload = serde_json::from_value(allowed).unwrap();
+            let command: CallCommandPayload = serde_json::from_value(allowed).must();
             assert!(
                 quality_command_allowed(&command),
                 "{command:?} must be allowed by the allowlist"
@@ -872,20 +894,20 @@ mod tests {
     async fn quality_command_dispatch_converts_and_audits() {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let command: crate::console::handlers::call_control::CallCommandPayload =
-            serde_json::from_str(r#"{"action":"mute","track_id":"caller"}"#).unwrap();
+            serde_json::from_str(r#"{"action":"mute","track_id":"caller"}"#).must();
         dispatch_quality_command("call-1", QualitySide::Caller, command, Some(&tx));
         // First message: the converted console command.
-        match rx.recv().await.expect("converted command") {
+        match rx.recv().await.must() {
             crate::call::domain::CallCommand::MuteTrack { track_id } => {
                 assert_eq!(track_id, "caller");
             }
             other => panic!("expected MuteTrack, got {other:?}"),
         }
         // Second message: the audit trace entry.
-        match rx.recv().await.expect("audit trace") {
+        match rx.recv().await.must() {
             crate::call::domain::CallCommand::Trace { event } => {
                 assert_eq!(event.side.as_deref(), Some("caller"));
-                let detail = event.detail.expect("trace detail");
+                let detail = event.detail.must();
                 assert_eq!(detail["source"], "realtime_quality");
                 assert_eq!(detail["command"], "mute");
                 assert_eq!(detail["outcome"], "dispatched");
@@ -899,14 +921,14 @@ mod tests {
     async fn quality_command_dispatch_rejects_lifecycle_commands() {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let command: crate::console::handlers::call_control::CallCommandPayload =
-            serde_json::from_str(r#"{"action":"start_quality_check"}"#).unwrap();
+            serde_json::from_str(r#"{"action":"start_quality_check"}"#).must();
         dispatch_quality_command("call-1", QualitySide::Callee, command, Some(&tx));
         // Only the rejection audit trace arrives; the command itself is dropped.
-        match rx.recv().await.expect("rejection trace") {
+        match rx.recv().await.must() {
             crate::call::domain::CallCommand::Trace { event } => {
                 assert_eq!(event.side.as_deref(), Some("callee"));
                 assert_eq!(
-                    event.detail.expect("trace detail")["outcome"],
+                    event.detail.must()["outcome"],
                     "rejected_by_allowlist"
                 );
             }

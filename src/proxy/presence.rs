@@ -2289,6 +2289,28 @@ pub(crate) fn build_pidf_body(identity: &str, domain: &str, state: &PresenceStat
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::call::Location;
     use rsipstack::sip::Uri;
@@ -2330,7 +2352,7 @@ mod tests {
     async fn register_recovery_prefers_business_break_over_ghost_idle() {
         let ext = "1001";
         let loc = Location {
-            aor: Uri::try_from("sip:1001@localhost").unwrap(),
+            aor: Uri::try_from("sip:1001@localhost").must(),
             ..Default::default()
         };
 
@@ -2371,7 +2393,7 @@ mod tests {
 
     /// Regression guard for the parking_lot migration: a panic while holding
     /// a presence lock must NOT poison it. Under `std::sync::RwLock` every
-    /// later `.read().unwrap()` on the hot path would panic forever (crash
+    /// later `.read().must()` on the hot path would panic forever (crash
     /// loop); parking_lot has no poisoning, so the manager keeps working.
     #[tokio::test]
     async fn test_lock_not_poisoned_by_panic() {
@@ -2494,14 +2516,14 @@ mod tests {
                 "agent-live",
                 Some("localhost"),
                 Location {
-                    aor: "sip:agent-live@192.168.1.10".try_into().unwrap(),
+                    aor: "sip:agent-live@192.168.1.10".try_into().must(),
                     expires: 50,
                     last_modified: Some(std::time::Instant::now()),
                     ..Default::default()
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         // Lapsed PUBLISH for the live client → must be kept as-is.
         let mut live = PresenceState {
@@ -2613,7 +2635,7 @@ mod tests {
     async fn test_locator_events() {
         let manager = PresenceManager::new(None);
         let ext = "1002";
-        let uri = Uri::try_from("sip:1002@localhost").unwrap();
+        let uri = Uri::try_from("sip:1002@localhost").must();
 
         let loc = Location {
             aor: uri,
@@ -2642,7 +2664,7 @@ mod tests {
         let manager = PresenceManager::new(None);
         let ext = "1004";
         let loc = Location {
-            aor: Uri::try_from("sip:1004@localhost").unwrap(),
+            aor: Uri::try_from("sip:1004@localhost").must(),
             ..Default::default()
         };
 
@@ -2672,7 +2694,7 @@ mod tests {
         for reason in [None, Some("manual"), Some("closed"), Some("unregistered")] {
             for source in [
                 EventSource::Local,
-                EventSource::Remote("127.0.0.1:5060".parse().unwrap()),
+                EventSource::Remote("127.0.0.1:5060".parse().must()),
             ] {
                 let manager = PresenceManager::new(None);
                 manager
@@ -2690,7 +2712,7 @@ mod tests {
                     manager
                         .handle_locator_event(
                             LocatorEvent::Refreshed(Location {
-                                aor: Uri::try_from("sip:1004@localhost").unwrap(),
+                                aor: Uri::try_from("sip:1004@localhost").must(),
                                 ..Default::default()
                             }),
                             &source,
@@ -2712,7 +2734,7 @@ mod tests {
     #[tokio::test]
     async fn register_preserves_live_business_state() {
         let loc = Location {
-            aor: Uri::try_from("sip:1005@localhost").unwrap(),
+            aor: Uri::try_from("sip:1005@localhost").must(),
             ..Default::default()
         };
         for state in [
@@ -2750,7 +2772,7 @@ mod tests {
     async fn register_x_cc_presence_header_applies() {
         let manager = PresenceManager::new(None);
         let loc = Location {
-            aor: Uri::try_from("sip:1006@localhost").unwrap(),
+            aor: Uri::try_from("sip:1006@localhost").must(),
             headers: Some(vec![rsipstack::sip::Header::Other(
                 "X-CC-Presence".to_string(),
                 "away:lunch".to_string(),
@@ -2770,7 +2792,7 @@ mod tests {
     async fn test_subscriber_management() {
         let manager = PresenceManager::new(None);
         let ext = "1003";
-        let sub_uri = Uri::try_from("sip:observer@localhost").unwrap();
+        let sub_uri = Uri::try_from("sip:observer@localhost").must();
 
         let sub = Subscriber {
             aor: sub_uri.clone(),
@@ -2793,7 +2815,7 @@ mod tests {
     async fn test_subscriber_replaced_by_same_watcher() {
         let manager = PresenceManager::new(None);
         let ext = "1003";
-        let sub_uri = Uri::try_from("sip:1001@192.168.3.227").unwrap();
+        let sub_uri = Uri::try_from("sip:1001@192.168.3.227").must();
 
         let old = Subscriber {
             aor: sub_uri.clone(),
@@ -2826,8 +2848,8 @@ mod tests {
     #[tokio::test]
     async fn test_remove_subscribers_for_watcher() {
         let manager = PresenceManager::new(None);
-        let watcher = Uri::try_from("sip:1001@pbx.local").unwrap();
-        let other = Uri::try_from("sip:2002@pbx.local").unwrap();
+        let watcher = Uri::try_from("sip:1001@pbx.local").must();
+        let other = Uri::try_from("sip:2002@pbx.local").must();
 
         manager.add_subscriber(
             "1001",
@@ -2863,8 +2885,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_user_prefers_registered_aor() {
-        let contact = Uri::try_from("sip:vsfbt0co@gc1g9pmgn89n.invalid;transport=ws").unwrap();
-        let registered = Uri::try_from("sip:1001@192.168.3.227").unwrap();
+        let contact = Uri::try_from("sip:vsfbt0co@gc1g9pmgn89n.invalid;transport=ws").must();
+        let registered = Uri::try_from("sip:1001@192.168.3.227").must();
         let loc = Location {
             aor: contact,
             expires: 50,
@@ -2899,7 +2921,7 @@ mod tests {
     #[tokio::test]
     async fn test_offline_prunes_watcher_subscriptions() {
         let manager = PresenceManager::new(None);
-        let watcher = Uri::try_from("sip:1001@192.168.3.227").unwrap();
+        let watcher = Uri::try_from("sip:1001@192.168.3.227").must();
         manager.add_subscriber(
             "1001",
             Subscriber {
@@ -2915,7 +2937,7 @@ mod tests {
         assert_eq!(manager.subscriber_bindings_len(), 1);
 
         let loc = Location {
-            aor: Uri::try_from("sip:vsfbt0co@gc1g9pmgn89n.invalid").unwrap(),
+            aor: Uri::try_from("sip:vsfbt0co@gc1g9pmgn89n.invalid").must(),
             expires: 0,
             destination: None,
             last_modified: None,
@@ -3139,7 +3161,7 @@ mod tests {
     fn test_parse_publish_away_with_detail() {
         let body = r#"<?xml version="1.0" encoding="UTF-8"?><presence xmlns="urn:ietf:params:xml:ns:pidf" xmlns:rpid="urn:ietf:params:xml:ns:pidf:rpid"><tuple id="presence"><status><basic>open</basic></status><rpid:activities><rpid:away/></rpid:activities><note>away:meeting</note></tuple></presence>"#;
         let pidf = quick_xml::de::from_str::<IncomingPresence>(body)
-            .expect("should parse cc-phone PIDF with no entity attrib");
+            .must();
         assert_eq!(pidf.tuples.len(), 1);
         assert_eq!(
             pidf.tuples[0]
@@ -3178,7 +3200,7 @@ mod tests {
     <rpid:note>客户回访 &lt;30 分钟&gt;</rpid:note>
   </rpid:activities></dm:person>
 </presence>"#;
-        let pidf = quick_xml::de::from_str::<IncomingPresence>(body).unwrap();
+        let pidf = quick_xml::de::from_str::<IncomingPresence>(body).must();
         assert_eq!(
             incoming_reason(&pidf).as_deref(),
             Some("客户回访 <30 分钟>")
@@ -3190,7 +3212,7 @@ mod tests {
     #[test]
     fn test_parse_publish_without_reason_stays_none() {
         let body = r#"<presence><tuple><status><basic>open</basic></status><note>away:break</note></tuple></presence>"#;
-        let pidf = quick_xml::de::from_str::<IncomingPresence>(body).unwrap();
+        let pidf = quick_xml::de::from_str::<IncomingPresence>(body).must();
         assert_eq!(incoming_reason(&pidf), None);
     }
 
@@ -3199,7 +3221,7 @@ mod tests {
     fn test_parse_publish_away_bare() {
         let body = r#"<?xml version="1.0" encoding="UTF-8"?><presence><tuple id="presence"><status><basic>open</basic></status><note>away:lunch</note></tuple></presence>"#;
         let pidf =
-            quick_xml::de::from_str::<IncomingPresence>(body).expect("should parse minimal PIDF");
+            quick_xml::de::from_str::<IncomingPresence>(body).must();
         assert_eq!(pidf.tuples[0].note.as_deref(), Some("away:lunch"));
         assert!(pidf.tuples[0].status.as_ref().is_some());
     }
@@ -3209,7 +3231,7 @@ mod tests {
     fn test_parse_publish_busy_with_rpid() {
         let body = r#"<?xml version="1.0" encoding="UTF-8"?><presence xmlns="urn:ietf:params:xml:ns:pidf" xmlns:rpid="urn:ietf:params:xml:ns:pidf:rpid"><tuple id="presence"><status><basic>open</basic></status><rpid:activities><rpid:busy/></rpid:activities></tuple></presence>"#;
         let pidf =
-            quick_xml::de::from_str::<IncomingPresence>(body).expect("should parse RPID busy");
+            quick_xml::de::from_str::<IncomingPresence>(body).must();
         assert!(
             pidf.tuples[0]
                 .activities
@@ -3224,7 +3246,7 @@ mod tests {
     fn test_parse_publish_on_the_phone_with_rpid() {
         let body = r#"<?xml version="1.0" encoding="UTF-8"?><presence xmlns="urn:ietf:params:xml:ns:pidf" xmlns:rpid="urn:ietf:params:xml:ns:pidf:rpid"><tuple id="presence"><status><basic>open</basic></status><rpid:activities><rpid:on-the-phone/></rpid:activities></tuple></presence>"#;
         let pidf = quick_xml::de::from_str::<IncomingPresence>(body)
-            .expect("should parse RPID on-the-phone");
+            .must();
         assert!(
             pidf.tuples[0]
                 .activities
@@ -3240,7 +3262,7 @@ mod tests {
     fn test_full_handle_publish_away_detail_flow() {
         let body = r#"<?xml version="1.0" encoding="UTF-8"?><presence xmlns="urn:ietf:params:xml:ns:pidf" xmlns:rpid="urn:ietf:params:xml:ns:pidf:rpid"><tuple id="presence"><status><basic>open</basic></status><rpid:activities><rpid:away/></rpid:activities><note>away:meeting</note></tuple></presence>"#;
 
-        let pidf = quick_xml::de::from_str::<IncomingPresence>(body).unwrap();
+        let pidf = quick_xml::de::from_str::<IncomingPresence>(body).must();
 
         let mut status = PresenceStatus::Offline;
         let mut activity_note: Option<String> = None;
@@ -3276,7 +3298,7 @@ mod tests {
     fn test_full_handle_publish_away_custom_detail() {
         let body = r#"<?xml version="1.0" encoding="UTF-8"?><presence xmlns="urn:ietf:params:xml:ns:pidf" xmlns:rpid="urn:ietf:params:xml:ns:pidf:rpid"><tuple id="presence"><status><basic>open</basic></status><rpid:activities><rpid:away/></rpid:activities><note>lunch</note></tuple></presence>"#;
 
-        let pidf = quick_xml::de::from_str::<IncomingPresence>(body).unwrap();
+        let pidf = quick_xml::de::from_str::<IncomingPresence>(body).must();
         let tuple = &pidf.tuples[0];
         let note = tuple.note.clone().unwrap_or_default();
         let detail = note

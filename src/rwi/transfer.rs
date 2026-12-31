@@ -726,6 +726,30 @@ impl TransferController {
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use crate::proxy::active_call_registry::ActiveProxyCallEntry;
     use crate::proxy::proxy_call::sip_session::SipSession;
@@ -802,9 +826,9 @@ mod tests {
             let tx = ctrl
                 .execute_blind_transfer(call_id.into(), target.into())
                 .await
-                .unwrap();
+                .must();
             assert!(matches!(
-                commands.try_recv().unwrap(),
+                commands.try_recv().must(),
                 CallCommand::Transfer { .. }
             ));
             assert!(
@@ -812,18 +836,18 @@ mod tests {
                 "dispatch is not completion"
             );
             assert_eq!(
-                events.try_recv().unwrap().event.event_type,
+                events.try_recv().must().event.event_type,
                 "call_transfer_accepted"
             );
             let status = if index % 2 == 0 { 200 } else { 500 };
             let finished = ctrl
                 .handle_notify_by_call_id(call_id, status)
                 .await
-                .unwrap();
+                .must();
             assert_eq!(finished.transfer_id, tx.transfer_id);
             assert!(ctrl.transactions.is_empty());
             assert_eq!(
-                events.try_recv().unwrap().event.event_type,
+                events.try_recv().must().event.event_type,
                 if status == 200 {
                     "call_transferred"
                 } else {
@@ -855,21 +879,21 @@ mod tests {
         let bridge = ctrl
             .initiate_blind_transfer("call".into(), "bridge:ws://peer".into())
             .await
-            .unwrap();
+            .must();
         let other = ctrl
             .initiate_blind_transfer("other-call".into(), "bridge:ws://other".into())
             .await
-            .unwrap();
+            .must();
         let sip = ctrl
             .initiate_blind_transfer("sip-call".into(), "sip:target@local".into())
             .await
-            .unwrap();
+            .must();
 
         for status in [100, 180, 183] {
-            ctrl.handle_notify_by_call_id("call", status).await.unwrap();
+            ctrl.handle_notify_by_call_id("call", status).await.must();
             assert!(ctrl.transactions.contains_key(&bridge.transfer_id));
         }
-        let completed = ctrl.handle_notify_by_call_id("call", 200).await.unwrap();
+        let completed = ctrl.handle_notify_by_call_id("call", 200).await.must();
         assert_eq!(completed.transfer_id, bridge.transfer_id);
         assert_eq!(completed.status, TransferStatus::Completed);
         assert!(!ctrl.transactions.contains_key(&bridge.transfer_id));
@@ -879,7 +903,7 @@ mod tests {
         let failed = ctrl
             .handle_notify_by_call_id("other-call", 500)
             .await
-            .unwrap();
+            .must();
         assert_eq!(failed.transfer_id, other.transfer_id);
         assert_eq!(
             failed.status,
@@ -891,27 +915,27 @@ mod tests {
 
         ctrl.handle_refer_response_by_call_id("sip-call", 202)
             .await
-            .unwrap();
+            .must();
         assert!(ctrl.transactions.contains_key(&sip.transfer_id));
         ctrl.handle_notify_by_call_id("sip-call", 180)
             .await
-            .unwrap();
+            .must();
         assert!(ctrl.transactions.contains_key(&sip.transfer_id));
         let completed = ctrl
             .handle_notify_by_call_id("sip-call", 200)
             .await
-            .unwrap();
+            .must();
         assert_eq!(completed.status, TransferStatus::Completed);
         assert!(ctrl.transactions.is_empty());
 
         let rejected = ctrl
             .initiate_blind_transfer("sip-call".into(), "sip:target@local".into())
             .await
-            .unwrap();
+            .must();
         let failed = ctrl
             .handle_notify_by_call_id("sip-call", 486)
             .await
-            .unwrap();
+            .must();
         assert_eq!(failed.transfer_id, rejected.transfer_id);
         assert_eq!(
             failed.status,
@@ -961,14 +985,14 @@ mod tests {
             .await;
         assert!(result.is_ok(), "expected Ok, got {:?}", result);
 
-        let tx = result.unwrap();
+        let tx = result.must();
         assert_eq!(tx.call_id, call_id);
         assert_eq!(tx.target, target);
 
         // The Transfer command must have been sent to the SipSession channel
         let cmd = cmd_rx
             .try_recv()
-            .expect("expected a CallCommand to be dispatched");
+            .must();
         match cmd {
             CallCommand::Transfer {
                 leg_id,
@@ -1025,12 +1049,12 @@ mod tests {
             .execute_replace_transfer(call_id.to_string(), target.to_string())
             .await;
         assert!(result.is_ok(), "expected Ok, got {:?}", result);
-        let tx = result.unwrap();
+        let tx = result.must();
         assert_eq!(tx.mode, TransferMode::Replaces);
 
         let cmd = cmd_rx
             .try_recv()
-            .expect("expected a CallCommand to be dispatched");
+            .must();
         match cmd {
             CallCommand::Transfer {
                 leg_id,
@@ -1056,12 +1080,12 @@ mod tests {
         let tx = ctrl
             .execute_replace_transfer(call_id.to_string(), "sip:target@local".to_string())
             .await
-            .expect("replace transfer should start");
+            .must();
 
         let updated = ctrl
             .handle_refer_response(tx.transfer_id.clone(), 486)
             .await
-            .expect("transaction should exist");
+            .must();
 
         assert_eq!(updated.mode, TransferMode::Replaces);
         assert_eq!(
@@ -1129,13 +1153,13 @@ mod tests {
         let tx = ctrl
             .initiate_blind_transfer(call_id.to_string(), "sip:t@local".to_string())
             .await
-            .expect("initiate_blind_transfer should succeed");
+            .must();
 
         let result = ctrl
             .handle_refer_response(tx.transfer_id.clone(), 202)
             .await;
         assert!(result.is_some());
-        let updated = result.unwrap();
+        let updated = result.must();
         assert_eq!(updated.status, TransferStatus::Accepted);
         assert_eq!(updated.sip_status, Some(202));
     }
@@ -1154,13 +1178,13 @@ mod tests {
         let tx = ctrl
             .initiate_blind_transfer(call_id.to_string(), "sip:t@local".to_string())
             .await
-            .expect("initiate_blind_transfer should succeed");
+            .must();
 
         let result = ctrl
             .handle_refer_response(tx.transfer_id.clone(), 486)
             .await;
         assert!(result.is_some());
-        let updated = result.unwrap();
+        let updated = result.must();
         assert!(
             matches!(updated.status, TransferStatus::Failed(_)),
             "should be Failed, got {:?}",
@@ -1193,11 +1217,11 @@ mod tests {
         let tx = ctrl
             .initiate_blind_transfer(call_id.to_string(), "sip:t@local".to_string())
             .await
-            .expect("initiate_blind_transfer should succeed");
+            .must();
 
         let result = ctrl.handle_notify(tx.transfer_id.clone(), 200).await;
         assert!(result.is_some());
-        let updated = result.unwrap();
+        let updated = result.must();
         assert_eq!(updated.status, TransferStatus::Completed);
     }
 
@@ -1211,11 +1235,11 @@ mod tests {
         let tx = ctrl
             .initiate_blind_transfer(call_id.to_string(), "sip:t@local".to_string())
             .await
-            .expect("initiate_blind_transfer should succeed");
+            .must();
 
         let result = ctrl.handle_notify(tx.transfer_id.clone(), 100).await;
         assert!(result.is_some());
-        let updated = result.unwrap();
+        let updated = result.must();
         assert_eq!(updated.status, TransferStatus::NotifyTrying);
     }
 
@@ -1233,11 +1257,11 @@ mod tests {
         let tx = ctrl
             .initiate_blind_transfer(call_id.to_string(), "sip:t@local".to_string())
             .await
-            .expect("initiate_blind_transfer should succeed");
+            .must();
 
         let result = ctrl.handle_notify(tx.transfer_id.clone(), 486).await;
         assert!(result.is_some());
-        let updated = result.unwrap();
+        let updated = result.must();
         assert!(
             matches!(updated.status, TransferStatus::Failed(_)),
             "should be Failed, got {:?}",
@@ -1392,13 +1416,13 @@ mod tests {
         let tx = ctrl
             .initiate_blind_transfer(call_id.to_string(), "sip:t@local".to_string())
             .await
-            .expect("initiate should succeed");
+            .must();
 
         let result = ctrl
             .handle_refer_response(tx.transfer_id.clone(), 100)
             .await;
         assert!(result.is_some());
-        let updated = result.unwrap();
+        let updated = result.must();
         // 1xx must not change a pre-Accepted transaction to Failed/Completed
         assert_eq!(updated.status, TransferStatus::Accepted);
         assert_eq!(updated.sip_status, Some(100));
@@ -1418,13 +1442,13 @@ mod tests {
         let tx = ctrl
             .initiate_blind_transfer(call_id.to_string(), "sip:t@local".to_string())
             .await
-            .expect("initiate should succeed");
+            .must();
 
         let result = ctrl
             .handle_refer_response(tx.transfer_id.clone(), 500)
             .await;
         assert!(result.is_some());
-        let updated = result.unwrap();
+        let updated = result.must();
         assert!(
             matches!(updated.status, TransferStatus::Failed(_)),
             "5xx should mark transaction Failed, got {:?}",
@@ -1447,11 +1471,11 @@ mod tests {
         let tx = ctrl
             .initiate_blind_transfer(call_id.to_string(), "sip:t@local".to_string())
             .await
-            .expect("initiate should succeed");
+            .must();
 
         let result = ctrl.handle_notify(tx.transfer_id.clone(), 180).await;
         assert!(result.is_some());
-        assert_eq!(result.unwrap().status, TransferStatus::NotifyProgress);
+        assert_eq!(result.must().status, TransferStatus::NotifyProgress);
     }
 
     /// NOTIFY 183 moves the transaction to NotifyProgress.
@@ -1464,11 +1488,11 @@ mod tests {
         let tx = ctrl
             .initiate_blind_transfer(call_id.to_string(), "sip:t@local".to_string())
             .await
-            .expect("initiate should succeed");
+            .must();
 
         let result = ctrl.handle_notify(tx.transfer_id.clone(), 183).await;
         assert!(result.is_some());
-        assert_eq!(result.unwrap().status, TransferStatus::NotifyProgress);
+        assert_eq!(result.must().status, TransferStatus::NotifyProgress);
     }
 
     // ────────────────────────────────────────────────────────────────────────────
@@ -1485,11 +1509,11 @@ mod tests {
         let _tx = ctrl
             .initiate_blind_transfer(call_id.to_string(), "sip:t@local".to_string())
             .await
-            .expect("initiate should succeed");
+            .must();
 
         let result = ctrl.handle_refer_response_by_call_id(call_id, 202).await;
         assert!(result.is_some(), "should find transaction by call_id");
-        let updated = result.unwrap();
+        let updated = result.must();
         assert_eq!(updated.call_id, call_id);
         assert_eq!(updated.sip_status, Some(202));
     }
@@ -1514,11 +1538,11 @@ mod tests {
         let _tx = ctrl
             .initiate_blind_transfer(call_id.to_string(), "sip:t@local".to_string())
             .await
-            .expect("initiate should succeed");
+            .must();
 
         let result = ctrl.handle_notify_by_call_id(call_id, 100).await;
         assert!(result.is_some(), "should find transaction by call_id");
-        let updated = result.unwrap();
+        let updated = result.must();
         assert_eq!(updated.status, TransferStatus::NotifyTrying);
     }
 
@@ -1537,12 +1561,12 @@ mod tests {
         let tx = ctrl
             .initiate_attended_transfer(call_id.to_string(), "sip:consult@local".to_string())
             .await
-            .expect("initiate should succeed");
+            .must();
 
         let consult_id = tx
             .consultation_call_id
             .clone()
-            .expect("consultation_call_id must be set");
+            .must();
 
         register_talking_call(&registry, &consult_id);
 
@@ -1554,7 +1578,7 @@ mod tests {
             "complete_attended_transfer should succeed, got {:?}",
             result
         );
-        let completed = result.unwrap();
+        let completed = result.must();
         assert_eq!(completed.status, TransferStatus::Completed);
 
         // Drain commands: the first is Hold (from initiate), the second is Bridge.
@@ -1579,7 +1603,7 @@ mod tests {
         let _tx = ctrl
             .initiate_attended_transfer(call_id.to_string(), "sip:consult@local".to_string())
             .await
-            .expect("initiate should succeed");
+            .must();
 
         let result = ctrl
             .complete_attended_transfer(call_id.to_string(), "totally-wrong-consult-id".to_string())
@@ -1602,12 +1626,12 @@ mod tests {
         let tx = ctrl
             .initiate_attended_transfer(call_id.to_string(), "sip:consult@local".to_string())
             .await
-            .expect("initiate should succeed");
+            .must();
 
         let consult_id = tx
             .consultation_call_id
             .clone()
-            .expect("consultation_call_id must be set");
+            .must();
 
         let result = ctrl.cancel_attended_transfer(consult_id.clone()).await;
         assert!(
@@ -1615,7 +1639,7 @@ mod tests {
             "cancel_attended_transfer should succeed, got {:?}",
             result
         );
-        assert_eq!(result.unwrap().status, TransferStatus::Canceled);
+        assert_eq!(result.must().status, TransferStatus::Canceled);
     }
 
     /// cancel_attended_transfer with unknown consultation_call_id returns InvalidState.
@@ -1643,12 +1667,12 @@ mod tests {
         let tx = ctrl
             .initiate_attended_transfer(call_id.to_string(), "sip:consult@local".to_string())
             .await
-            .expect("initiate should succeed");
+            .must();
 
         let consult_id = tx
             .consultation_call_id
             .clone()
-            .expect("consultation_call_id must be set");
+            .must();
 
         // Simulate hangup by removing the original call from registry
         registry.remove(call_id);

@@ -1,3 +1,25 @@
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use anyhow::{Result, anyhow};
 use rsipstack::dialog::DialogId;
 use rsipstack::dialog::authenticate::Credential;
@@ -112,11 +134,11 @@ impl WebRtcRxTap {
     }
 
     pub fn snapshot(&self) -> Vec<ObservedRtp> {
-        self.packets.lock().unwrap().clone()
+        self.packets.lock().must().clone()
     }
 
     pub fn len(&self) -> usize {
-        self.packets.lock().unwrap().len()
+        self.packets.lock().must().len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -132,7 +154,7 @@ impl WebRtcRxTap {
 
 impl rustrtc::peer_connection::RtpObserver for WebRtcRxTap {
     fn on_ingress(&self, packet: &rustrtc::rtp::RtpPacket, _src_addr: SocketAddr) {
-        let mut buf = self.packets.lock().unwrap();
+        let mut buf = self.packets.lock().must();
         if buf.len() < self.capacity {
             buf.push(ObservedRtp {
                 payload_type: packet.header.payload_type,
@@ -229,7 +251,7 @@ impl TestUa {
     pub fn get_addr(&self) -> std::net::SocketAddr {
         format!("127.0.0.1:{}", self.config.local_port)
             .parse()
-            .unwrap()
+            .must()
     }
 
     pub fn new(config: TestUaConfig) -> Self {
@@ -363,7 +385,7 @@ impl TestUa {
         if let Some(dialog_layer) = &self.dialog_layer {
             let dialog_layer_clone = dialog_layer.clone();
             let state_sender_clone = state_sender.clone();
-            let contact_clone = self.contact_uri.clone().unwrap();
+            let contact_clone = self.contact_uri.clone().must();
             let cancel_token = self.cancel_token.clone();
             let received_sdps_clone = self.received_offer_sdps.clone();
             let incoming_from_users_clone = self.incoming_from_users.clone();
@@ -864,7 +886,7 @@ impl TestUa {
                     .get(dialog_id)
                     .cloned()
                     .ok_or_else(|| anyhow!("No received offer for WebRTC answer"))?;
-                let pc = self.webrtc_pc.as_ref().expect("webrtc pc");
+                let pc = self.webrtc_pc.as_ref().must();
                 let desc = rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, &offer)
                     .map_err(|e| anyhow!("parse offer failed: {}", e))?;
                 pc.set_remote_description(desc)
@@ -984,7 +1006,7 @@ impl TestUa {
                 Dialog::Invite(d) => {
                     let contact = rsipstack::sip::typed::Contact {
                         display_name: None,
-                        uri: self.contact_uri.clone().unwrap(),
+                        uri: self.contact_uri.clone().must(),
                         params: vec![],
                     };
 
@@ -1794,20 +1816,20 @@ mod tests {
     async fn test_basic_registration() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::None)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(25000);
         let alice = Arc::new(
             TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                 .await
-                .unwrap(),
+                .must(),
         );
 
         let bob_port = portpicker::pick_unused_port().unwrap_or(25001);
         let bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
             .await
-            .unwrap();
+            .must();
 
         assert!(
             alice.register().await.is_ok(),
@@ -1839,24 +1861,24 @@ mod tests {
         ] {
             println!("Testing call flow with MediaProxyMode::{:?}", mode);
 
-            let proxy = E2eTestServer::start_with_mode(mode).await.unwrap();
+            let proxy = E2eTestServer::start_with_mode(mode).await.must();
             let proxy_addr = proxy.proxy_addr;
 
             let alice_port = portpicker::pick_unused_port().unwrap_or(25010);
             let alice = Arc::new(
                 TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                     .await
-                    .unwrap(),
+                    .must(),
             );
 
             let bob_port = portpicker::pick_unused_port().unwrap_or(25011);
             let bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
                 .await
-                .unwrap();
+                .must();
 
             // Register both users
-            alice.register().await.unwrap();
-            bob.register().await.unwrap();
+            alice.register().await.must();
+            bob.register().await.must();
             sleep(Duration::from_millis(50)).await; // Optimized wait time
             // Test call with SDP: spawn caller and handle callee events concurrently
             let sdp_offer = create_test_sdp("192.168.1.100", 5004, true);
@@ -1870,7 +1892,7 @@ mod tests {
             let mut answered = false;
             for _ in 0..80 {
                 // up to ~2 seconds with 25ms sleeps
-                let bob_events = bob.process_dialog_events().await.unwrap();
+                let bob_events = bob.process_dialog_events().await.must();
                 for event in &bob_events {
                     if let TestUaEvent::IncomingCall(incoming_id, _) = event {
                         // Send ringing
@@ -1920,23 +1942,23 @@ mod tests {
     async fn test_call_rejection_scenarios() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::Auto)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(25020);
         let alice = Arc::new(
             TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                 .await
-                .unwrap(),
+                .must(),
         );
 
         let bob_port = portpicker::pick_unused_port().unwrap_or(25021);
         let bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
             .await
-            .unwrap();
+            .must();
 
-        alice.register().await.unwrap();
-        bob.register().await.unwrap();
+        alice.register().await.must();
+        bob.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         // Test immediate rejection
@@ -1953,7 +1975,7 @@ mod tests {
             // used to pass without ever rejecting a call).
             let mut rejected = false;
             for _ in 0..80 {
-                let bob_events = bob.process_dialog_events().await.unwrap();
+                let bob_events = bob.process_dialog_events().await.must();
                 for event in &bob_events {
                     if let TestUaEvent::IncomingCall(incoming_id, _) = event {
                         assert!(
@@ -1984,7 +2006,7 @@ mod tests {
             });
             let mut rejected = false;
             for _ in 0..80 {
-                let bob_events = bob.process_dialog_events().await.unwrap();
+                let bob_events = bob.process_dialog_events().await.must();
                 for event in &bob_events {
                     if let TestUaEvent::IncomingCall(incoming_id, _) = event {
                         bob.send_ringing(incoming_id, None).await.ok();
@@ -2016,17 +2038,17 @@ mod tests {
     async fn test_error_handling_and_edge_cases() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::Auto)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(25030);
         let alice = Arc::new(
             TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                 .await
-                .unwrap(),
+                .must(),
         );
 
-        alice.register().await.unwrap();
+        alice.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         // Test call to non-existent user
@@ -2069,7 +2091,7 @@ mod tests {
     async fn test_concurrent_operations() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::All)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         // Create multiple UAs
@@ -2131,23 +2153,23 @@ mod tests {
 
             let proxy = E2eTestServer::start_with_mode(MediaProxyMode::Auto)
                 .await
-                .unwrap();
+                .must();
             let proxy_addr = proxy.proxy_addr;
 
             let alice_port = portpicker::pick_unused_port().unwrap_or(25050);
             let alice = Arc::new(
                 TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                     .await
-                    .unwrap(),
+                    .must(),
             );
 
             let bob_port = portpicker::pick_unused_port().unwrap_or(25051);
             let bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
                 .await
-                .unwrap();
+                .must();
 
-            alice.register().await.unwrap();
-            bob.register().await.unwrap();
+            alice.register().await.must();
+            bob.register().await.must();
             sleep(Duration::from_millis(100)).await;
 
             // Spawn caller in a separate task to allow concurrent processing
@@ -2161,7 +2183,7 @@ mod tests {
                 let max_wait_ms = 5000u64;
                 let iterations = max_wait_ms / 25;
                 for _ in 0..iterations {
-                    let bob_events = bob.process_dialog_events().await.unwrap();
+                    let bob_events = bob.process_dialog_events().await.must();
                     for event in &bob_events {
                         if let TestUaEvent::IncomingCall(incoming_id, _) = event {
                             bob.answer_call(incoming_id, None).await.ok();
@@ -2193,23 +2215,23 @@ mod tests {
     async fn test_dialog_state_monitoring() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::All)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(25060);
         let alice = Arc::new(
             TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                 .await
-                .unwrap(),
+                .must(),
         );
 
         let bob_port = portpicker::pick_unused_port().unwrap_or(25061);
         let bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
             .await
-            .unwrap();
+            .must();
 
-        alice.register().await.unwrap();
-        bob.register().await.unwrap();
+        alice.register().await.must();
+        bob.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         {
@@ -2224,7 +2246,7 @@ mod tests {
                 let mut states_observed: Vec<String> = Vec::new();
                 let mut established_id: Option<DialogId> = None;
                 for i in 0..20 {
-                    let bob_events = bob.process_dialog_events().await.unwrap();
+                    let bob_events = bob.process_dialog_events().await.must();
                     for event in &bob_events {
                         match event {
                             TestUaEvent::IncomingCall(id, _) => {
@@ -2292,23 +2314,23 @@ mod tests {
     async fn test_resource_cleanup() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::All)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(25070);
         let alice = Arc::new(
             TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                 .await
-                .unwrap(),
+                .must(),
         );
 
         let bob_port = portpicker::pick_unused_port().unwrap_or(25071);
         let bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
             .await
-            .unwrap();
+            .must();
 
-        alice.register().await.unwrap();
-        bob.register().await.unwrap();
+        alice.register().await.must();
+        bob.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         // Create and terminate multiple calls to test cleanup
@@ -2322,7 +2344,7 @@ mod tests {
             });
             let callee_fut = async {
                 sleep(Duration::from_millis(100)).await;
-                let bob_events = bob.process_dialog_events().await.unwrap();
+                let bob_events = bob.process_dialog_events().await.must();
                 for event in &bob_events {
                     if let TestUaEvent::IncomingCall(incoming_id, _) = event {
                         bob.answer_call(incoming_id, None).await.ok();
@@ -2362,14 +2384,14 @@ mod tests {
     async fn test_authentication_failures_and_recovery() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::None)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         // Test 1: Wrong password
         let alice_port = portpicker::pick_unused_port().unwrap_or(25080);
         let alice_wrong_pass = TestUa::create_test_ua("alice", "wrongpassword", proxy_addr, alice_port)
             .await
-            .unwrap();
+            .must();
 
         let result = alice_wrong_pass.register().await;
         assert!(
@@ -2380,7 +2402,7 @@ mod tests {
         // Test 2: Correct password after failure
         let alice_correct = TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port + 1)
             .await
-            .unwrap();
+            .must();
         assert!(
             alice_correct.register().await.is_ok(),
             "Registration with correct password should succeed"
@@ -2390,7 +2412,7 @@ mod tests {
         let charlie_port = portpicker::pick_unused_port().unwrap_or(25082);
         let charlie = TestUa::create_test_ua("charlie", "password", proxy_addr, charlie_port)
             .await
-            .unwrap();
+            .must();
         let result = charlie.register().await;
         assert!(
             result.is_err(),
@@ -2408,23 +2430,23 @@ mod tests {
     async fn test_network_timeout_scenarios() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::Auto)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(25090);
         let alice = Arc::new(
             TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                 .await
-                .unwrap(),
+                .must(),
         );
 
         let bob_port = portpicker::pick_unused_port().unwrap_or(25091);
         let bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
             .await
-            .unwrap();
+            .must();
 
-        alice.register().await.unwrap();
-        bob.register().await.unwrap();
+        alice.register().await.must();
+        bob.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         // Rapid short-lived call cycles with proper concurrent callee handling.
@@ -2442,7 +2464,7 @@ mod tests {
 
             let mut answered = false;
             for _ in 0..40 {
-                let events = bob.process_dialog_events().await.unwrap();
+                let events = bob.process_dialog_events().await.must();
                 for e in &events {
                     if let TestUaEvent::IncomingCall(id, _) = e {
                         // Answer quickly (with an answer SDP — a SDP-less 200
@@ -2482,23 +2504,23 @@ mod tests {
     async fn test_dtmf_and_info_messages() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::All)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(25100);
         let alice = Arc::new(
             TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                 .await
-                .unwrap(),
+                .must(),
         );
 
         let bob_port = portpicker::pick_unused_port().unwrap_or(25101);
         let mut bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
             .await
-            .unwrap();
+            .must();
 
-        alice.register().await.unwrap();
-        bob.register().await.unwrap();
+        alice.register().await.must();
+        bob.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         {
@@ -2513,7 +2535,7 @@ mod tests {
             // Wait for call establishment
             let incoming_id = next_incoming_call(&mut bob, 1000)
                 .await
-                .expect("bob should receive IncomingCall");
+                .must();
             {
                 let answer_sdp = create_test_sdp("192.168.1.200", 5006, true);
                 bob.answer_call(&incoming_id, Some(answer_sdp)).await.ok();
@@ -2552,23 +2574,23 @@ mod tests {
     async fn test_call_transfer_scenarios() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::All)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(25110);
         let alice = Arc::new(
             TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                 .await
-                .unwrap(),
+                .must(),
         );
 
         let bob_port = portpicker::pick_unused_port().unwrap_or(25111);
         let mut bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
             .await
-            .unwrap();
+            .must();
 
-        alice.register().await.unwrap();
-        bob.register().await.unwrap();
+        alice.register().await.must();
+        bob.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         // Test blind transfer scenario
@@ -2584,7 +2606,7 @@ mod tests {
             // Establish call
             let incoming_id = next_incoming_call(&mut bob, 1000)
                 .await
-                .expect("bob should receive IncomingCall");
+                .must();
             {
                 let answer_sdp = create_test_sdp("192.168.1.200", 5006, true);
                 bob.answer_call(&incoming_id, Some(answer_sdp)).await.ok();
@@ -2617,23 +2639,23 @@ mod tests {
     async fn test_codec_negotiation() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::All)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(25120);
         let alice = Arc::new(
             TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                 .await
-                .unwrap(),
+                .must(),
         );
 
         let bob_port = portpicker::pick_unused_port().unwrap_or(25121);
         let mut bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
             .await
-            .unwrap();
+            .must();
 
-        alice.register().await.unwrap();
-        bob.register().await.unwrap();
+        alice.register().await.must();
+        bob.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         // Test different codec scenarios
@@ -2664,7 +2686,7 @@ mod tests {
                 });
                 let incoming_id = next_incoming_call(&mut bob, 500)
                     .await
-                    .expect("bob should receive IncomingCall");
+                    .must();
                 {
                     // Answer with compatible codec
                     let answer_sdp = "v=0\r\no=test 456 789 IN IP4 192.168.1.200\r\ns=-\r\nc=IN IP4 192.168.1.200\r\nt=0 0\r\nm=audio 5006 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n";
@@ -2696,23 +2718,23 @@ mod tests {
     async fn test_hold_unhold_scenarios() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::All)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(25130);
         let alice = Arc::new(
             TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                 .await
-                .unwrap(),
+                .must(),
         );
 
         let bob_port = portpicker::pick_unused_port().unwrap_or(25131);
         let mut bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
             .await
-            .unwrap();
+            .must();
 
-        alice.register().await.unwrap();
-        bob.register().await.unwrap();
+        alice.register().await.must();
+        bob.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         {
@@ -2727,7 +2749,7 @@ mod tests {
             // Establish call
             let incoming_id = next_incoming_call(&mut bob, 1000)
                 .await
-                .expect("bob should receive IncomingCall");
+                .must();
             {
                 let answer_sdp = create_test_sdp("192.168.1.200", 5006, true);
                 bob.answer_call(&incoming_id, Some(answer_sdp)).await.ok();
@@ -2767,15 +2789,15 @@ mod tests {
     async fn test_message_retransmission() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::Auto)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(25140);
         let alice = TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
             .await
-            .unwrap();
+            .must();
 
-        alice.register().await.unwrap();
+        alice.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         // Test retransmission by making calls to non-responsive endpoints
@@ -2821,23 +2843,23 @@ mod tests {
     async fn test_ipv6_and_mixed_ip_scenarios() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::All)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(25150);
         let alice = Arc::new(
             TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                 .await
-                .unwrap(),
+                .must(),
         );
 
         let bob_port = portpicker::pick_unused_port().unwrap_or(25151);
         let bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
             .await
-            .unwrap();
+            .must();
 
-        alice.register().await.unwrap();
-        bob.register().await.unwrap();
+        alice.register().await.must();
+        bob.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         // Test IPv6 SDP scenario
@@ -2859,7 +2881,7 @@ a=rtpmap:0 PCMU/8000"#;
         // sees nothing and the callee never answers).
         let mut answered = false;
         for _ in 0..80 {
-            let bob_events = bob.process_dialog_events().await.unwrap();
+            let bob_events = bob.process_dialog_events().await.must();
             for event in &bob_events {
                 if let TestUaEvent::IncomingCall(incoming_id, _) = event {
                     println!("IPv6 SDP call received and processed");
@@ -2901,7 +2923,7 @@ a=candidate:2 1 udp 2130706430 2001:db8::1 54401 typ host"#;
         });
         let mut answered = false;
         for _ in 0..80 {
-            let bob_events = bob.process_dialog_events().await.unwrap();
+            let bob_events = bob.process_dialog_events().await.must();
             for event in &bob_events {
                 if let TestUaEvent::IncomingCall(incoming_id, _) = event {
                     // Answer to complete the call setup
@@ -2935,23 +2957,23 @@ a=candidate:2 1 udp 2130706430 2001:db8::1 54401 typ host"#;
     async fn test_caller_cancel_scenarios() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::Auto)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(26000);
         let alice = Arc::new(
             TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                 .await
-                .unwrap(),
+                .must(),
         );
 
         let bob_port = portpicker::pick_unused_port().unwrap_or(26001);
         let bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
             .await
-            .unwrap();
+            .must();
 
-        alice.register().await.unwrap();
-        bob.register().await.unwrap();
+        alice.register().await.must();
+        bob.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         // Scenario 1: Early termination by caller shortly after answer (best-effort substitute for CANCEL)
@@ -2967,7 +2989,7 @@ a=candidate:2 1 udp 2130706430 2001:db8::1 54401 typ host"#;
             // sees nothing and the callee never answers).
             let mut answered = false;
             for _ in 0..80 {
-                let events = bob.process_dialog_events().await.unwrap();
+                let events = bob.process_dialog_events().await.must();
                 for e in &events {
                     if let TestUaEvent::IncomingCall(id, _) = e {
                         // Bob answers (with SDP) so the caller future resolves
@@ -3006,7 +3028,7 @@ a=candidate:2 1 udp 2130706430 2001:db8::1 54401 typ host"#;
             };
             let mut answered = false;
             for _ in 0..80 {
-                let events = bob.process_dialog_events().await.unwrap();
+                let events = bob.process_dialog_events().await.must();
                 for e in &events {
                     if let TestUaEvent::IncomingCall(id, _) = e {
                         // Bob sends ringing first
@@ -3046,23 +3068,23 @@ a=candidate:2 1 udp 2130706430 2001:db8::1 54401 typ host"#;
     async fn test_callee_hangup_scenarios() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::All)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(26010);
         let alice = Arc::new(
             TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                 .await
-                .unwrap(),
+                .must(),
         );
 
         let bob_port = portpicker::pick_unused_port().unwrap_or(26011);
         let mut bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
             .await
-            .unwrap();
+            .must();
 
-        alice.register().await.unwrap();
-        bob.register().await.unwrap();
+        alice.register().await.must();
+        bob.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         // Test callee hangup after answering
@@ -3105,11 +3127,11 @@ a=candidate:2 1 udp 2130706430 2001:db8::1 54401 typ host"#;
             .enable_all()
             .thread_stack_size(32 * 1024 * 1024)
             .build()
-            .expect("runtime");
+            .must();
         rt.block_on(async {
             tokio::spawn(async { test_webrtc_rtp_media_proxy_impl().await })
                 .await
-                .expect("test task panicked");
+                .must();
         });
     }
 
@@ -3120,23 +3142,23 @@ a=candidate:2 1 udp 2130706430 2001:db8::1 54401 typ host"#;
                 mode
             );
 
-            let proxy = E2eTestServer::start_with_mode(mode).await.unwrap();
+            let proxy = E2eTestServer::start_with_mode(mode).await.must();
             let proxy_addr = proxy.proxy_addr;
 
             let alice_port = portpicker::pick_unused_port().unwrap_or(26020);
             let alice = Arc::new(
                 TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                     .await
-                    .unwrap(),
+                    .must(),
             );
 
             let bob_port = portpicker::pick_unused_port().unwrap_or(26021);
             let mut bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
                 .await
-                .unwrap();
+                .must();
 
-            alice.register().await.unwrap();
-            bob.register().await.unwrap();
+            alice.register().await.must();
+            bob.register().await.must();
             sleep(Duration::from_millis(100)).await;
 
             // Wrap alice once for both scenarios
@@ -3165,7 +3187,7 @@ a=rtcp-mux"#;
                 });
                 let incoming_id = next_incoming_call(&mut bob, 1000)
                     .await
-                    .expect("bob should receive IncomingCall");
+                    .must();
                 {
                     // Bob responds with RTP answer
                     let rtp_answer = r#"v=0
@@ -3208,7 +3230,7 @@ a=rtpmap:0 PCMU/8000"#;
                 });
                 let incoming_id = next_incoming_call(&mut bob, 1000)
                     .await
-                    .expect("bob should receive IncomingCall");
+                    .must();
                 {
                     // Bob responds with WebRTC-style answer
                     let webrtc_answer = r#"v=0
@@ -3248,23 +3270,23 @@ a=rtpmap:111 opus/48000/2"#;
     async fn test_media_proxy_nat_scenarios() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::Nat)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(26030);
         let alice = Arc::new(
             TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                 .await
-                .unwrap(),
+                .must(),
         );
 
         let bob_port = portpicker::pick_unused_port().unwrap_or(26031);
         let mut bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
             .await
-            .unwrap();
+            .must();
 
-        alice.register().await.unwrap();
-        bob.register().await.unwrap();
+        alice.register().await.must();
+        bob.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         // Test with private IP in SDP (should trigger NAT mode proxy)
@@ -3284,7 +3306,7 @@ a=rtpmap:0 PCMU/8000"#;
         });
         let incoming_id = next_incoming_call(&mut bob, 1000)
             .await
-            .expect("bob should receive IncomingCall");
+            .must();
         {
             // Bob answers with another private IP
             let bob_private_sdp = r#"v=0
@@ -3324,7 +3346,7 @@ a=rtpmap:0 PCMU/8000"#;
         });
         let incoming_id = next_incoming_call(&mut bob, 1000)
             .await
-            .expect("bob should receive IncomingCall");
+            .must();
         {
             // Bob answers with public IP as well
             let bob_public_sdp = r#"v=0
@@ -3356,16 +3378,16 @@ a=rtpmap:0 PCMU/8000"#;
     async fn test_play_then_hangup_sends_183_session_progress() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::All)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(25200);
         let alice = TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
             .await
-            .unwrap();
+            .must();
 
         // Register alice
-        alice.register().await.unwrap();
+        alice.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         // Test should be able to make call that triggers PlayThenHangup
@@ -3383,24 +3405,24 @@ a=rtpmap:0 PCMU/8000"#;
     async fn test_ringtone_functionality() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::All)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(25210);
         let alice = Arc::new(
             TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
                 .await
-                .unwrap(),
+                .must(),
         );
 
         let bob_port = portpicker::pick_unused_port().unwrap_or(25211);
         let mut bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
             .await
-            .unwrap();
+            .must();
 
         // Register both users
-        alice.register().await.unwrap();
-        bob.register().await.unwrap();
+        alice.register().await.must();
+        bob.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         // Simulate ringing then answer to complete the flow, and hang up
@@ -3413,7 +3435,7 @@ a=rtpmap:0 PCMU/8000"#;
         };
         let incoming_id = next_incoming_call(&mut bob, 1000)
             .await
-            .expect("bob should receive IncomingCall");
+            .must();
         {
             // Send ringing for a bit, then answer to allow the caller future to resolve
             bob.send_ringing(&incoming_id, None).await.ok();
@@ -3437,16 +3459,16 @@ a=rtpmap:0 PCMU/8000"#;
     async fn test_audio_playback_code_reuse() {
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::All)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(25220);
         let alice = TestUa::create_test_ua("alice", "password123", proxy_addr, alice_port)
             .await
-            .unwrap();
+            .must();
 
         // Register alice
-        alice.register().await.unwrap();
+        alice.register().await.must();
         sleep(Duration::from_millis(100)).await;
 
         // Test verifies that both PlayThenHangup and Ringtone functionality
@@ -3474,11 +3496,11 @@ a=rtpmap:0 PCMU/8000"#;
             .enable_all()
             .thread_stack_size(32 * 1024 * 1024)
             .build()
-            .expect("runtime");
+            .must();
         rt.block_on(async {
             tokio::spawn(async { test_webrtc_rtp_real_media_proxy_impl().await })
                 .await
-                .expect("test task panicked");
+                .must();
         });
     }
 
@@ -3488,20 +3510,20 @@ a=rtpmap:0 PCMU/8000"#;
             .try_init();
         let proxy = E2eTestServer::start_with_mode(MediaProxyMode::All)
             .await
-            .unwrap();
+            .must();
         let proxy_addr = proxy.proxy_addr;
 
         let alice_port = portpicker::pick_unused_port().unwrap_or(26040);
         let alice = TestUa::create_test_ua_webrtc("alice", "password123", proxy_addr, alice_port)
             .await
-            .unwrap();
+            .must();
         let bob_port = portpicker::pick_unused_port().unwrap_or(26041);
         let bob = TestUa::create_test_ua("bob", "password456", proxy_addr, bob_port)
             .await
-            .unwrap();
+            .must();
 
-        alice.register().await.unwrap();
-        bob.register().await.unwrap();
+        alice.register().await.must();
+        bob.register().await.must();
         sleep(Duration::from_millis(200)).await;
 
         // Alice (real WebRTC PeerConnection) calls Bob; the PC generates a
@@ -3519,7 +3541,7 @@ a=rtpmap:0 PCMU/8000"#;
                 if let TestUaEvent::IncomingCall(id, offer) = ev {
                     let offer = offer.clone().unwrap_or_default();
                     let rtp_answer = create_test_sdp_answer(&offer, "127.0.0.1", bob_port + 1);
-                    bob.answer_call(id, Some(rtp_answer)).await.unwrap();
+                    bob.answer_call(id, Some(rtp_answer)).await.must();
                     answered = true;
                     break;
                 }
@@ -3534,9 +3556,9 @@ a=rtpmap:0 PCMU/8000"#;
         // Alice's call should complete (200 OK + WebRTC answer applied to PC).
         let dialog = tokio::time::timeout(Duration::from_secs(20), caller_task)
             .await
-            .expect("caller task timeout")
-            .unwrap()
-            .expect("alice call should succeed");
+            .must()
+            .must()
+            .must();
         println!("Alice established call with real WebRTC: {}", dialog);
 
         alice.stop();

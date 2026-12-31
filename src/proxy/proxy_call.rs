@@ -314,6 +314,28 @@ impl CallSessionBuilder {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::call::DialDirection;
     use crate::proxy::tests::common::{create_test_request, create_test_server};
@@ -352,14 +374,14 @@ mod tests {
                 rsipstack::sip::StatusCode::PaymentRequired,
                 Some("Insufficient funds".to_string()),
             )
-            .expect("report failure");
+            .must();
 
-        let record = receiver.recv().await.expect("call record");
-        let meta = record.details.metadata.as_ref().expect("metadata present");
+        let record = receiver.recv().await.must();
+        let meta = record.details.metadata.as_ref().must();
         let trace = meta
             .get("trace")
             .and_then(|v| v.as_array())
-            .expect("trace array present");
+            .must();
         // Dialplan snapshot first, then the unified error entry (registry code
         // + severity), then the terminal `end` entry carrying the SIP reason.
         // The wholesale code is not part of the default registry, so this
@@ -379,11 +401,11 @@ mod tests {
         assert!(
             trace[2]["message"]
                 .as_str()
-                .unwrap()
+                .must()
                 .contains("Insufficient funds")
         );
         // The full dialplan parameter block mirrors the session-path CDR.
-        let dialplan_meta = meta.get("dialplan").expect("dialplan metadata present");
+        let dialplan_meta = meta.get("dialplan").must();
         assert_eq!(dialplan_meta["direction"], "inbound");
         assert_eq!(dialplan_meta["recording"]["enabled"], false);
         assert!(dialplan_meta["media"]["proxy_mode"].is_string());

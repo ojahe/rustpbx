@@ -506,6 +506,28 @@ pub async fn transcribe(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::config::{LlmProviderConfig, SttProviderConfig, TtsProviderConfig};
     use crate::console::handlers::test_helpers::{
@@ -593,10 +615,10 @@ mod tests {
                     .header("host", "localhost")
                     .header("content-type", "application/x-www-form-urlencoded")
                     .body(Body::from(format!("identifier={user}&password=password123")))
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert!(response.status().is_redirection());
         let cookies: Vec<String> = response
             .headers()
@@ -609,22 +631,22 @@ mod tests {
             .iter()
             .find(|c| c.starts_with("rustpbx_session="))
             .and_then(|c| c.split_once('=').map(|(_, value)| value.to_string()))
-            .expect("session cookie")
+            .must()
     }
 
     async fn response_json(response: Response) -> (StatusCode, String, Value) {
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap();
+            .must();
         let text = String::from_utf8_lossy(&bytes).to_string();
         let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         (status, text, value)
     }
 
     async fn spawn_mock(app: axum::Router) -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let addr = listener.local_addr().must();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
@@ -637,7 +659,7 @@ mod tests {
         state
             .create_user("aiadmin@example.com", "aiadmin", "password123")
             .await
-            .unwrap();
+            .must();
         state.set_ai_config(test_ai_config(
             "http://127.0.0.1:9/tts",
             "http://127.0.0.1:9/tts",
@@ -656,16 +678,16 @@ mod tests {
                     .header("host", "localhost")
                     .header("authorization", format!("Bearer {session}"))
                     .body(Body::empty())
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         let (status, raw, json_body) = response_json(response).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json_body["tenant_id"], 1);
         assert_eq!(json_body["allow_tenant_selection"], true);
         assert_eq!(json_body["selection"]["tts_provider"], Value::Null);
-        assert!(json_body["providers"]["llm"].as_array().unwrap().len() >= 2);
+        assert!(json_body["providers"]["llm"].as_array().must().len() >= 2);
         assert!(raw.contains("\"has_api_key\":true"));
         for secret in [
             "sk-llm-secret",
@@ -687,10 +709,10 @@ mod tests {
                     .header("authorization", format!("Bearer {session}"))
                     .header("content-type", "application/json")
                     .body(Body::from(r#"{"llm_provider":"does-not-exist"}"#))
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
         // Valid selection is saved and echoed without secrets.
@@ -714,10 +736,10 @@ mod tests {
                         })
                         .to_string(),
                     ))
-                    .unwrap(),
+                    .must(),
             )
             .await
-            .unwrap();
+            .must();
         let (status, raw, json_body) = response_json(response).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json_body["selection"]["llm_provider"], "llm-local-gpu");
@@ -733,8 +755,8 @@ mod tests {
             .filter(Column::TenantId.eq(1))
             .one(state.db())
             .await
-            .unwrap()
-            .expect("tenant 1 selection row");
+            .must()
+            .must();
         assert_eq!(stored.tts_provider.as_deref(), Some("tts-primary"));
         assert_eq!(stored.updated_by.as_deref(), Some("aiadmin"));
 
@@ -748,7 +770,7 @@ mod tests {
         }
         .insert(state.db())
         .await
-        .unwrap();
+        .must();
         let tenant2 = user_in_tenant(2, 2, true);
         let response = get_ai_settings(State(state.clone()), AuthRequired(tenant2)).await;
         let (status, _, json_body) = response_json(response).await;
@@ -813,7 +835,7 @@ mod tests {
         }
         .insert(state.db())
         .await
-        .unwrap();
+        .must();
 
         let response = prompt_tts(
             State(state.clone()),
@@ -829,8 +851,8 @@ mod tests {
         assert_eq!(json_body["provider"], "tts-fallback");
         assert_eq!(json_body["content_type"], "audio/wav");
         let audio = BASE64
-            .decode(json_body["audio_base64"].as_str().unwrap())
-            .unwrap();
+            .decode(json_body["audio_base64"].as_str().must())
+            .must();
         assert_eq!(audio, b"RIFF-fake-wav-bytes");
         for secret in [
             "sk-llm-secret",

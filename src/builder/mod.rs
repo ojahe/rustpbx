@@ -73,6 +73,9 @@ pub async fn drain_and_stop(state: &crate::app::AppState) {
 /// Full process entry for downstream app binaries: installs the crypto and
 /// database drivers, parses the CLI, and runs the server with the given
 /// extra addons. A downstream `main` reduces to constructing the addon list.
+// rustls 0.23.49 deprecated the ring provider in favour of PQ-capable
+// providers (aws-lc-rs); this build pins the pure-Rust ring provider.
+#[allow(deprecated)]
 pub fn main_with_addons(extra_addons: Vec<Arc<dyn Addon>>) -> Result<()> {
     rustls::crypto::ring::default_provider()
         .install_default()

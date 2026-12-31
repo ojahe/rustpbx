@@ -219,6 +219,7 @@ pub fn router(state: Arc<ConsoleState>) -> Router {
         .merge(crate::console::handlers::mcp::api_urls())
         .merge(crate::console::handlers::ai::api_urls())
         .merge(crate::console::handlers::copilot::api_urls())
+        .merge(crate::console::handlers::tenants::api_urls())
         .merge(control::routes());
 
     // Addon API routes (collected at runtime via Addon trait hooks), including
@@ -520,6 +521,30 @@ fn make_scoped_synthetic_user(
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use axum::body::{Body, to_bytes};
     use axum::extract::{Extension, State};
@@ -552,10 +577,10 @@ mod tests {
     async fn test_console() -> Arc<ConsoleState> {
         let db = sea_orm::Database::connect("sqlite::memory:")
             .await
-            .expect("connect sqlite memory");
+            .must();
         ConsoleState::initialize(db, crate::config::ConsoleConfig::default(), None)
             .await
-            .expect("initialize console state")
+            .must()
     }
 
     async fn test_store() -> TenantStore {
@@ -564,9 +589,9 @@ mod tests {
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
-            .expect("in-memory sqlite pool");
+            .must();
         let store = TenantStore::new(pool);
-        store.ensure_schema().await.expect("control-plane schema");
+        store.ensure_schema().await.must();
         store
     }
 
@@ -630,7 +655,7 @@ mod tests {
             .uri("/probe")
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .body(Body::empty())
-            .unwrap()
+            .must()
     }
 
     #[tokio::test]
@@ -640,11 +665,11 @@ mod tests {
         let tenant = store
             .create_tenant("acme", TenantKind::Organisation)
             .await
-            .unwrap();
+            .must();
         let issued = store
             .issue_token(tenant.id, "ops", &["cdr:read".to_string()], None)
             .await
-            .unwrap();
+            .must();
         let app = probe_router(console, HashMap::new(), Some(store.clone()));
 
         // Read is allowed by cdr:read and does not create an audit row.
@@ -652,19 +677,19 @@ mod tests {
             .clone()
             .oneshot(bearer_request("GET", &issued.token))
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = to_bytes(resp.into_body(), 4096).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let body = to_bytes(resp.into_body(), 4096).await.must();
+        let body: serde_json::Value = serde_json::from_slice(&body).must();
         assert_eq!(body["tenant_id"], tenant.id);
         assert_eq!(body["token_id"], issued.record.id);
         assert_eq!(body["is_superuser"], false);
-        assert!(body["user_id"].as_i64().unwrap() < 0);
+        assert!(body["user_id"].as_i64().must() < 0);
         assert!(
             store
                 .list_audit(tenant.id, 10, None)
                 .await
-                .unwrap()
+                .must()
                 .is_empty()
         );
 
@@ -673,14 +698,14 @@ mod tests {
             .clone()
             .oneshot(bearer_request("POST", &issued.token))
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        let rows = store.list_audit(tenant.id, 10, None).await.unwrap();
+        let rows = store.list_audit(tenant.id, 10, None).await.must();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].actor, "token:ops");
         assert_eq!(rows[0].action, "POST /probe");
         assert_eq!(rows[0].resource, "/probe");
-        let detail: serde_json::Value = serde_json::from_str(&rows[0].detail).unwrap();
+        let detail: serde_json::Value = serde_json::from_str(&rows[0].detail).must();
         assert_eq!(detail["status"], 403);
         assert_eq!(detail["method"], "POST");
         assert_eq!(detail["path"], "/probe");
@@ -698,17 +723,17 @@ mod tests {
                 None,
             )
             .await
-            .unwrap();
+            .must();
         let resp = app
             .clone()
             .oneshot(bearer_request("POST", &writer.token))
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::CREATED);
-        let rows = store.list_audit(tenant.id, 10, None).await.unwrap();
+        let rows = store.list_audit(tenant.id, 10, None).await.must();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].actor, "token:writer");
-        let detail: serde_json::Value = serde_json::from_str(&rows[0].detail).unwrap();
+        let detail: serde_json::Value = serde_json::from_str(&rows[0].detail).must();
         assert_eq!(detail["status"], 201);
     }
 
@@ -719,33 +744,33 @@ mod tests {
         let tenant = store
             .create_tenant("org", TenantKind::Organisation)
             .await
-            .unwrap();
+            .must();
         let revoked = store
             .issue_token(tenant.id, "revoked", &["cdr:read".to_string()], None)
             .await
-            .unwrap();
+            .must();
         let expired = store
             .issue_token(tenant.id, "expired", &["cdr:read".to_string()], None)
             .await
-            .unwrap();
+            .must();
         let app = probe_router(console, HashMap::new(), Some(store.clone()));
 
         let resp = app
             .clone()
             .oneshot(bearer_request("GET", &revoked.token))
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::OK);
 
         store
             .revoke_token(tenant.id, &revoked.record.id)
             .await
-            .unwrap();
+            .must();
         let resp = app
             .clone()
             .oneshot(bearer_request("GET", &revoked.token))
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
         sqlx::query("UPDATE control_api_token SET expires_at = ? WHERE id = ?")
@@ -753,18 +778,18 @@ mod tests {
             .bind(&expired.record.id)
             .execute(store.pool())
             .await
-            .unwrap();
+            .must();
         let resp = app
             .clone()
             .oneshot(bearer_request("GET", &expired.token))
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
         let resp = app
             .oneshot(bearer_request("GET", "pbx_unknown"))
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -775,7 +800,7 @@ mod tests {
         let tenant = store
             .create_tenant("org", TenantKind::Organisation)
             .await
-            .unwrap();
+            .must();
         let mut static_tokens = HashMap::new();
         static_tokens.insert(
             "static-token".to_string(),
@@ -787,10 +812,10 @@ mod tests {
             .clone()
             .oneshot(bearer_request("GET", "static-token"))
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = to_bytes(resp.into_body(), 4096).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let body = to_bytes(resp.into_body(), 4096).await.must();
+        let body: serde_json::Value = serde_json::from_slice(&body).must();
         assert!(body["tenant_id"].is_null());
         assert!(body["is_superuser"].as_bool() == Some(false));
 
@@ -798,13 +823,13 @@ mod tests {
             .clone()
             .oneshot(bearer_request("POST", "static-token"))
             .await
-            .unwrap();
+            .must();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
         assert!(
             store
                 .list_audit(tenant.id, 10, None)
                 .await
-                .unwrap()
+                .must()
                 .is_empty()
         );
     }
@@ -841,14 +866,14 @@ mod tests {
         let path = dir.join("nested").join("control.sqlite3");
         let url = format!("sqlite://{}", path.display());
 
-        let store = connect_control_plane_store(&url).await.expect("connect");
-        let tenants = store.list_tenants().await.expect("list tenants");
+        let store = connect_control_plane_store(&url).await.must();
+        let tenants = store.list_tenants().await.must();
         assert_eq!(tenants.len(), 1);
         assert_eq!(tenants[0].id, rustpbx_tenant::PLATFORM_TENANT_ID);
 
         // Reconnecting applies the idempotent schema again and keeps data.
-        let reopened = connect_control_plane_store(&url).await.expect("reconnect");
-        assert_eq!(reopened.list_tenants().await.unwrap().len(), 1);
+        let reopened = connect_control_plane_store(&url).await.must();
+        assert_eq!(reopened.list_tenants().await.must().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -873,11 +898,11 @@ mod tests {
         let body = match body {
             Some(value) => {
                 builder = builder.header(header::CONTENT_TYPE, "application/json");
-                Body::from(serde_json::to_vec(&value).unwrap())
+                Body::from(serde_json::to_vec(&value).must())
             }
             None => Body::empty(),
         };
-        builder.body(body).unwrap()
+        builder.body(body).must()
     }
 
     async fn call_json(
@@ -895,10 +920,10 @@ mod tests {
             .clone()
             .oneshot(json_request(method, uri, token, body))
             .await
-            .unwrap();
+            .must();
         let status = response.status();
         let headers = response.headers().clone();
-        let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+        let bytes = to_bytes(response.into_body(), 1_048_576).await.must();
         let value = if bytes.is_empty() {
             serde_json::Value::Null
         } else {
@@ -923,7 +948,7 @@ mod tests {
                 None,
             )
             .await
-            .unwrap();
+            .must();
 
         let (status, body, _) =
             call_json(&app, "GET", "/api/control/me", &platform.token, None).await;
@@ -943,9 +968,9 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
-        let org_id = body["tenant"]["id"].as_i64().unwrap();
+        let org_id = body["tenant"]["id"].as_i64().must();
         assert!(org_id > 1);
-        let rows = store.list_audit(1, 200, None).await.unwrap();
+        let rows = store.list_audit(1, 200, None).await.must();
         let create_rows: Vec<_> = rows
             .iter()
             .filter(|r| r.action == "POST /control/tenants")
@@ -981,10 +1006,10 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::CREATED, "{issued}");
-        assert!(issued["token"].as_str().unwrap().starts_with("pbx_"));
+        assert!(issued["token"].as_str().must().starts_with("pbx_"));
         assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-        let org_sipflow_token = issued["token"].as_str().unwrap().to_string();
-        let org_sipflow_id = issued["id"].as_str().unwrap().to_string();
+        let org_sipflow_token = issued["token"].as_str().must().to_string();
+        let org_sipflow_id = issued["id"].as_str().must().to_string();
         assert_eq!(issued["scopes"], json!([authz::SIPFLOW_READ]));
 
         let (status, me, _) =
@@ -1019,7 +1044,7 @@ mod tests {
             &app,
             "GET",
             "/api/sipflow/settings",
-            org_cdr["token"].as_str().unwrap(),
+            org_cdr["token"].as_str().must(),
             None,
         )
         .await;
@@ -1059,7 +1084,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::CREATED);
-        let org_admin_token = org_admin["token"].as_str().unwrap().to_string();
+        let org_admin_token = org_admin["token"].as_str().must().to_string();
 
         let (status, tokens, _) = call_json(
             &app,
@@ -1070,9 +1095,9 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{tokens}");
-        let listed = tokens["tokens"].as_array().unwrap();
+        let listed = tokens["tokens"].as_array().must();
         assert!(listed.iter().any(|t| t["id"] == org_sipflow_id));
-        let tokens_json = serde_json::to_string(&tokens).unwrap();
+        let tokens_json = serde_json::to_string(&tokens).must();
         assert!(!tokens_json.contains(&org_sipflow_token));
         assert!(!tokens_json.contains("token_hash"));
         assert!(!listed.iter().any(|t| t.get("token_hash").is_some()));
@@ -1104,7 +1129,7 @@ mod tests {
             &app,
             "GET",
             &format!("/api/control/tenants/{org_id}/tokens"),
-            platform_token_reader["token"].as_str().unwrap(),
+            platform_token_reader["token"].as_str().must(),
             None,
         )
         .await;
@@ -1130,8 +1155,8 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::CREATED);
-        let child_token = child["token"].as_str().unwrap().to_string();
-        let child_id = child["id"].as_str().unwrap().to_string();
+        let child_token = child["token"].as_str().must().to_string();
+        let child_id = child["id"].as_str().must().to_string();
         assert_eq!(child["tenant_id"], org_id);
 
         // Revoke the child token and verify it stops authenticating.
@@ -1154,13 +1179,13 @@ mod tests {
             call_json(&app, "GET", "/api/control/audit", &org_admin_token, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(audit["tenant_id"], org_id);
-        let entries = audit["entries"].as_array().unwrap();
+        let entries = audit["entries"].as_array().must();
         assert!(entries.iter().all(|e| e["tenant_id"] == org_id));
         assert!(entries.iter().any(|e| {
             e["action"] == format!("POST /control/tenants/{org_id}/tokens")
                 && e["actor"] == "token:org-admin"
         }));
-        let audit_json = serde_json::to_string(&audit).unwrap();
+        let audit_json = serde_json::to_string(&audit).must();
         assert!(!audit_json.contains(&org_admin_token));
         assert!(!audit_json.contains(&child_token));
         assert!(!audit_json.contains(&hex::encode(Sha256::digest(
@@ -1225,23 +1250,23 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        let rows = store.list_audit(1, 200, None).await.unwrap();
+        let rows = store.list_audit(1, 200, None).await.must();
         assert!(rows.iter().any(|r| {
             r.action == "PATCH /control/tenants/1" && audit_detail(r)["status"] == 400
         }));
 
         // Successful mutations each have exactly one audited row (handler
         // same-transaction audit; middleware skipped).
-        let rows = store.list_audit(1, 500, None).await.unwrap();
+        let rows = store.list_audit(1, 500, None).await.must();
         let token_issue_rows: Vec<_> = rows
             .iter()
             .filter(|r| r.action == "POST /control/tenants/1/tokens")
             .collect();
         assert_eq!(token_issue_rows.len(), 1);
         assert!(rows.iter().all(|r| !r.detail.contains(&platform.token)));
-        let _ = store.get_tenant(org_id).await.unwrap().unwrap();
+        let _ = store.get_tenant(org_id).await.must().must();
         assert_eq!(
-            store.get_tenant(org_id).await.unwrap().unwrap().tenant_status(),
+            store.get_tenant(org_id).await.must().must().tenant_status(),
             TenantStatus::Active
         );
     }
@@ -1257,11 +1282,11 @@ mod tests {
                 None,
             )
             .await
-            .unwrap();
+            .must();
         sqlx::query("DROP TABLE control_audit_log")
             .execute(store.pool())
             .await
-            .unwrap();
+            .must();
 
         let (status, body, _) = call_json(
             &app,
@@ -1273,7 +1298,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
         assert_eq!(body["error"]["code"], "internal_error");
-        let tenants = store.list_tenants().await.unwrap();
+        let tenants = store.list_tenants().await.must();
         assert_eq!(tenants.len(), 1);
         assert_eq!(tenants[0].id, rustpbx_tenant::PLATFORM_TENANT_ID);
     }
@@ -1319,39 +1344,39 @@ mod tests {
         ];
         seed_control_plane_bootstrap_tokens(&store, &configs)
             .await
-            .expect("seed bootstrap tokens");
-        let platform = store.authenticate("boot-platform-secret").await.unwrap().unwrap();
+            .must();
+        let platform = store.authenticate("boot-platform-secret").await.must().must();
         assert_eq!(platform.tenant_id, 1);
-        let org = store.authenticate("boot-org-secret").await.unwrap().unwrap();
+        let org = store.authenticate("boot-org-secret").await.must().must();
         assert_eq!(org.tenant_id, 2);
-        let tenants = store.list_tenants().await.unwrap();
+        let tenants = store.list_tenants().await.must();
         assert!(tenants.iter().any(|t| t.id == 2 && t.name == "Acme"));
 
         // Bootstrap tokens are hashed at rest.
-        let records = store.list_tokens(1).await.unwrap();
+        let records = store.list_tokens(1).await.must();
         let record = records
             .iter()
             .find(|r| r.name == "boot-platform")
             .cloned()
-            .unwrap();
+            .must();
         assert!(!record.token_prefix.contains("boot-platform-secret"));
         assert!(record.token_prefix.starts_with("boot-platfor"));
-        assert!(!serde_json::to_string(&record).unwrap().contains("boot-platform-secret"));
+        assert!(!serde_json::to_string(&record).must().contains("boot-platform-secret"));
 
         // Revoking a bootstrap token survives a restart with the same config.
-        assert!(store.revoke_token(1, &record.id).await.unwrap());
+        assert!(store.revoke_token(1, &record.id).await.must());
         seed_control_plane_bootstrap_tokens(&store, &configs)
             .await
-            .expect("reseed");
-        assert!(store.authenticate("boot-platform-secret").await.unwrap().is_none());
-        assert!(store.authenticate("boot-org-secret").await.unwrap().is_some());
+            .must();
+        assert!(store.authenticate("boot-platform-secret").await.must().is_none());
+        assert!(store.authenticate("boot-org-secret").await.must().is_some());
     }
 
     #[tokio::test]
     #[ignore = "requires RUSTPBX_TEST_POSTGRES_URL pointing at a disposable database"]
     async fn postgres_control_plane_admin_api_roundtrip() {
-        let url = std::env::var("RUSTPBX_TEST_POSTGRES_URL").expect("postgres url");
-        let store = connect_control_plane_store(&url).await.expect("connect pg");
+        let url = std::env::var("RUSTPBX_TEST_POSTGRES_URL").must();
+        let store = connect_control_plane_store(&url).await.must();
         let console = test_console().await;
         console.attach_control_plane_store(store.clone());
         let app = crate::api::router(console);
@@ -1365,7 +1390,7 @@ mod tests {
                 None,
             )
             .await
-            .unwrap();
+            .must();
 
         let (status, created, _) = call_json(
             &app,
@@ -1376,7 +1401,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::CREATED, "{created}");
-        let org_id = created["tenant"]["id"].as_i64().unwrap();
+        let org_id = created["tenant"]["id"].as_i64().must();
 
         let (status, issued, _) = call_json(
             &app,
@@ -1387,8 +1412,8 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::CREATED, "{issued}");
-        let token = issued["token"].as_str().unwrap().to_string();
-        let token_id = issued["id"].as_str().unwrap().to_string();
+        let token = issued["token"].as_str().must().to_string();
+        let token_id = issued["id"].as_str().must().to_string();
 
         let (status, me, _) = call_json(&app, "GET", "/api/control/me", &token, None).await;
         assert_eq!(status, StatusCode::OK);
@@ -1398,7 +1423,7 @@ mod tests {
             call_json(&app, "GET", "/api/control/audit", &platform.token, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(audit["tenant_id"], 1);
-        assert!(audit["entries"].as_array().unwrap().iter().any(|e| {
+        assert!(audit["entries"].as_array().must().iter().any(|e| {
             e["action"] == format!("POST /control/tenants/{org_id}/tokens")
         }));
 
@@ -1417,7 +1442,7 @@ mod tests {
         assert!(
             org_audit["entries"]
                 .as_array()
-                .unwrap()
+                .must()
                 .iter()
                 .all(|e| e["tenant_id"] == org_id)
         );

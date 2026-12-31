@@ -437,6 +437,28 @@ pub async fn snapshot(states: &HealthStateMap) -> Vec<TrunkHealthState> {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use portpicker::pick_unused_port;
     use rsipstack::{
@@ -462,12 +484,12 @@ mod tests {
             let cancel = CancellationToken::new();
             let tl = TransportLayer::new(cancel.child_token());
             let udp = UdpConnection::create_connection(
-                format!("127.0.0.1:{port}").parse().unwrap(),
+                format!("127.0.0.1:{port}").parse().must(),
                 None,
                 Some(cancel.child_token()),
             )
             .await
-            .unwrap();
+            .must();
             tl.add_transport(udp.into());
 
             let mut builder = EndpointBuilder::new();
@@ -486,7 +508,7 @@ mod tests {
                 }
             });
 
-            let mut rx = endpoint.incoming_transactions().unwrap();
+            let mut rx = endpoint.incoming_transactions().must();
             let ct2 = cancel.clone();
             crate::utils::spawn(async move {
                 loop {
@@ -515,14 +537,14 @@ mod tests {
     async fn create_client_endpoint() -> (EndpointInnerRef, String) {
         let cancel = CancellationToken::new();
         let tl = TransportLayer::new(cancel.child_token());
-        let port = pick_unused_port().unwrap();
+        let port = pick_unused_port().must();
         let udp = UdpConnection::create_connection(
-            format!("127.0.0.1:{port}").parse().unwrap(),
+            format!("127.0.0.1:{port}").parse().must(),
             None,
             Some(cancel.child_token()),
         )
         .await
-        .unwrap();
+        .must();
         let local_addr = format!("{}", udp.get_addr().addr);
         tl.add_transport(udp.into());
 
@@ -586,8 +608,8 @@ mod tests {
             &["[2001:db8::10]".to_string(), "sip:peer.example.com;transport=tcp".to_string()],
         );
         assert_eq!(targets.len(), 3);
-        let ipv6 = parse_trunk_uri(&targets[1]).unwrap();
-        let peer = parse_trunk_uri(&targets[2]).unwrap();
+        let ipv6 = parse_trunk_uri(&targets[1]).must();
+        let peer = parse_trunk_uri(&targets[2]).must();
         assert_eq!(ipv6.host_with_port.to_string(), "[2001:db8::10]:5080");
         assert_eq!(peer.host_with_port.to_string(), "peer.example.com:5080");
         assert_eq!(peer.transport(), Some(&Transport::Tcp));
@@ -597,7 +619,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_empty() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
+        let rt = tokio::runtime::Runtime::new().must();
         let states = Arc::new(RwLock::new(HashMap::new()));
         let snap = rt.block_on(snapshot(&states));
         assert!(snap.is_empty());
@@ -647,7 +669,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_probe_trunk_success() {
-        let port = pick_unused_port().unwrap();
+        let port = pick_unused_port().must();
         let responder = OptionsResponder::start(port).await;
         let (ep_inner, local_addr) = create_client_endpoint().await;
 
@@ -670,7 +692,7 @@ mod tests {
     #[tokio::test]
     async fn test_probe_trunk_failure() {
         let (ep_inner, local_addr) = create_client_endpoint().await;
-        let dead_port = pick_unused_port().unwrap();
+        let dead_port = pick_unused_port().must();
 
         let result = probe_trunk_with_timeout(
             &format!("127.0.0.1:{dead_port}"),
@@ -699,7 +721,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_health_loop_healthy() {
-        let port = pick_unused_port().unwrap();
+        let port = pick_unused_port().must();
         let responder = OptionsResponder::start(port).await;
         let (ep_inner, local_addr) = create_client_endpoint().await;
 
@@ -710,7 +732,7 @@ mod tests {
         let trunks = Arc::new(TestTrunks::new(HashMap::from([("test".into(), trunk)])));
         let trunks_fn = {
             let t = trunks.clone();
-            move || t.lock().unwrap().clone()
+            move || t.lock().must().clone()
         };
 
         spawn_health_loop(
@@ -736,7 +758,7 @@ mod tests {
     #[tokio::test]
     async fn test_health_loop_unhealthy_after_failures() {
         let (ep_inner, local_addr) = create_client_endpoint().await;
-        let dead_port = pick_unused_port().unwrap();
+        let dead_port = pick_unused_port().must();
         let dest = format!("127.0.0.1:{dead_port}");
 
         let states: HealthStateMap = Arc::new(RwLock::new(HashMap::new()));
@@ -746,7 +768,7 @@ mod tests {
         let trunks = Arc::new(TestTrunks::new(HashMap::from([("test".into(), trunk)])));
         let trunks_fn = {
             let t = trunks.clone();
-            move || t.lock().unwrap().clone()
+            move || t.lock().must().clone()
         };
 
         spawn_health_loop_with_timeout(
@@ -778,7 +800,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_health_loop_recovery() {
-        let port = pick_unused_port().unwrap();
+        let port = pick_unused_port().must();
         let (ep_inner, local_addr) = create_client_endpoint().await;
 
         let states: HealthStateMap = Arc::new(RwLock::new(HashMap::new()));
@@ -788,7 +810,7 @@ mod tests {
         let trunks = Arc::new(TestTrunks::new(HashMap::from([("test".into(), trunk)])));
         let trunks_fn = {
             let t = trunks.clone();
-            move || t.lock().unwrap().clone()
+            move || t.lock().must().clone()
         };
 
         spawn_health_loop_with_timeout(
@@ -821,7 +843,7 @@ mod tests {
     #[tokio::test]
     async fn test_health_loop_threshold_boundary() {
         let (ep_inner, local_addr) = create_client_endpoint().await;
-        let dead_port = pick_unused_port().unwrap();
+        let dead_port = pick_unused_port().must();
         let dest = format!("127.0.0.1:{dead_port}");
 
         let states: HealthStateMap = Arc::new(RwLock::new(HashMap::new()));
@@ -832,7 +854,7 @@ mod tests {
         let trunks = Arc::new(TestTrunks::new(HashMap::from([("test".into(), trunk)])));
         let trunks_fn = {
             let t = trunks.clone();
-            move || t.lock().unwrap().clone()
+            move || t.lock().must().clone()
         };
 
         spawn_health_loop(
@@ -860,8 +882,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_health_loop_per_ip_mode() {
-        let p1 = pick_unused_port().unwrap();
-        let p2 = pick_unused_port().unwrap();
+        let p1 = pick_unused_port().must();
+        let p2 = pick_unused_port().must();
         let _r1 = OptionsResponder::start(p1).await;
         let _r2 = OptionsResponder::start(p2).await;
         let (ep_inner, local_addr) = create_client_endpoint().await;
@@ -877,7 +899,7 @@ mod tests {
         )])));
         let trunks_fn = {
             let t = trunks.clone();
-            move || t.lock().unwrap().clone()
+            move || t.lock().must().clone()
         };
 
         spawn_health_loop(
@@ -894,7 +916,7 @@ mod tests {
         assert!(!snap.is_empty());
         assert!(snap[0].healthy, "per-ip: should be healthy (both up)");
 
-        let per_ip = snap[0].per_ip_states.as_ref().unwrap();
+        let per_ip = snap[0].per_ip_states.as_ref().must();
         assert_eq!(per_ip.len(), 2);
         assert!(per_ip[0].healthy);
         assert!(per_ip[1].healthy);
@@ -914,7 +936,7 @@ mod tests {
         let trunks = Arc::new(TestTrunks::new(HashMap::from([("disabled".into(), trunk)])));
         let trunks_fn = {
             let t = trunks.clone();
-            move || t.lock().unwrap().clone()
+            move || t.lock().must().clone()
         };
 
         spawn_health_loop(
@@ -935,7 +957,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_health_loop_cleans_stale_entries_on_reload() {
-        let port = pick_unused_port().unwrap();
+        let port = pick_unused_port().must();
         let responder = OptionsResponder::start(port).await;
         let (ep_inner, local_addr) = create_client_endpoint().await;
 
@@ -949,7 +971,7 @@ mod tests {
         )])));
         let trunks_fn = {
             let t = trunks.clone();
-            move || t.lock().unwrap().clone()
+            move || t.lock().must().clone()
         };
 
         spawn_health_loop(
@@ -968,7 +990,7 @@ mod tests {
 
         // Simulate reload: remove trunk_a, add trunk_b
         let trunk_b = make_trunk(&responder.addr(), false, 1, 3);
-        *trunks.lock().unwrap() = HashMap::from([("trunk_b".into(), trunk_b)]);
+        *trunks.lock().must() = HashMap::from([("trunk_b".into(), trunk_b)]);
 
         // Wait for the next tick to clean up stale entries
         sleep(Duration::from_secs(2)).await;

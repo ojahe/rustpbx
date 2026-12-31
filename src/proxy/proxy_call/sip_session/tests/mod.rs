@@ -5,6 +5,28 @@ use crate::proxy::proxy_call::sip_session::builtin_app_factory::BuiltinAppFactor
 use crate::proxy::routing::trunk_dest_host_port;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 /// A sequential attempt for an INVITE; a `None` policy keeps the dialer's legacy advance.
 fn dial_attempt(
     option: rsipstack::dialog::invitation::InviteOption,
@@ -33,8 +55,8 @@ async fn attended_consultation_reports_the_initiating_agents_lifecycle() {
     ).await;
     let agents = Arc::new(MemoryRegistry::new());
     agents.register("agent-a".into(), "A".into(), "sip:1001@example.test".into(), vec![], 2)
-        .await.unwrap();
-    Arc::get_mut(&mut server).unwrap().agent_registry = Some(agents.clone());
+        .await.must();
+    Arc::get_mut(&mut server).must().agent_registry = Some(agents.clone());
     let make_session = |id: &str, direction: DialDirection, routed: bool, marked: bool| {
         let request = create_test_request(
             rsipstack::sip::Method::Invite, "1001", None, "example.test", None,
@@ -78,7 +100,7 @@ async fn attended_consultation_reports_the_initiating_agents_lifecycle() {
             make_session("customer-call", primary_direction.clone(), false, false);
         server.active_call_registry.register_handle("customer-call".into(), root_handle.clone());
         agents.update_presence("agent-a", PresenceState::Busy { call_id: Some("customer-call".into()) })
-            .await.unwrap();
+            .await.must();
         let (mut session, _handle, _commands) =
             make_session(call_id, DialDirection::Outbound, routed, marked);
         session.initialize_agent_consultation().await;
@@ -104,7 +126,7 @@ async fn attended_consultation_reports_the_initiating_agents_lifecycle() {
         let mut collected = collect();
         assert_eq!(collected.len(), usize::from(routed && marked), "{call_id}");
 
-        session.legs.get_mut(&target).unwrap().state = LegState::Connected;
+        session.legs.get_mut(&target).must().state = LegState::Connected;
         assert!(session.execute_command(bridge(), None).await.success);
         assert!(session.execute_command(bridge(), None).await.success);
         session.conference = Some(ConferenceAttachment {
@@ -120,7 +142,7 @@ async fn attended_consultation_reports_the_initiating_agents_lifecycle() {
         }, None).await.success);
         session.handle_dialog_state(DialogState::Terminated(DialogId {
             call_id: "consult-dialog".into(), local_tag: "local".into(), remote_tag: "remote".into(),
-        }, TerminatedReason::UasBye)).await.unwrap();
+        }, TerminatedReason::UasBye)).await.must();
         assert!(!session.legs.contains_key(&LegId::from("caller")));
         assert!(session.legs.contains_key(&target), "retiring A must keep the target connected");
         collected.extend(collect());
@@ -188,22 +210,22 @@ async fn attended_partner_hangs_up_while_the_peer_update_is_pending() {
     let selected_call_id = "consult-call-r1";
     let marker = session.stamp_agent_consultation_data_join(
         &mut headers, true, purpose, selected_call_id,
-    ).expect("selected cross-node agent needs a data join marker");
-    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let peer_addr = peer.local_addr().unwrap();
+    ).must();
+    let peer = UdpSocket::bind("127.0.0.1:0").await.must();
+    let peer_addr = peer.local_addr().must();
     let endpoint = server.endpoint.inner.clone();
     for addr in endpoint.transport_layer.get_addrs() {
         endpoint.transport_layer.del_transport(&addr);
     }
-    let transport = UdpConnection::create_connection("127.0.0.1:0".parse().unwrap(), None, None)
+    let transport = UdpConnection::create_connection("127.0.0.1:0".parse().must(), None, None)
         .await
-        .unwrap();
+        .must();
     let local_addr = transport.get_addr().addr.to_string();
     endpoint.transport_layer.add_transport(transport.into());
     let serving_endpoint = endpoint.clone();
-    let serving = tokio::spawn(async move { serving_endpoint.serve().await.unwrap() });
-    let target: rsipstack::sip::Uri = format!("sip:peer@{peer_addr}").parse().unwrap();
-    let origin: rsipstack::sip::Uri = format!("sip:dispatcher@{local_addr}").parse().unwrap();
+    let serving = tokio::spawn(async move { serving_endpoint.serve().await.must() });
+    let target: rsipstack::sip::Uri = format!("sip:peer@{peer_addr}").parse().must();
+    let origin: rsipstack::sip::Uri = format!("sip:dispatcher@{local_addr}").parse().must();
     let (dialog_tx, mut dialog_rx) = mpsc::unbounded_channel();
     let dial = server.dialog_layer.do_invite(
         InviteOption {
@@ -219,8 +241,8 @@ async fn attended_partner_hangs_up_while_the_peer_update_is_pending() {
     );
     let mut packet = [0u8; 8192];
     let answer = async {
-        let (size, source) = peer.recv_from(&mut packet).await.unwrap();
-        let SipMessage::Request(invite) = SipMessage::try_from(&packet[..size]).unwrap() else {
+        let (size, source) = peer.recv_from(&mut packet).await.must();
+        let SipMessage::Request(invite) = SipMessage::try_from(&packet[..size]).must() else {
             panic!("expected an INVITE on the peer transport");
         };
         assert_eq!(invite.method, Method::Invite);
@@ -229,13 +251,13 @@ async fn attended_partner_hangs_up_while_the_peer_update_is_pending() {
         response.headers.retain(|header| !matches!(header, Header::To(_)));
         response.headers.push(Header::To(format!("<{target}>;tag=peer").into()));
         response.headers.push(Header::Contact(format!("<{target}>").into()));
-        peer.send_to(response.to_string().as_bytes(), source).await.unwrap();
+        peer.send_to(response.to_string().as_bytes(), source).await.must();
     };
     let (accepted, ()) = timeout(Duration::from_secs(3), async { tokio::join!(dial, answer) })
         .await
-        .expect("peer SIP dialog must establish");
-    let (dialog, response) = accepted.unwrap();
-    assert_eq!(response.unwrap().status_code, StatusCode::OK);
+        .must();
+    let (dialog, response) = accepted.must();
+    assert_eq!(response.must().status_code, StatusCode::OK);
     while dialog_rx.try_recv().is_ok() {}
     let retained = LegId::from("target-agent");
     let room = "transfer-room";
@@ -263,7 +285,7 @@ async fn attended_partner_hangs_up_while_the_peer_update_is_pending() {
         their_leg: LegId::from("caller"),
         completion: Some(completion),
         execute_commit: true,
-    }).unwrap();
+    }).must();
     let mut actor = tokio::spawn(async move {
         let result = session.run_main_loop(None, dialog_rx, commands).await;
         session.cleanup().await;
@@ -271,24 +293,24 @@ async fn attended_partner_hangs_up_while_the_peer_update_is_pending() {
     });
     let update = timeout(Duration::from_secs(3), async {
         loop {
-            let (size, _) = peer.recv_from(&mut packet).await.unwrap();
-            if let SipMessage::Request(request) = SipMessage::try_from(&packet[..size]).unwrap()
+            let (size, _) = peer.recv_from(&mut packet).await.must();
+            if let SipMessage::Request(request) = SipMessage::try_from(&packet[..size]).must()
                 && request.method == Method::Update
             {
                 break request;
             }
         }
-    }).await.expect("the retained peer must receive its UPDATE");
+    }).await.must();
     // The commit rides the `consult-state=talk` UUI header (RFC 7433 params).
     let commit = crate::call::session_id::attended_commit_from_headers(&update.headers)
-        .expect("the UPDATE carries the attended commit");
+        .must();
     assert_eq!(commit.root, "root-call");
     assert_eq!(commit.consult, "consult-call");
-    assert!(bound.try_recv().unwrap().is_ok());
+    assert!(bound.try_recv().must().is_ok());
     let outcome = std::iter::from_fn(|| events.try_recv().ok())
         .map(|entry| entry.event)
         .find(|event| event.event_type == "call_consultation_outcome")
-        .expect("the dispatcher decides attribution before the peer responds");
+        .must();
     assert_eq!(outcome.payload["consultation_outcome"], "retained");
     assert_eq!(outcome.payload["consult_parent_session_id"], "root-call");
     assert_eq!(outcome.payload["consult_session_id"], "consult-call");
@@ -301,11 +323,11 @@ async fn attended_partner_hangs_up_while_the_peer_update_is_pending() {
         conference_id: room.into(),
         transfer_committed: true,
         hangup_reason: None,
-    }).unwrap();
+    }).must();
     let bye = timeout(Duration::from_secs(1), async {
         loop {
-            let (size, source) = peer.recv_from(&mut packet).await.unwrap();
-            if let SipMessage::Request(request) = SipMessage::try_from(&packet[..size]).unwrap()
+            let (size, source) = peer.recv_from(&mut packet).await.must();
+            if let SipMessage::Request(request) = SipMessage::try_from(&packet[..size]).must()
                 && request.method == Method::Bye
             {
                 return (request, source);
@@ -314,15 +336,15 @@ async fn attended_partner_hangs_up_while_the_peer_update_is_pending() {
     }).await;
     if let Ok((request, source)) = &bye {
         let response = endpoint.make_response(request, StatusCode::OK, None);
-        peer.send_to(response.to_string().as_bytes(), source).await.unwrap();
+        peer.send_to(response.to_string().as_bytes(), source).await.must();
         let response = endpoint.make_response(&update, StatusCode::OK, None);
-        peer.send_to(response.to_string().as_bytes(), source).await.unwrap();
-        timeout(Duration::from_secs(3), &mut actor).await.unwrap().unwrap().unwrap();
+        peer.send_to(response.to_string().as_bytes(), source).await.must();
+        timeout(Duration::from_secs(3), &mut actor).await.must().must().must();
     }
     actor.abort();
     server.endpoint.shutdown();
     serving.abort();
-    bye.expect("pending UPDATE must not delay the retained participant's BYE");
+    bye.must();
     assert!(std::iter::from_fn(|| events.try_recv().ok())
         .all(|entry| entry.event.event_type != "call_consultation_outcome"));
 }
@@ -374,21 +396,21 @@ async fn retained_outcome_is_not_reported_when_the_commit_cannot_be_armed() {
 
     // A real peer dialog for the retained leg so the presentation UPDATE can
     // actually go out and be observed on the wire.
-    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let peer_addr = peer.local_addr().unwrap();
+    let peer = UdpSocket::bind("127.0.0.1:0").await.must();
+    let peer_addr = peer.local_addr().must();
     let endpoint = server.endpoint.inner.clone();
     for addr in endpoint.transport_layer.get_addrs() {
         endpoint.transport_layer.del_transport(&addr);
     }
-    let transport = UdpConnection::create_connection("127.0.0.1:0".parse().unwrap(), None, None)
+    let transport = UdpConnection::create_connection("127.0.0.1:0".parse().must(), None, None)
         .await
-        .unwrap();
+        .must();
     let local_addr = transport.get_addr().addr.to_string();
     endpoint.transport_layer.add_transport(transport.into());
     let serving_endpoint = endpoint.clone();
-    let serving = tokio::spawn(async move { serving_endpoint.serve().await.unwrap() });
-    let target: rsipstack::sip::Uri = format!("sip:peer@{peer_addr}").parse().unwrap();
-    let origin: rsipstack::sip::Uri = format!("sip:dispatcher@{local_addr}").parse().unwrap();
+    let serving = tokio::spawn(async move { serving_endpoint.serve().await.must() });
+    let target: rsipstack::sip::Uri = format!("sip:peer@{peer_addr}").parse().must();
+    let origin: rsipstack::sip::Uri = format!("sip:dispatcher@{local_addr}").parse().must();
     let (dialog_tx, mut dialog_rx) = mpsc::unbounded_channel();
     let dial = server.dialog_layer.do_invite(
         InviteOption {
@@ -402,21 +424,21 @@ async fn retained_outcome_is_not_reported_when_the_commit_cannot_be_armed() {
     );
     let mut packet = [0; 8192];
     let answer = async {
-        let (size, source) = peer.recv_from(&mut packet).await.unwrap();
-        let SipMessage::Request(invite) = SipMessage::try_from(&packet[..size]).unwrap() else {
+        let (size, source) = peer.recv_from(&mut packet).await.must();
+        let SipMessage::Request(invite) = SipMessage::try_from(&packet[..size]).must() else {
             panic!("expected an INVITE on the peer transport");
         };
         let mut response = endpoint.make_response(&invite, StatusCode::OK, None);
         response.headers.retain(|header| !matches!(header, rsipstack::sip::Header::To(_)));
         response.headers.push(rsipstack::sip::Header::To(format!("<{target}>;tag=peer").into()));
         response.headers.push(rsipstack::sip::Header::Contact(format!("<{target}>").into()));
-        peer.send_to(response.to_string().as_bytes(), source).await.unwrap();
+        peer.send_to(response.to_string().as_bytes(), source).await.must();
     };
     let (accepted, ()) = timeout(Duration::from_secs(3), async { tokio::join!(dial, answer) })
         .await
-        .expect("peer SIP dialog must establish");
-    let (dialog, response) = accepted.unwrap();
-    assert_eq!(response.unwrap().status_code, StatusCode::OK);
+        .must();
+    let (dialog, response) = accepted.must();
+    assert_eq!(response.must().status_code, StatusCode::OK);
     while dialog_rx.try_recv().is_ok() {}
 
     let retained = LegId::from("target-agent");
@@ -455,21 +477,21 @@ async fn retained_outcome_is_not_reported_when_the_commit_cannot_be_armed() {
     // not masquerade as an armed commit.
     let update = timeout(Duration::from_secs(3), async {
         loop {
-            let (size, source) = peer.recv_from(&mut packet).await.unwrap();
-            if let SipMessage::Request(request) = SipMessage::try_from(&packet[..size]).unwrap()
+            let (size, source) = peer.recv_from(&mut packet).await.must();
+            if let SipMessage::Request(request) = SipMessage::try_from(&packet[..size]).must()
                 && request.method == rsipstack::sip::Method::Update
             {
                 let response = endpoint.make_response(&request, StatusCode::OK, None);
-                peer.send_to(response.to_string().as_bytes(), source).await.unwrap();
+                peer.send_to(response.to_string().as_bytes(), source).await.must();
                 break request;
             }
         }
-    }).await.expect("the presentation update must still go out");
+    }).await.must();
     assert!(
         crate::call::session_id::attended_commit_from_headers(&update.headers).is_none(),
         "an unarmable commit must not go out without its UUI params silently"
     );
-    assert!(bound.try_recv().unwrap().is_ok());
+    assert!(bound.try_recv().must().is_ok());
 
     let outcome = std::iter::from_fn(|| events.try_recv().ok())
         .find(|entry| entry.event.event_type == "call_consultation_outcome");
@@ -559,7 +581,7 @@ async fn retained_commit_duty_follows_the_retained_leg_across_partner_sessions()
         completion: Some(completion),
     }, None).await;
     assert!(result.success);
-    assert!(bound.try_recv().unwrap().is_ok());
+    assert!(bound.try_recv().must().is_ok());
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
         std::iter::from_fn(|| events.try_recv().ok())
@@ -577,7 +599,7 @@ async fn retained_commit_duty_follows_the_retained_leg_across_partner_sessions()
     let retained_event = std::iter::from_fn(|| events.try_recv().ok())
         .find(|entry| entry.event.event_type == "call_transfer_retained")
         .map(|entry| entry.event)
-        .expect("the retained session must produce the handoff event");
+        .must();
     assert_eq!(retained_event.payload["agent_id"], "agent-b");
     assert_eq!(retained_event.payload["retained_transfer"]["root_session_id"], "root-call");
     assert_eq!(retained_event.payload["transfer_source"]["agent_id"], "agent-a");
@@ -611,9 +633,9 @@ async fn attended_consultation_closes_only_after_detaching_its_tentative_partici
     let leg = LegId::from("callee");
     let participant = session.participant_leg(&leg);
     let manager = server.conference_server.manager_raw();
-    manager.create_conference(room.clone(), Some(2)).await.unwrap();
-    manager.add_participant(&room, participant.clone()).await.unwrap();
-    manager.bind_participant_session(&room, &participant, handle.command_sender()).unwrap();
+    manager.create_conference(room.clone(), Some(2)).await.must();
+    manager.add_participant(&room, participant.clone()).await.must();
+    manager.bind_participant_session(&room, &participant, handle.command_sender()).must();
     session.conference = Some(ConferenceAttachment {
         leg_id: leg, conference_id: room.clone(), pre_transfer_state: Some(LegState::Connected),
     });
@@ -676,7 +698,7 @@ async fn attended_room_events_snapshot_the_retained_agent_only_after_binding() {
         leg_id: retained.to_string(),
     };
     session.emit_typed_rwi_event(&held);
-    assert!(events.try_recv().unwrap().event.payload.get("retained_transfer").is_none());
+    assert!(events.try_recv().must().event.payload.get("retained_transfer").is_none());
 
     let bound = session.execute_command(
         CallCommand::BindTransferPartner {
@@ -694,7 +716,7 @@ async fn attended_room_events_snapshot_the_retained_agent_only_after_binding() {
     ).await;
     assert!(bound.success);
     session.emit_typed_rwi_event(&held);
-    let held = events.try_recv().unwrap().event.payload;
+    let held = events.try_recv().must().event.payload;
     assert_eq!(held["session_id"], "root-call");
     assert_eq!(held["retained_transfer"]["agent_id"], "retained-1");
     assert_eq!(held["retained_transfer"]["direction"], "inbound");
@@ -717,7 +739,7 @@ async fn attended_room_teardown_reports_the_retained_agent_leg() {
             _: Option<&CallRecordHangupReason>,
             _: u64,
         ) {
-            self.0.lock().unwrap().push(ctx.clone());
+            self.0.lock().must().push(ctx.clone());
         }
     }
 
@@ -796,7 +818,7 @@ async fn attended_room_teardown_reports_the_retained_agent_leg() {
                 session.handle_callee_state(DialogState::Terminated(
                     dialog,
                     TerminatedReason::UacBye,
-                )).await.unwrap();
+                )).await.must();
                 assert!(!session.legs.contains_key(&retained));
             }
             "cleanup-before-bind" => {}
@@ -819,7 +841,7 @@ async fn attended_room_teardown_reports_the_retained_agent_leg() {
         }
         session.cleanup().await;
 
-        let contexts = observed.0.lock().unwrap();
+        let contexts = observed.0.lock().must();
         assert_eq!(contexts.len(), 1, "{ending}");
         let context = &contexts[0];
         assert_eq!(
@@ -859,13 +881,13 @@ async fn attended_room_rollback_keeps_the_consultation_connected() {
         pre_transfer_state: Some(LegState::Connected),
     });
     let manager = server.conference_server.manager_raw();
-    manager.create_conference(room.clone(), Some(2)).await.unwrap();
+    manager.create_conference(room.clone(), Some(2)).await.must();
     let participant = session.participant_leg(&leg);
-    manager.add_participant(&room, participant.clone()).await.unwrap();
-    manager.bind_participant_session(&room, &participant, handle.command_sender()).unwrap();
+    manager.add_participant(&room, participant.clone()).await.must();
+    manager.bind_participant_session(&room, &participant, handle.command_sender()).must();
 
-    manager.destroy_conference(&room).await.unwrap();
-    let command = tokio::time::timeout(Duration::from_secs(1), commands.recv()).await.unwrap().unwrap();
+    manager.destroy_conference(&room).await.must();
+    let command = tokio::time::timeout(Duration::from_secs(1), commands.recv()).await.must().must();
     assert!(session.execute_command(command, None).await.success);
     assert!(session.conference.is_none());
     assert!(!session.cancel_token.is_cancelled());
@@ -897,8 +919,8 @@ async fn attended_room_with_delayed_partner_binding(peer_leaves: bool) -> Result
     let (events, _states) = mpsc::unbounded_channel();
     let customer_dialog = server.dialog_layer
         .get_or_create_server_invite(&transaction, events, None, None)
-        .unwrap();
-    customer_dialog.accept(None, None).unwrap();
+        .must();
+    customer_dialog.accept(None, None).must();
     let dialplan = Dialplan::new("customer-call".into(), request, DialDirection::Inbound)
         .with_media(MediaConfig::new().with_proxy_mode(MediaProxyMode::All));
     let (mut customer, _customer_handle, _customer_commands) = SipSession::new(
@@ -923,8 +945,8 @@ async fn attended_room_with_delayed_partner_binding(peer_leaves: bool) -> Result
     let (events, _states) = mpsc::unbounded_channel();
     let mut transferor = server.dialog_layer
         .get_or_create_server_invite(&transaction, events, None, None)
-        .unwrap();
-    transferor.accept(None, None).unwrap();
+        .must();
+    transferor.accept(None, None).must();
     let mut ack = request;
     ack.method = Method::Ack;
     for header in ack.headers.iter_mut() {
@@ -935,9 +957,9 @@ async fn attended_room_with_delayed_partner_binding(peer_leaves: bool) -> Result
         }
     }
     let (mut ack_tx, _) = create_transaction(ack).await;
-    transferor.handle(&mut ack_tx).await.unwrap();
+    transferor.handle(&mut ack_tx).await.must();
     tokio::time::timeout(Duration::from_secs(1), transferor.handle(&mut transaction))
-        .await.unwrap().unwrap();
+        .await.must().must();
     assert!(transferor.state().is_confirmed());
     let transferor_dialog = transferor.id();
     let callee = LegId::from("callee");
@@ -947,16 +969,16 @@ async fn attended_room_with_delayed_partner_binding(peer_leaves: bool) -> Result
     customer.legs.set_dialog(callee, Dialog::Invite(transferor));
     customer.meta.connected_callee_dialog_id = Some(transferor_dialog.clone());
 
-    let media = LegInner::new("caller", &LegConfig::rtp_pcmu(), None).unwrap();
-    let remote = LegInner::new("customer", &LegConfig::rtp_pcmu(), None).unwrap();
+    let media = LegInner::new("caller", &LegConfig::rtp_pcmu(), None).must();
+    let remote = LegInner::new("customer", &LegConfig::rtp_pcmu(), None).must();
     // main's three-stage negotiation: the remote offers, the local leg
     // answers, the remote applies the answer.
-    let offer = remote.create_offer().await.unwrap();
-    let answer = media.answer(&offer).await.unwrap();
+    let offer = remote.create_offer().await.must();
+    let answer = media.answer(&offer).await.must();
     remote
         .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
     media.accept();
     remote.accept();
     customer.attach_media_leg(&caller, media);
@@ -988,21 +1010,21 @@ async fn attended_room_with_delayed_partner_binding(peer_leaves: bool) -> Result
     ));
     let delayed_binding = async {
         let CallCommand::JoinConferencePeer { conference_id, reply, .. } = commands.recv()
-            .await.expect("retained session must receive a join")
+            .await.must()
         else {
             panic!("expected the room attachment command");
         };
         let conference_id = crate::call::runtime::ConferenceId::from(conference_id);
-        manager.add_participant(&conference_id, participant.clone()).await.unwrap();
-        manager.bind_participant_session(&conference_id, &participant, agent_handle.command_sender()).unwrap();
-        reply.send(Ok(retained)).unwrap();
-        let binding = commands.recv().await.expect("the committed room must send a binding");
+        manager.add_participant(&conference_id, participant.clone()).await.must();
+        manager.bind_participant_session(&conference_id, &participant, agent_handle.command_sender()).must();
+        reply.send(Ok(retained)).must();
+        let binding = commands.recv().await.must();
         assert!(matches!(binding, CallCommand::BindTransferPartner { .. }));
-        let room = manager.get_conference(&conference_id).await.unwrap();
+        let room = manager.get_conference(&conference_id).await.must();
         assert_eq!(room.host_leg_id.as_ref(), Some(&caller_participant));
         assert!(room.participants.contains_key(&participant));
         if peer_leaves {
-            manager.remove_participant(&conference_id, &participant).await.unwrap();
+            manager.remove_participant(&conference_id, &participant).await.must();
         }
         tokio::time::advance(Duration::from_secs(31)).await;
         // Keep the delayed command alive until the transfer result resolves.
@@ -1041,7 +1063,7 @@ async fn attended_room_records_both_directions_on_the_retained_customer_leg() {
             .with_media(MediaConfig::new().with_proxy_mode(MediaProxyMode::All));
         let (mut session, handle, _) = build_session_with_cmd_rx_on(server, dialplan).await;
         setup_recording_test_media(&mut session).await;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("attended-transfer.wav");
         let recording_id = uuid::Uuid::new_v4().to_string();
         let started = session.execute_command(
@@ -1059,7 +1081,7 @@ async fn attended_room_records_both_directions_on_the_retained_customer_leg() {
         let retained = LegId::from(leg);
         session.update_leg_state(&retained, LegState::Hold);
         session.apply_hold_recording_routes();
-        assert_eq!(session.media_leg(&retained).unwrap().ingress_tap().capture_route().0, None);
+        assert_eq!(session.media_leg(&retained).must().ingress_tap().capture_route().0, None);
         session.update_leg_state(&retained, LegState::Connected);
         session.conference = Some(ConferenceAttachment {
             leg_id: retained.clone(),
@@ -1067,11 +1089,11 @@ async fn attended_room_records_both_directions_on_the_retained_customer_leg() {
             pre_transfer_state: Some(LegState::Hold),
         });
         session.bind_transfer_partner(handle.command_sender(), "peer".into(), LegId::from("callee"));
-        let media = session.media_leg(&retained).unwrap();
+        let media = session.media_leg(&retained).must();
         assert_eq!(media.ingress_tap().capture_route(), expected, "{leg}");
         let private = LegId::from(if leg == "caller" { "callee" } else { "caller" });
-        let private_media = session.media_leg(&private).unwrap();
-        let addr = "127.0.0.1:12345".parse().unwrap();
+        let private_media = session.media_leg(&private).must();
+        let addr = "127.0.0.1:12345".parse().must();
         let mut encoder = audio_codec::create_encoder(audio_codec::CodecType::PCMU);
         for seq in 0..10u16 {
             let mut packet = |level| RtpPacket::new(
@@ -1086,7 +1108,7 @@ async fn attended_room_records_both_directions_on_the_retained_customer_leg() {
         session.update_leg_state(&private, LegState::Hold);
         session.bind_transfer_partner(handle.command_sender(), "peer".into(), LegId::from("callee"));
         assert_eq!(
-            session.media_leg(&retained).unwrap().ingress_tap().capture_route(),
+            session.media_leg(&retained).must().ingress_tap().capture_route(),
             (None, expected.0),
             "{leg} must only record hold audio while held",
         );
@@ -1096,10 +1118,10 @@ async fn attended_room_records_both_directions_on_the_retained_customer_leg() {
         let snapshot = session.record_snapshot();
         assert_eq!(snapshot.recording_segments.len(), 1);
         let segment = &snapshot.recording_segments[0];
-        let wav = std::fs::read(&path).unwrap();
+        let wav = std::fs::read(&path).must();
         assert_eq!(segment.unique_id.as_deref(), Some(recording_id.as_str()));
         assert_eq!(segment.size, wav.len() as u64);
-        assert_eq!(u16::from_le_bytes(wav[22..24].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(wav[22..24].try_into().must()), 2);
         let samples = audio_codec::create_decoder(audio_codec::CodecType::PCMU).decode(&wav[44..]);
         let ingress_lane = usize::from(leg != "caller");
         assert!(samples.iter().skip(ingress_lane).step_by(2).any(|&s| s > 7500));
@@ -1124,7 +1146,7 @@ async fn attended_room_teardown_preserves_the_customer_bye_on_the_local_agent_le
             Arc::new(parking_lot::RwLock::new(gateway)),
         )
         .await;
-        Arc::get_mut(&mut server).unwrap().cluster_peer_ips = vec!["192.0.2.44".parse().unwrap()];
+        Arc::get_mut(&mut server).must().cluster_peer_ips = vec!["192.0.2.44".parse().must()];
         let invite = || {
             create_test_request(
                 rsipstack::sip::Method::Invite,
@@ -1162,7 +1184,7 @@ async fn attended_room_teardown_preserves_the_customer_bye_on_the_local_agent_le
         let customer_dialog = server
             .dialog_layer
             .get_or_create_server_invite(&transaction, dialog_states, None, None)
-            .unwrap();
+            .must();
         let customer_dialog_id = customer_dialog.id();
         let (mut customer, customer_handle, _customer_commands) = SipSession::new(
             server.clone(),
@@ -1207,21 +1229,21 @@ async fn attended_room_teardown_preserves_the_customer_bye_on_the_local_agent_le
             });
         }
         let manager = server.conference_server.manager_raw();
-        manager.create_conference(room.clone(), Some(2)).await.unwrap();
+        manager.create_conference(room.clone(), Some(2)).await.must();
         let customer_participant = customer.participant_leg(&caller);
         let agent_participant = agent.participant_leg(&target);
         for (participant, handle) in [
             (&customer_participant, &customer_handle),
             (&agent_participant, &agent_handle),
         ] {
-            manager.add_participant(&room, participant.clone()).await.unwrap();
+            manager.add_participant(&room, participant.clone()).await.must();
             manager
                 .bind_participant_session(&room, participant, handle.command_sender())
-                .unwrap();
+                .must();
         }
         manager
             .bind_transfer_owner(&room, &customer_participant, &agent_participant)
-            .unwrap();
+            .must();
         assert!(agent.execute_command(
             CallCommand::BindTransferPartner {
                 cmd_tx: customer_handle.command_sender(),
@@ -1266,11 +1288,11 @@ async fn attended_room_teardown_preserves_the_customer_bye_on_the_local_agent_le
                     TerminatedReason::UacBye,
                 ))
                 .await
-                .unwrap();
+                .must();
         } else {
-            manager.destroy_conference(&room).await.unwrap();
+            manager.destroy_conference(&room).await.must();
         }
-        let end = agent_commands.try_recv().expect("room teardown dispatched to the retained agent");
+        let end = agent_commands.try_recv().must();
         assert!(agent.execute_command(end, None).await.success);
         agent.cleanup().await;
         if agent_home_child {
@@ -1346,7 +1368,7 @@ async fn routed_consultation_cleanup_reports_each_agent_from_its_own_leg() {
         let (mut session, _handle, _commands) = build_session_with_cmd_rx_on(server, dialplan).await;
         let caller = LegId::from("caller");
         let callee = LegId::from("callee");
-        let caller_leg = session.legs.get_mut(&caller).expect("original caller");
+        let caller_leg = session.legs.get_mut(&caller).must();
         caller_leg.agent_id = Some("agent-a".into());
         caller_leg.state = LegState::Ended;
         let mut target = Leg::new(callee.clone());
@@ -1393,7 +1415,7 @@ async fn routed_consultation_cleanup_reports_each_agent_from_its_own_leg() {
         let cascade_legs: Vec<_> = hangups
             .iter()
             .filter(|event| event.payload["scope"] == "leg")
-            .map(|event| event.payload["leg_id"].as_str().unwrap())
+            .map(|event| event.payload["leg_id"].as_str().must())
             .collect();
         assert_eq!(
             cascade_legs,
@@ -1428,15 +1450,15 @@ async fn sequential_route_retry_uses_real_status_time_limits_and_attempt_context
         ("ring_timeout", 2), ("single_rejected", 1),
     ] {
         let (server, _) = create_test_server().await;
-        let remote = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let remote_addr = remote.local_addr().unwrap();
+        let remote = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+        let remote_addr = remote.local_addr().must();
         server.endpoint.inner.transport_layer.del_transport(&SipAddr {
-            r#type: Some(rsipstack::sip::Transport::Udp), addr: "127.0.0.1:5060".try_into().unwrap(),
+            r#type: Some(rsipstack::sip::Transport::Udp), addr: "127.0.0.1:5060".try_into().must(),
         });
-        let transport = UdpConnection::create_connection("127.0.0.1:0".parse().unwrap(), None, None).await.unwrap();
+        let transport = UdpConnection::create_connection("127.0.0.1:0".parse().must(), None, None).await.must();
         server.endpoint.inner.transport_layer.add_transport(transport.into());
         let endpoint = server.endpoint.inner.clone();
-        let serving = tokio::spawn(async move { endpoint.serve().await.unwrap(); });
+        let serving = tokio::spawn(async move { endpoint.serve().await.must(); });
         let mut request = create_test_request(Method::Invite, "alice", None, "rustpbx.com", None);
         if matches!(case, "early_anchor_to_bypass" | "bypass_to_anchor") {
             request.body = concat!(
@@ -1446,9 +1468,9 @@ async fn sequential_route_retry_uses_real_status_time_limits_and_attempt_context
         }
         let (tx, _caller_endpoint) = create_transaction(request.clone()).await;
         let (state_tx, _state_rx) = mpsc::unbounded_channel();
-        let dialog = server.dialog_layer.get_or_create_server_invite(&tx, state_tx, None, None).unwrap();
+        let dialog = server.dialog_layer.get_or_create_server_invite(&tx, state_tx, None, None).must();
         let mut plan = Dialplan::new(case.into(), request, DialDirection::Inbound)
-            .with_caller("sip:original@rustpbx.com".try_into().unwrap());
+            .with_caller("sip:original@rustpbx.com".try_into().must());
         plan.media.proxy_mode = MediaProxyMode::Bypass;
         plan.media.external_ip = Some("192.0.2.1".into());
         plan.extensions.insert("common-context".to_string());
@@ -1473,8 +1495,8 @@ async fn sequential_route_retry_uses_real_status_time_limits_and_attempt_context
             if case == "ring_timeout" { hints.max_ring_time = Some(Duration::from_millis(300)); }
             dial_attempt(
                 rsipstack::dialog::invitation::InviteOption {
-                    callee: format!("sip:target{index}@{remote_addr}").try_into().unwrap(),
-                    caller: format!("sip:caller{index}@rustpbx.com").try_into().unwrap(),
+                    callee: format!("sip:target{index}@{remote_addr}").try_into().must(),
+                    caller: format!("sip:caller{index}@rustpbx.com").try_into().must(),
                     ..Default::default()
                 },
                 (case != "legacy").then_some(hints),
@@ -1516,15 +1538,15 @@ async fn sequential_route_retry_uses_real_status_time_limits_and_attempt_context
         let responder = tokio::spawn(async move {
             let mut buffer = [0u8; 65536];
             loop {
-                let (size, peer) = remote.recv_from(&mut buffer).await.unwrap();
-                let SipMessage::Request(invite) = SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap() else { continue; };
+                let (size, peer) = remote.recv_from(&mut buffer).await.must();
+                let SipMessage::Request(invite) = SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must() else { continue; };
                 if invite.method == Method::Cancel { cancelled.fetch_add(1, Ordering::SeqCst); }
                 if invite.method != Method::Invite { continue; }
                 observed.lock().push(invite.clone());
                 if case == "ring_timeout" && observed.lock().len() == 1 {
                     // The first carrier rings and never answers.
                     let ringing = responder_endpoint.make_response(&invite, StatusCode::Ringing, None);
-                    remote.send_to(ringing.to_string().as_bytes(), peer).await.unwrap();
+                    remote.send_to(ringing.to_string().as_bytes(), peer).await.must();
                     continue;
                 }
                 if case == "cancel_during" { responder_cancel.cancel(); continue; }
@@ -1540,7 +1562,7 @@ async fn sequential_route_retry_uses_real_status_time_limits_and_attempt_context
                     if early_sdp { StatusCode::SessionProgress } else { StatusCode::Ringing },
                     early_sdp.then(|| invite.body.clone()));
                 if early_sdp { ringing.headers.push(Header::ContentType("application/sdp".into())); }
-                remote.send_to(ringing.to_string().as_bytes(), peer).await.unwrap();
+                remote.send_to(ringing.to_string().as_bytes(), peer).await.must();
                 if early_sdp { tokio::time::sleep(Duration::from_millis(40)).await; }
                 let answer_sdp = code == StatusCode::OK && case != "accepted";
                 let mut response = responder_endpoint.make_response(&invite, code, answer_sdp.then(|| invite.body.clone()));
@@ -1548,7 +1570,7 @@ async fn sequential_route_retry_uses_real_status_time_limits_and_attempt_context
                 response.headers.retain(|header| !matches!(header, Header::To(_)));
                 response.headers.push(Header::To(format!("<{}>;tag=retry-peer", invite.uri).into()));
                 response.headers.push(Header::Contact(format!("<sip:peer@{remote_addr}>").into()));
-                remote.send_to(response.to_string().as_bytes(), peer).await.unwrap();
+                remote.send_to(response.to_string().as_bytes(), peer).await.must();
             }
         });
         if case == "cancel_before" { cancel.cancel(); }
@@ -1559,7 +1581,7 @@ async fn sequential_route_retry_uses_real_status_time_limits_and_attempt_context
         if case == "outer_timeout" {
             assert!(result.is_err(), "{case}");
         } else {
-            let result = result.expect(case);
+            let result = result.must();
             if matches!(case, "early_anchor_to_bypass" | "bypass_to_anchor") {
                 assert!(result.is_ok(), "{case}: {result:?}");
                 // The media path chosen from the first trunk holds for every retry.
@@ -1577,11 +1599,11 @@ async fn sequential_route_retry_uses_real_status_time_limits_and_attempt_context
             .iter()
             .filter(|event| event.code.as_deref() == Some("dial.attempt_failed"))
             .map(|event| {
-                let detail = event.detail.as_ref().expect("attempt detail");
+                let detail = event.detail.as_ref().must();
                 (
-                    detail["attempt"].as_u64().unwrap(),
+                    detail["attempt"].as_u64().must(),
                     detail["trunk_id"].as_i64().unwrap_or(-1),
-                    detail["status"].as_u64().unwrap(),
+                    detail["status"].as_u64().must(),
                 )
             })
             .collect();
@@ -1612,14 +1634,14 @@ async fn sequential_route_retry_uses_real_status_time_limits_and_attempt_context
             _ => {}
         }
         if case == "matching_status" {
-            assert_eq!(session.context.dialplan.caller.as_ref().unwrap().to_string(), "sip:caller1@rustpbx.com");
+            assert_eq!(session.context.dialplan.caller.as_ref().must().to_string(), "sip:caller1@rustpbx.com");
             assert_eq!(session.context.dialplan.media.external_ip.as_deref(), Some("192.0.2.1"));
-            assert_eq!(session.record_snapshot().extensions.get::<crate::call::OutboundTrunkContext>().unwrap().id, Some(1));
+            assert_eq!(session.record_snapshot().extensions.get::<crate::call::OutboundTrunkContext>().must().id, Some(1));
         }
         cancel.cancel();
         responder.abort();
         server.endpoint.shutdown();
-        serving.await.unwrap();
+        serving.await.must();
     }
 }
 
@@ -1649,11 +1671,11 @@ async fn routed_attempts_keep_call_media_path_and_recording() {
     let request = create_test_request(rsipstack::sip::Method::Invite, "alice", None, "rustpbx.com", None);
     let (tx, _caller_endpoint) = create_transaction(request.clone()).await;
     let (state_tx, _state_rx) = mpsc::unbounded_channel();
-    let dialog = server.dialog_layer.get_or_create_server_invite(&tx, state_tx, None, None).unwrap();
+    let dialog = server.dialog_layer.get_or_create_server_invite(&tx, state_tx, None, None).must();
     let first = dial_attempt(
         rsipstack::dialog::invitation::InviteOption {
-            callee: "sip:first@127.0.0.1".try_into().unwrap(),
-            caller: "sip:first-caller@rustpbx.com".try_into().unwrap(),
+            callee: "sip:first@127.0.0.1".try_into().must(),
+            caller: "sip:first-caller@rustpbx.com".try_into().must(),
             ..Default::default()
         },
         Some(crate::config::DialplanHints {
@@ -1666,8 +1688,8 @@ async fn routed_attempts_keep_call_media_path_and_recording() {
     );
     let second = dial_attempt(
         rsipstack::dialog::invitation::InviteOption {
-            callee: "sip:second@127.0.0.1".try_into().unwrap(),
-            caller: "sip:second-caller@rustpbx.com".try_into().unwrap(),
+            callee: "sip:second@127.0.0.1".try_into().must(),
+            caller: "sip:second-caller@rustpbx.com".try_into().must(),
             ..Default::default()
         },
         Some(crate::config::DialplanHints { bypass_media: Some(true), enable_recording: Some(false), ..Default::default() }),
@@ -1676,7 +1698,7 @@ async fn routed_attempts_keep_call_media_path_and_recording() {
     let attempts: Vec<crate::call::DialAttempt> = vec![first, second];
     let second = &attempts[1];
     let mut plan = Dialplan::new("media-retry".into(), request, DialDirection::Inbound)
-        .with_caller("sip:original@rustpbx.com".try_into().unwrap())
+        .with_caller("sip:original@rustpbx.com".try_into().must())
         .with_targets(DialStrategy::Sequential(attempts.clone()));
     plan.max_ring_time = Some(Duration::from_secs(9));
     plan.audio_profile = Some(crate::proxy::routing::RingbackAudio { ring: Some("common.wav".into()), ..Default::default() });
@@ -1690,7 +1712,7 @@ async fn routed_attempts_keep_call_media_path_and_recording() {
     };
     let initial_plan = SipSession::initial_plan(&server, &context);
     assert_eq!(initial_plan.max_ring_time, Some(Duration::from_secs(9)), "ring time is call-wide");
-    assert_eq!(initial_plan.audio_profile.as_ref().unwrap().ring.as_deref(), Some("first.wav"));
+    assert_eq!(initial_plan.audio_profile.as_ref().must().ring.as_deref(), Some("first.wav"));
     assert!(initial_plan.recording.enabled);
     let use_media_proxy = SipSession::check_media_proxy(&context, &initial_plan.media.proxy_mode);
     assert!(use_media_proxy, "first trunk anchors media for the whole call");
@@ -1702,34 +1724,34 @@ async fn routed_attempts_keep_call_media_path_and_recording() {
         "v=0\r\no=alice 1 1 IN IP4 127.0.0.1\r\ns=Talk\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n",
         "m=audio 40000 RTP/AVP 0 8\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:8 PCMA/8000\r\na=sendrecv\r\n",
     ).into());
-    session.ensure_caller_leg().await.unwrap();
-    let caller = session.media_leg(&LegId::from("caller")).unwrap();
+    session.ensure_caller_leg().await.must();
+    let caller = session.media_leg(&LegId::from("caller")).must();
     assert!(caller.pc().local_description().is_none(), "preparing the caller must not commit a local answer");
-    session.send_early_media("tone://440,100", false).await.unwrap();
-    let early = caller.pc().local_description().expect("183 must commit the caller SDP");
+    session.send_early_media("tone://440,100", false).await.must();
+    let early = caller.pc().local_description().must();
     assert_eq!(early.sdp_type, rustrtc::SdpType::Pranswer);
     assert_eq!(Some(early.to_sdp_string()), session.media.answer);
     let finalized = Arc::new(AtomicUsize::new(0));
-    session.media.recording.set_recorder(Box::new(Recorder(finalized.clone())), None).await.unwrap();
+    session.media.recording.set_recorder(Box::new(Recorder(finalized.clone())), None).await.must();
     assert!(session.media.recording.has_recorder().await);
 
     let plan = SipSession::plan_for_attempt(&server, &common_plan, second);
     session.activate_attempt(second, plan).await;
     assert_eq!(session.context.dialplan.max_ring_time, Some(Duration::from_secs(9)));
-    assert_eq!(session.context.dialplan.audio_profile.as_ref().unwrap().ring.as_deref(), Some("common.wav"));
+    assert_eq!(session.context.dialplan.audio_profile.as_ref().must().ring.as_deref(), Some("common.wav"));
     assert!(session.context.dialplan.recording.enabled, "recording is fixed for the call");
     assert_eq!(finalized.load(Ordering::SeqCst), 0, "the next trunk keeps the call's recorder");
     assert!(session.media.recording.has_recorder().await);
     assert_eq!(session.context.dialplan.media.proxy_mode, MediaProxyMode::Bypass);
     assert_eq!(session.media_profile.path, MediaPathMode::Anchored, "media path is fixed at setup");
-    assert!(Arc::ptr_eq(&caller, &session.media_leg(&LegId::from("caller")).unwrap()));
-    let sdp = session.prepare_callee_media_offer(&Location { aor: second.location.aor.clone(), ..Default::default() }).await.unwrap().unwrap();
+    assert!(Arc::ptr_eq(&caller, &session.media_leg(&LegId::from("caller")).must()));
+    let sdp = session.prepare_callee_media_offer(&Location { aor: second.location.aor.clone(), ..Default::default() }).await.must().must();
     assert!(!sdp.is_empty(), "retry generates a fresh callee offer against the retained caller");
 
     let caller_only = dial_attempt(
         rsipstack::dialog::invitation::InviteOption {
-            callee: "sip:third@127.0.0.1".try_into().unwrap(),
-            caller: "sip:third-caller@rustpbx.com".try_into().unwrap(),
+            callee: "sip:third@127.0.0.1".try_into().must(),
+            caller: "sip:third-caller@rustpbx.com".try_into().must(),
             ..Default::default()
         },
         None,
@@ -1737,7 +1759,7 @@ async fn routed_attempts_keep_call_media_path_and_recording() {
     );
     let plan = SipSession::plan_for_attempt(&server, &common_plan, &caller_only);
     session.activate_attempt(&caller_only, plan).await;
-    assert_eq!(session.context.dialplan.caller.as_ref().unwrap().user(), Some("third-caller"));
+    assert_eq!(session.context.dialplan.caller.as_ref().must().user(), Some("third-caller"));
     assert_eq!(session.context.dialplan.media.proxy_mode, common_plan.media.proxy_mode);
     assert_eq!(session.context.dialplan.max_ring_time, common_plan.max_ring_time);
 }
@@ -1785,7 +1807,7 @@ async fn cleanup_keeps_session_live_for_watchdog_until_ended_hooks_finish() {
     let (mut server, _) = create_test_server().await;
     let live = server.active_call_registry.clone();
     let observed_live = Arc::new(AtomicBool::new(false));
-    Arc::get_mut(&mut server).unwrap().session_hooks = Arc::new(vec![Arc::new(ObserveEnded {
+    Arc::get_mut(&mut server).must().session_hooks = Arc::new(vec![Arc::new(ObserveEnded {
         live: live.clone(),
         observed_live: observed_live.clone(),
     })]);
@@ -1818,7 +1840,7 @@ async fn cleanup_keeps_session_live_for_watchdog_until_ended_hooks_finish() {
     );
     live.touch_heartbeat(&session_id);
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().must();
     let path = dir.path().join("cleanup.wav");
     let recording_id = "33333333-3333-4333-8333-333333333333";
     setup_recording_test_media(&mut session).await;
@@ -1836,7 +1858,7 @@ async fn cleanup_keeps_session_live_for_watchdog_until_ended_hooks_finish() {
         )
         .await;
     assert!(started.success, "{started:?}");
-    let peer = session.legs.media_leg(&LegId::from("caller")).unwrap();
+    let peer = session.legs.media_leg(&LegId::from("caller")).must();
     let tap = peer.ingress_tap();
     let mut encoder = audio_codec::create_encoder(audio_codec::CodecType::PCMU);
     for seq in 0..10u16 {
@@ -1844,7 +1866,7 @@ async fn cleanup_keeps_session_live_for_watchdog_until_ended_hooks_finish() {
             RtpHeader::new(0, seq, seq as u32 * 160, 1234),
             encoder.encode(&vec![8000; 160]).to_vec(),
         );
-        tap.on_ingress(&packet, "127.0.0.1:12345".parse().unwrap());
+        tap.on_ingress(&packet, "127.0.0.1:12345".parse().must());
     }
     let (records, mut received) = mpsc::channel(1);
     session.reporter = Some(CallReporter {
@@ -1873,10 +1895,10 @@ async fn cleanup_keeps_session_live_for_watchdog_until_ended_hooks_finish() {
             .recording
             .recorder_status()
             .await
-            .unwrap()
+            .must()
             .active
     );
-    let wav = std::fs::read(&path).unwrap();
+    let wav = std::fs::read(&path).must();
     assert!(
         wav.len() > 44
             && wav[44..]
@@ -1884,13 +1906,13 @@ async fn cleanup_keeps_session_live_for_watchdog_until_ended_hooks_finish() {
                 .any(|s| i16::from_le_bytes([s[0], s[1]]) != 0),
         "cleanup must finalize actual RTP audio, not only a WAV header"
     );
-    let mut record = received.try_recv().expect("cleanup must publish its CDR");
+    let mut record = received.try_recv().must();
     assert_eq!(record.call_id, session_id);
     assert_eq!(record.recorder.len(), 1);
     assert_eq!(record.recorder[0].unique_id.as_deref(), Some(recording_id));
     assert_eq!(record.recorder[0].size, wav.len() as u64);
     assert_eq!(
-        record.recorder[0].extra.as_ref().unwrap()["session_id"],
+        record.recorder[0].extra.as_ref().must()["session_id"],
         session_id
     );
 
@@ -1901,15 +1923,15 @@ async fn cleanup_keeps_session_live_for_watchdog_until_ended_hooks_finish() {
         axum::routing::post(move |bytes: bytes::Bytes| {
             let captured = captured.clone();
             async move {
-                *captured.lock().unwrap() = bytes.to_vec();
+                *captured.lock().must() = bytes.to_vec();
                 "https://recordings.example/cleanup.wav"
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let address = listener.local_addr().must();
     let uploader = tokio::spawn(async move {
-        axum::serve(listener, upload).await.unwrap();
+        axum::serve(listener, upload).await.must();
     });
     let (hook, _, _) = RecordingUploadHook::new(RecordingPolicy {
         enabled: Some(true),
@@ -1917,14 +1939,14 @@ async fn cleanup_keeps_session_live_for_watchdog_until_ended_hooks_finish() {
         url: Some(format!("http://{address}/recording")),
         ..Default::default()
     })
-    .unwrap();
+    .must();
     hook.on_record_completed(std::slice::from_mut(&mut record))
         .await
-        .unwrap();
+        .must();
     uploader.abort();
     assert!(
         body.lock()
-            .unwrap()
+            .must()
             .windows(wav.len())
             .any(|bytes| bytes == wav)
     );
@@ -2022,7 +2044,7 @@ async fn ivr_exec_route_point_resolves_application_route_and_preserves_identity(
             request,
             DialDirection::Inbound,
         )
-        .with_caller("sip:alice@rustpbx.com".try_into().unwrap());
+        .with_caller("sip:alice@rustpbx.com".try_into().must());
         let (mut session, _handle, mut cmd_rx) =
             build_session_with_cmd_rx_on(server.clone(), dialplan).await;
         let (info_tx, _response_rx) = TransactionHandle::new();
@@ -2042,12 +2064,12 @@ async fn ivr_exec_route_point_resolves_application_route_and_preserves_identity(
                 &info_tx,
             )
             .await
-            .unwrap();
+            .must();
 
         let command = cmd_rx
             .recv()
             .await
-            .expect("ivr.exec should enqueue StartApp");
+            .must();
         match command {
             CallCommand::StartAppWithRouteContext {
                 app_name,
@@ -2055,7 +2077,7 @@ async fn ivr_exec_route_point_resolves_application_route_and_preserves_identity(
                 route_context,
                 ..
             } => {
-                let params = params.expect("route application should provide params");
+                let params = params.must();
                 assert_eq!(app_name, "ivr");
                 assert_eq!(params["file"], "step-ivr");
                 assert_eq!(route_context.sip_headers["flowname"], "RoutedFlow");
@@ -2108,7 +2130,7 @@ async fn ivr_exec_does_not_trust_inherited_route_dispatch_header() {
         request,
         DialDirection::Inbound,
     )
-    .with_caller("sip:alice@rustpbx.com".try_into().unwrap());
+    .with_caller("sip:alice@rustpbx.com".try_into().must());
     let (mut session, _handle, mut cmd_rx) = build_session_with_cmd_rx_on(server, dialplan).await;
     session.app_runtime = Arc::new(InvocationHeadersRuntime {
         invocation: crate::call::app::AppInvocationContext {
@@ -2131,12 +2153,12 @@ async fn ivr_exec_does_not_trust_inherited_route_dispatch_header() {
             &info_tx,
         )
         .await
-        .unwrap();
+        .must();
 
     let command = cmd_rx
         .recv()
         .await
-        .expect("ivr.exec should enqueue StartApp");
+        .must();
     let CallCommand::StartAppWithRouteContext { route_context, .. } = command else {
         panic!("expected routed application command");
     };
@@ -2169,7 +2191,7 @@ async fn ivr_exec_explicit_ivr_name_keeps_direct_execution_available() {
         request,
         DialDirection::Inbound,
     )
-    .with_caller("sip:alice@rustpbx.com".try_into().unwrap());
+    .with_caller("sip:alice@rustpbx.com".try_into().must());
     let (mut session, _handle, mut cmd_rx) = build_session_with_cmd_rx_on(server, dialplan).await;
     let (info_tx, _response_rx) = TransactionHandle::new();
 
@@ -2184,17 +2206,17 @@ async fn ivr_exec_explicit_ivr_name_keeps_direct_execution_available() {
             &info_tx,
         )
         .await
-        .unwrap();
+        .must();
 
     let command = cmd_rx
         .recv()
         .await
-        .expect("ivr.exec should enqueue StartApp");
+        .must();
     match command {
         CallCommand::StartApp {
             app_name, params, ..
         } => {
-            let params = params.expect("direct IVR should provide params");
+            let params = params.must();
             assert_eq!(app_name, "ivr");
             assert_eq!(params["file"], expected_file);
             assert_eq!(params["ivr_params"]["business_key"], "business-value");
@@ -2222,7 +2244,7 @@ async fn ivr_exec_requires_exactly_one_target_selector() {
         request,
         DialDirection::Inbound,
     )
-    .with_caller("sip:alice@rustpbx.com".try_into().unwrap());
+    .with_caller("sip:alice@rustpbx.com".try_into().must());
     let (mut session, _handle, mut cmd_rx) = build_session_with_cmd_rx_on(server, dialplan).await;
     let (info_tx, mut response_rx) = TransactionHandle::new();
 
@@ -2246,7 +2268,7 @@ async fn ivr_exec_requires_exactly_one_target_selector() {
         session
             .handle_ivr_exec_command(Some(params), None, &info_tx)
             .await
-            .unwrap();
+            .must();
 
         let response = response_rx
             .recv()
@@ -2273,7 +2295,7 @@ async fn ivr_exec_test_session(
         None,
     );
     let dialplan = Dialplan::new(name.to_string(), request, DialDirection::Inbound)
-        .with_caller("sip:alice@rustpbx.com".try_into().unwrap());
+        .with_caller("sip:alice@rustpbx.com".try_into().must());
     let (session, _handle, cmd_rx) = build_session_with_cmd_rx_on(server, dialplan).await;
     (session, cmd_rx)
 }
@@ -2285,7 +2307,7 @@ async fn peer_ring_timeout_offer_survives_terminal_invite_without_trunk_passthro
     use crate::proxy::tests::test_sip_session_regressions::build_session_with_cmd_rx_on;
     for trusted in [true, false] {
         let (mut server, _) = create_test_server().await;
-        Arc::get_mut(&mut server).unwrap().cluster_peer_ips = vec!["192.0.2.44".parse().unwrap()];
+        Arc::get_mut(&mut server).must().cluster_peer_ips = vec!["192.0.2.44".parse().must()];
         let mut request = create_test_request(
             rsipstack::sip::Method::Invite,
             "caller",
@@ -2298,7 +2320,7 @@ async fn peer_ring_timeout_offer_survives_terminal_invite_without_trunk_passthro
             "<urn:uuid:offer-a>;purpose=ring-timeout".into(),
         ));
         let dialplan = Dialplan::new("peer-offer".into(), request, DialDirection::Inbound)
-            .with_caller("sip:caller@example.test".parse().unwrap());
+            .with_caller("sip:caller@example.test".parse().must());
         let (mut session, _handle, _commands) =
             build_session_with_cmd_rx_on(server, dialplan).await;
         session
@@ -2313,13 +2335,13 @@ async fn peer_ring_timeout_offer_survives_terminal_invite_without_trunk_passthro
                 .into(),
             ));
         let target = crate::call::Location {
-            aor: "sip:agent@example.test".parse().unwrap(),
+            aor: "sip:agent@example.test".parse().must(),
             ..Default::default()
         };
         let (invite, _, _, _) = session
             .build_target_invite_option(&target, None, None)
             .await
-            .unwrap();
+            .must();
         assert_eq!(
             crate::call::sip::ring_timeout_offer(invite.headers.as_deref().unwrap_or_default()),
             trusted.then(|| "urn:uuid:offer-a".to_string()),
@@ -2338,23 +2360,23 @@ async fn ring_timeout_notifies_the_offered_leg_before_answer() {
         endpoint.transport_layer.del_transport(&addr);
     }
     let mut local =
-        SipAddr::try_from(&"sip:127.0.0.1:5060".parse::<rsipstack::sip::Uri>().unwrap()).unwrap();
+        SipAddr::try_from(&"sip:127.0.0.1:5060".parse::<rsipstack::sip::Uri>().must()).must();
     let mut target =
-        SipAddr::try_from(&"sip:127.0.0.1:5070".parse::<rsipstack::sip::Uri>().unwrap()).unwrap();
+        SipAddr::try_from(&"sip:127.0.0.1:5070".parse::<rsipstack::sip::Uri>().must()).must();
     local.r#type = Some(rsipstack::sip::Transport::Udp);
     target.r#type = Some(rsipstack::sip::Transport::Udp);
     let (_incoming, incoming_rx) = tokio::sync::mpsc::unbounded_channel();
     let (outgoing, mut outgoing_rx) = tokio::sync::mpsc::unbounded_channel();
     let channel = ChannelConnection::create_connection(incoming_rx, outgoing, local, None)
         .await
-        .unwrap();
+        .must();
     endpoint.transport_layer.add_transport(channel.into());
     let leg = LegId::from("unanswered-agent");
     session
         .legs
         .insert(leg.clone(), crate::call::domain::Leg::new(leg.clone()));
     let location = crate::call::Location {
-        aor: "sip:agent@127.0.0.1:5070".parse().unwrap(),
+        aor: "sip:agent@127.0.0.1:5070".parse().must(),
         destination: Some(target.clone()),
         headers: Some(vec![rsipstack::sip::Header::Other(
             "Call-Info".into(),
@@ -2365,7 +2387,7 @@ async fn ring_timeout_notifies_the_offered_leg_before_answer() {
     session
         .initiate_sip_leg(&leg, location, Some(crate::call::domain::LegPurpose::Agent), None)
         .await
-        .unwrap();
+        .must();
     let invite = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if let Some(TransportEvent::Incoming(SipMessage::Request(request), _, _)) =
@@ -2378,7 +2400,7 @@ async fn ring_timeout_notifies_the_offered_leg_before_answer() {
         }
     })
     .await
-    .unwrap();
+    .must();
     assert!(
         session.legs.get_dialog(&leg).is_none(),
         "notification must work before a dialog is attached"
@@ -2386,7 +2408,7 @@ async fn ring_timeout_notifies_the_offered_leg_before_answer() {
     session
         .handle_remove_leg(leg.clone(), Some("ring_timeout".into()))
         .await
-        .unwrap();
+        .must();
     let message = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if let Some(TransportEvent::Incoming(SipMessage::Request(request), _, _)) =
@@ -2399,14 +2421,14 @@ async fn ring_timeout_notifies_the_offered_leg_before_answer() {
         }
     })
     .await
-    .expect("ring timeout must reach the client even before answer");
-    let event: serde_json::Value = serde_json::from_slice(&message.body).unwrap();
+    .must();
+    let event: serde_json::Value = serde_json::from_slice(&message.body).must();
     assert_eq!(message.uri, invite.uri);
     assert_ne!(
-        message.call_id_header().unwrap().value(),
-        invite.call_id_header().unwrap().value()
+        message.call_id_header().must().value(),
+        invite.call_id_header().must().value()
     );
-    assert_eq!(event["call_id"], invite.call_id_header().unwrap().value());
+    assert_eq!(event["call_id"], invite.call_id_header().must().value());
     assert_eq!(event["offer"], "urn:uuid:offer-a");
     assert_eq!(event["event"], "ring_timeout");
 }
@@ -2423,16 +2445,16 @@ async fn answer_device_sends_talk_notify_to_the_ringing_leg() {
         endpoint.transport_layer.del_transport(&addr);
     }
     let mut local =
-        SipAddr::try_from(&"sip:127.0.0.1:5060".parse::<rsipstack::sip::Uri>().unwrap()).unwrap();
+        SipAddr::try_from(&"sip:127.0.0.1:5060".parse::<rsipstack::sip::Uri>().must()).must();
     let mut target =
-        SipAddr::try_from(&"sip:127.0.0.1:5070".parse::<rsipstack::sip::Uri>().unwrap()).unwrap();
+        SipAddr::try_from(&"sip:127.0.0.1:5070".parse::<rsipstack::sip::Uri>().must()).must();
     local.r#type = Some(rsipstack::sip::Transport::Udp);
     target.r#type = Some(rsipstack::sip::Transport::Udp);
     let (_incoming, incoming_rx) = tokio::sync::mpsc::unbounded_channel();
     let (outgoing, mut outgoing_rx) = tokio::sync::mpsc::unbounded_channel();
     let channel = ChannelConnection::create_connection(incoming_rx, outgoing, local, None)
         .await
-        .unwrap();
+        .must();
     endpoint.transport_layer.add_transport(channel.into());
 
     async fn next_request(
@@ -2451,7 +2473,7 @@ async fn answer_device_sends_talk_notify_to_the_ringing_leg() {
             }
         })
         .await
-        .expect("request must be sent")
+        .must()
     }
 
     assert!(
@@ -2464,19 +2486,19 @@ async fn answer_device_sends_talk_notify_to_the_ringing_leg() {
         .legs
         .insert(desk.clone(), crate::call::domain::Leg::new(desk.clone()));
     let location = crate::call::Location {
-        aor: "sip:1002@127.0.0.1:5070".parse().unwrap(),
+        aor: "sip:1002@127.0.0.1:5070".parse().must(),
         destination: Some(target.clone()),
         ..Default::default()
     };
     session
         .initiate_sip_leg(&desk, location, None, None)
         .await
-        .unwrap();
+        .must();
     let invite = next_request(&mut outgoing_rx, Method::Invite).await;
 
     let device = session
         .device_answer_target(None)
-        .expect("the only ringing leg is the target");
+        .must();
     assert!(device.offer.is_none(), "the SDP offer is not kept");
     let dialog_layer = session.server.dialog_layer.clone();
     let notify_endpoint = endpoint.clone();
@@ -2488,8 +2510,8 @@ async fn answer_device_sends_talk_notify_to_the_ringing_leg() {
 
     assert_eq!(notify.uri, invite.uri, "addressed like the INVITE");
     assert_ne!(
-        notify.call_id_header().unwrap().value(),
-        invite.call_id_header().unwrap().value(),
+        notify.call_id_header().must().value(),
+        invite.call_id_header().must().value(),
         "out-of-dialog request"
     );
     let event = notify.headers.iter().find_map(|h| match h {
@@ -2512,18 +2534,18 @@ async fn answer_device_sends_talk_notify_to_the_ringing_leg() {
         .legs
         .insert(other.clone(), crate::call::domain::Leg::new(other.clone()));
     let location = crate::call::Location {
-        aor: "sip:1002@127.0.0.1:5070".parse().unwrap(),
+        aor: "sip:1002@127.0.0.1:5070".parse().must(),
         destination: Some(target.clone()),
         ..Default::default()
     };
     session
         .initiate_sip_leg(&other, location, None, None)
         .await
-        .unwrap();
+        .must();
     let error = session
         .device_answer_target(None)
         .err()
-        .expect("two ringing legs are ambiguous");
+        .must();
     assert!(error.contains("desk-phone") && error.contains("softphone"), "{error}");
     assert!(session.device_answer_target(Some("softphone")).is_ok());
 
@@ -2547,11 +2569,11 @@ async fn ivr_exec_enqueue_failure_returns_error_and_releases_invocation() {
             &info_tx,
         )
         .await
-        .unwrap();
+        .must();
     let rsipstack::dialog::dialog::TransactionCommand::Respond { status, .. } = response_rx
         .recv()
         .await
-        .expect("INFO must receive a response");
+        .must();
     assert_eq!(status, rsipstack::sip::StatusCode::ServerInternalError);
     assert!(session.extensions.read().get::<IvrExecState>().is_none());
 }
@@ -2570,11 +2592,11 @@ async fn ivr_exec_route_point_must_resolve_to_application() {
             &info_tx,
         )
         .await
-        .unwrap();
+        .must();
     let rsipstack::dialog::dialog::TransactionCommand::Respond { status, .. } = response_rx
         .recv()
         .await
-        .expect("INFO must receive a response");
+        .must();
     assert_eq!(status, rsipstack::sip::StatusCode::NotFound);
     assert!(cmd_rx.try_recv().is_err());
     assert!(session.extensions.read().get::<IvrExecState>().is_none());
@@ -2603,7 +2625,7 @@ async fn ivr_exec_invalid_route_point_receives_final_bad_request() {
     let rsipstack::dialog::dialog::TransactionCommand::Respond { status, .. } = response_rx
         .recv()
         .await
-        .expect("INFO must receive a final response");
+        .must();
     assert_eq!(status, rsipstack::sip::StatusCode::BadRequest);
     assert!(cmd_rx.try_recv().is_err());
     assert!(session.extensions.read().get::<IvrExecState>().is_none());
@@ -2633,11 +2655,11 @@ async fn ivr_exec_busy_rejects_before_replacing_active_invocation() {
             &info_tx,
         )
         .await
-        .unwrap();
+        .must();
     let rsipstack::dialog::dialog::TransactionCommand::Respond { status, .. } = response_rx
         .recv()
         .await
-        .expect("INFO must receive a response");
+        .must();
     assert_eq!(status, rsipstack::sip::StatusCode::BusyHere);
     assert!(cmd_rx.try_recv().is_err());
     assert_eq!(
@@ -2645,7 +2667,7 @@ async fn ivr_exec_busy_rejects_before_replacing_active_invocation() {
             .extensions
             .read()
             .get::<IvrExecState>()
-            .unwrap()
+            .must()
             .request_id,
         "first-request"
     );
@@ -2667,12 +2689,12 @@ async fn connectivity_regression_ivr_exec_hold_failure_prevents_app_start() {
             &failed_info_tx,
         )
         .await
-        .unwrap();
+        .must();
 
     let rsipstack::dialog::dialog::TransactionCommand::Respond { status, .. } = failed_response_rx
         .recv()
         .await
-        .expect("INFO must receive a final response");
+        .must();
     assert_eq!(status, rsipstack::sip::StatusCode::ServerInternalError);
     assert!(
         failed_cmd_rx.try_recv().is_err(),
@@ -2838,8 +2860,8 @@ fn forward_dtmf_with_active_bridge_owns_digit_without_app_injection() {
     );
 
     // 1. digit forwarded to the bridge websocket
-    let ws_json = ws_rx.try_recv().expect("digit must reach the ws channel");
-    let v: serde_json::Value = serde_json::from_str(&ws_json).unwrap();
+    let ws_json = ws_rx.try_recv().must();
+    let v: serde_json::Value = serde_json::from_str(&ws_json).must();
     assert_eq!(v["type"], "dtmf");
     assert_eq!(v["digit"], "1");
     assert_eq!(runtime.inject_calls.load(Ordering::SeqCst), 0);
@@ -2850,7 +2872,7 @@ fn forward_dtmf_with_active_bridge_owns_digit_without_app_injection() {
     // 3. ivr_step_trace emitted with digit + node context
     let ev = events
         .try_recv()
-        .expect("bridge DTMF must emit an ivr_step_trace event");
+        .must();
     assert_eq!(ev.event.event_type, "ivr_step_trace");
     assert_eq!(ev.event.payload["trigger"]["type"], "dtmf");
     assert_eq!(ev.event.payload["trigger"]["detail"]["digit"], "1");
@@ -2870,11 +2892,11 @@ fn forward_dtmf_with_active_bridge_owns_digit_without_app_injection() {
         "bridge DTMF trace must carry the executor-stamped step start time"
     );
     let start: chrono::DateTime<chrono::FixedOffset> =
-        chrono::DateTime::parse_from_rfc3339(ev.event.payload["step_start_time"].as_str().unwrap())
-            .expect("step_start_time must be RFC3339");
+        chrono::DateTime::parse_from_rfc3339(ev.event.payload["step_start_time"].as_str().must())
+            .must();
     let end: chrono::DateTime<chrono::FixedOffset> =
-        chrono::DateTime::parse_from_rfc3339(ev.event.payload["step_end_time"].as_str().unwrap())
-            .expect("step_end_time must be RFC3339");
+        chrono::DateTime::parse_from_rfc3339(ev.event.payload["step_end_time"].as_str().must())
+            .must();
     assert!(
         end >= start,
         "consumer-derived duration would be negative if end < start"
@@ -2884,7 +2906,7 @@ fn forward_dtmf_with_active_bridge_owns_digit_without_app_injection() {
     // window is large and strictly positive.
     let duration = ev.event.payload["duration_ms"]
         .as_u64()
-        .expect("bridge DTMF trace must carry duration_ms");
+        .must();
     assert_eq!(
         duration,
         (end - start).num_milliseconds().max(0) as u64,
@@ -2954,8 +2976,8 @@ fn forward_dtmf_resumable_bridge_defers_trace_to_resumed_ivr() {
     );
 
     // Digit still forwarded + buffered — only the eager trace is suppressed.
-    let ws_json = ws_rx.try_recv().expect("digit must reach the ws channel");
-    let v: serde_json::Value = serde_json::from_str(&ws_json).unwrap();
+    let ws_json = ws_rx.try_recv().must();
+    let v: serde_json::Value = serde_json::from_str(&ws_json).must();
     assert_eq!(v["digit"], "8");
     assert_eq!(digits.lock().clone(), vec!["8".to_string()]);
     assert_eq!(runtime.inject_calls.load(Ordering::SeqCst), 0);
@@ -3011,7 +3033,7 @@ fn suspended_flow_death_emits_compensating_session_end_trace() {
 
     let ev = events
         .try_recv()
-        .expect("suspended-flow death must emit a session_end trace");
+        .must();
     assert_eq!(ev.event.event_type, "ivr_step_trace");
     assert_eq!(ev.event.payload["trigger"]["type"], "session_end");
     assert_eq!(ev.event.payload["end_reason"], "user_hangup");
@@ -3033,11 +3055,11 @@ fn suspended_flow_death_emits_compensating_session_end_trace() {
          fallback that orders end < start"
     );
     let start: chrono::DateTime<chrono::FixedOffset> =
-        chrono::DateTime::parse_from_rfc3339(ev.event.payload["step_start_time"].as_str().unwrap())
-            .expect("step_start_time must be RFC3339");
+        chrono::DateTime::parse_from_rfc3339(ev.event.payload["step_start_time"].as_str().must())
+            .must();
     let end: chrono::DateTime<chrono::FixedOffset> =
-        chrono::DateTime::parse_from_rfc3339(ev.event.payload["step_end_time"].as_str().unwrap())
-            .expect("step_end_time must be RFC3339");
+        chrono::DateTime::parse_from_rfc3339(ev.event.payload["step_end_time"].as_str().must())
+            .must();
     assert!(
         end >= start,
         "consumer-derived duration would be negative if end < start"
@@ -3047,7 +3069,7 @@ fn suspended_flow_death_emits_compensating_session_end_trace() {
     // window is large and strictly positive.
     let duration = ev.event.payload["duration_ms"]
         .as_u64()
-        .expect("synthetic session_end trace must carry duration_ms");
+        .must();
     assert_eq!(
         duration,
         (end - start).num_milliseconds().max(0) as u64,
@@ -3097,7 +3119,7 @@ fn suspended_flow_end_without_identity_omits_field_and_warns_without_gateway() {
 
     let ev = events
         .try_recv()
-        .expect("queue/jump suspension without node context still emits the trace");
+        .must();
     assert_eq!(ev.event.payload["action_type"], "Transfer");
     assert!(
         ev.event.payload.get("app_execution_id").is_none(),
@@ -3153,7 +3175,7 @@ fn suspended_flow_end_reason_maps_hangup_cause() {
 
 #[test]
 fn parse_dial_target_accepts_bare_uri_with_transport() {
-    let uri = parse_dial_target("sip:1001@10.0.0.1:5060;transport=udp").unwrap();
+    let uri = parse_dial_target("sip:1001@10.0.0.1:5060;transport=udp").must();
     assert_eq!(uri.user().as_deref(), Some("1001"));
     assert_eq!(uri.host().to_string(), "10.0.0.1");
     assert!(
@@ -3168,7 +3190,7 @@ fn parse_dial_target_accepts_bare_uri_with_transport() {
 #[test]
 fn parse_dial_target_accepts_registered_contact_value() {
     let target = "<sip:2itejs7c@k0euab21f8ta.invalid;transport=ws>;+sip.ice;reg-id=1;+sip.instance=\"<urn:uuid:86c49f5a-3fb1-428c-9a10-d218d87c4115>\";expires=50";
-    let uri = parse_dial_target(target).expect("contact value must parse");
+    let uri = parse_dial_target(target).must();
     assert_eq!(uri.user().as_deref(), Some("2itejs7c"));
     assert_eq!(uri.host().to_string(), "k0euab21f8ta.invalid");
     assert!(
@@ -3192,9 +3214,9 @@ async fn await_playback_done_resolves_on_natural_completion() {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let cancel = CancellationToken::new();
     tx.send(crate::media::media_bridge::PlaybackResult::completed())
-        .unwrap();
+        .must();
     let result = SipSession::await_playback_done(rx, &cancel).await;
-    let result = result.expect("should resolve with PlaybackResult");
+    let result = result.must();
     assert!(
         !result.interrupted,
         "natural EOF must not be marked interrupted"
@@ -3218,7 +3240,7 @@ async fn await_playback_done_cancel_wins_when_both_ready() {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let cancel = CancellationToken::new();
     tx.send(crate::media::media_bridge::PlaybackResult::completed())
-        .unwrap();
+        .must();
     cancel.cancel();
     let result = SipSession::await_playback_done(rx, &cancel).await;
     assert!(result.is_none(), "biased cancel should win");
@@ -3390,7 +3412,7 @@ fn test_rtp_dtmf_detector_receives_all_digits_0_to_9() {
 
     // Test digits 0-9
     for digit_code in 0..=9 {
-        let expected_digit = std::char::from_digit(digit_code as u32, 10).unwrap();
+        let expected_digit = std::char::from_digit(digit_code as u32, 10).must();
         let result = detector.observe(&[digit_code, 0x00, 0x00, 0xa0], digit_code as u32);
         assert_eq!(
             result,
@@ -3532,11 +3554,11 @@ fn test_update_fallback_only_for_unsupported_methods() {
 fn test_route_via_home_proxy_detects_remote_home_proxy() {
     let destination = SipAddr {
         r#type: Some(rsipstack::sip::Transport::Udp),
-        addr: rsipstack::sip::HostWithPort::try_from("192.168.1.10:5060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("192.168.1.10:5060").must(),
     };
     let home_proxy = SipAddr {
         r#type: Some(rsipstack::sip::Transport::Tcp),
-        addr: rsipstack::sip::HostWithPort::try_from("10.0.0.2:5070").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.0.0.2:5070").must(),
     };
 
     let target = Location {
@@ -3552,11 +3574,11 @@ fn test_route_via_home_proxy_detects_remote_home_proxy() {
 fn test_route_via_home_proxy_ignores_local_home_proxy() {
     let destination = SipAddr {
         r#type: Some(rsipstack::sip::Transport::Udp),
-        addr: rsipstack::sip::HostWithPort::try_from("192.168.1.10:5060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("192.168.1.10:5060").must(),
     };
     let home_proxy = SipAddr {
         r#type: Some(rsipstack::sip::Transport::Tcp),
-        addr: rsipstack::sip::HostWithPort::try_from("10.0.0.1:5060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.0.0.1:5060").must(),
     };
 
     let target = Location {
@@ -3567,7 +3589,7 @@ fn test_route_via_home_proxy_ignores_local_home_proxy() {
 
     let self_ident = SipAddr {
         r#type: None,
-        addr: rsipstack::sip::HostWithPort::try_from("10.0.0.1:5060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.0.0.1:5060").must(),
     };
 
     assert!(!SipSession::route_via_home_proxy(
@@ -3584,7 +3606,7 @@ fn test_callee_supports_webrtc_fallbacks() {
             supports_webrtc,
             destination: dest_type.map(|t| SipAddr {
                 r#type: Some(t),
-                addr: rsipstack::sip::HostWithPort::try_from("198.51.100.10:5060").unwrap(),
+                addr: rsipstack::sip::HostWithPort::try_from("198.51.100.10:5060").must(),
             }),
             ..Default::default()
         }
@@ -3632,14 +3654,14 @@ fn test_callee_supports_webrtc_fallbacks() {
 #[test]
 fn test_resolve_outbound_callee_uri_prefers_registered_aor_via_home_proxy() {
     let contact_uri =
-        rsipstack::sip::Uri::try_from("sip:lp@172.25.52.29:63647;transport=WSS").unwrap();
+        rsipstack::sip::Uri::try_from("sip:lp@172.25.52.29:63647;transport=WSS").must();
     let registered_aor =
-        rsipstack::sip::Uri::try_from("sip:lp@rustpbx.com:443;transport=WSS").unwrap();
+        rsipstack::sip::Uri::try_from("sip:lp@rustpbx.com:443;transport=WSS").must();
     let home_proxy = SipAddr {
         r#type: Some(rsipstack::sip::Transport::Udp),
-        addr: rsipstack::sip::HostWithPort::try_from("10.0.0.2:5070").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.0.0.2:5070").must(),
     };
-    let expected = rsipstack::sip::Uri::try_from("sip:lp@10.0.0.2:5070;transport=UDP").unwrap();
+    let expected = rsipstack::sip::Uri::try_from("sip:lp@10.0.0.2:5070;transport=UDP").must();
 
     let target = Location {
         aor: contact_uri,
@@ -3655,7 +3677,7 @@ fn test_resolve_outbound_callee_uri_prefers_registered_aor_via_home_proxy() {
 #[test]
 fn test_resolve_outbound_callee_uri_falls_back_to_contact_when_no_registered_aor() {
     let contact_uri =
-        rsipstack::sip::Uri::try_from("sip:lp@172.25.52.29:63647;transport=UDP").unwrap();
+        rsipstack::sip::Uri::try_from("sip:lp@172.25.52.29:63647;transport=UDP").must();
 
     let target = Location {
         aor: contact_uri.clone(),
@@ -3669,8 +3691,8 @@ fn test_resolve_outbound_callee_uri_falls_back_to_contact_when_no_registered_aor
 #[test]
 fn test_resolve_outbound_callee_uri_uses_contact_when_not_via_home_proxy() {
     let contact_uri =
-        rsipstack::sip::Uri::try_from("sip:lp@172.25.52.29:63647;transport=UDP").unwrap();
-    let registered_aor = rsipstack::sip::Uri::try_from("sip:lp@rustpbx.com").unwrap();
+        rsipstack::sip::Uri::try_from("sip:lp@172.25.52.29:63647;transport=UDP").must();
+    let registered_aor = rsipstack::sip::Uri::try_from("sip:lp@rustpbx.com").must();
 
     let target = Location {
         aor: contact_uri.clone(),
@@ -3700,7 +3722,7 @@ async fn test_target_invite_call_ids_resolve_before_dialing() {
         let owner_registry: crate::call::runtime::SessionRegistryRef = if persistent {
             let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
             options.max_connections(1);
-            let db = sea_orm::Database::connect(options).await.unwrap();
+            let db = sea_orm::Database::connect(options).await.must();
             // Fixed existing registry schema; no migrations or automatic column additions.
             db.execute_raw(sea_orm::Statement::from_string(
                 sea_orm::DbBackend::Sqlite,
@@ -3712,7 +3734,7 @@ async fn test_target_invite_call_ids_resolve_before_dialing() {
                     .to_string(),
             ))
             .await
-            .unwrap();
+            .must();
             crate::call::runtime::DbSessionRegistry::new(
                 db,
                 Duration::from_secs(3600),
@@ -3721,7 +3743,7 @@ async fn test_target_invite_call_ids_resolve_before_dialing() {
         } else {
             shared_registry.clone()
         };
-        Arc::get_mut(&mut server).unwrap().session_registry = owner_registry.clone();
+        Arc::get_mut(&mut server).must().session_registry = owner_registry.clone();
         let request = create_test_request(
             rsipstack::sip::Method::Invite,
             "charlie",
@@ -3738,16 +3760,16 @@ async fn test_target_invite_call_ids_resolve_before_dialing() {
                 &tx,
                 state_tx,
                 None,
-                Some("sip:pbx@192.0.2.77:5099".try_into().unwrap()),
+                Some("sip:pbx@192.0.2.77:5099".try_into().must()),
             )
-            .unwrap();
+            .must();
         let incoming_call_id = server_dialog.id().call_id.clone();
         let session_id = "proxy-session".to_string();
         let context = CallContext {
             session_id: session_id.clone(),
             dialplan: Arc::new(
                 Dialplan::new(session_id.clone(), original_request, DialDirection::Inbound)
-                    .with_caller("sip:charlie@rustpbx.com".try_into().unwrap()),
+                    .with_caller("sip:charlie@rustpbx.com".try_into().must()),
             ),
             cookie: TransactionCookie::default(),
             start_time: Instant::now(),
@@ -3775,7 +3797,7 @@ async fn test_target_invite_call_ids_resolve_before_dialing() {
             "a peer must also resolve the originating phone's incoming SIP Call-ID"
         );
         let target = Location {
-            aor: "sip:2001@rustpbx.com".try_into().unwrap(),
+            aor: "sip:2001@rustpbx.com".try_into().must(),
             ..Default::default()
         };
         let mut call_ids = Vec::new();
@@ -3786,29 +3808,29 @@ async fn test_target_invite_call_ids_resolve_before_dialing() {
             let (invite, _, call_id, _) = session
                 .build_target_invite_option(&target, leg_id, None)
                 .await
-                .unwrap();
+                .must();
             // The incoming server Contact must not leak into outgoing INVITEs.
             assert_eq!(
                 invite.contact,
                 server
                     .contact_uri_for_location_with_sip_contact(&target, None)
-                    .unwrap()
+                    .must()
             );
             assert_ne!(
                 invite.contact,
                 session
                     .caller_dialog
                     .as_ref()
-                    .unwrap()
+                    .must()
                     .snapshot()
                     .local_contact
-                    .unwrap()
+                    .must()
             );
             assert_eq!(invite.call_id.as_deref(), Some(call_id.as_str()));
             assert_ne!(call_id, session_id);
             let resolved = registry
                 .get_handle_by_call_id(&call_id)
-                .expect("the desk's SIP Call-ID must resolve before it receives INVITE");
+                .must();
             assert_eq!(resolved.session_id(), session_id);
             let peer_resolution =
                 crate::call::runtime::resolve_owner_and_session(&server.session_registry, &call_id)
@@ -3825,7 +3847,7 @@ async fn test_target_invite_call_ids_resolve_before_dialing() {
                 owner_registry
                     .heartbeat_node("local", &registry.live_call_ids())
                     .await
-                    .unwrap();
+                    .must();
                 assert!(
                     owner_registry.lookup_owner(&call_id).await.is_some(),
                     "a long call must keep its dialog owner mapping alive"
@@ -3845,10 +3867,10 @@ async fn test_target_invite_call_ids_resolve_before_dialing() {
         let (invite, _, _, _) = session
             .build_target_invite_option(&target, None, Some(&transfer_headers))
             .await
-            .unwrap();
+            .must();
         let rendered_headers = invite
             .headers
-            .expect("outbound INVITE headers must be present")
+            .must()
             .into_iter()
             .map(|header| (header.name().to_string(), header.value().to_string()))
             .collect::<HashMap<_, _>>();
@@ -3936,7 +3958,7 @@ async fn test_init_callee_timer_disabled_without_session_expires() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "test-session".to_string(),
@@ -3985,7 +4007,7 @@ async fn test_init_callee_timer_disabled_without_session_expires() {
     let timer = session
         .session_timers.timers
         .get(&dialog_id)
-        .expect("missing callee timer");
+        .must();
     assert!(!timer.enabled);
     assert!(!timer.active);
     assert_eq!(
@@ -4047,7 +4069,7 @@ async fn test_cancel_token_propagation() {
 
     let result = tokio::time::timeout(Duration::from_millis(100), task).await;
     assert!(result.is_ok());
-    assert_eq!(result.unwrap().unwrap(), "cancelled");
+    assert_eq!(result.must().must(), "cancelled");
 }
 
 #[test]
@@ -4159,7 +4181,7 @@ async fn test_process_uac_handles_first_invite_termination_as_caller_state() {
             dialog_id.clone(),
             TerminatedReason::UasBye,
         ))
-        .expect("caller state receiver must be open");
+        .must();
     let dialog_guard = ClientDialogGuard::new(dialog_layer, dialog_id);
 
     tokio::time::timeout(
@@ -4167,8 +4189,8 @@ async fn test_process_uac_handles_first_invite_termination_as_caller_state() {
         session.process_uac(caller_rx, callee_rx, cmd_rx, dialog_guard),
     )
     .await
-    .expect("caller BYE must stop the UAC session")
-    .expect("UAC session should shut down cleanly");
+    .must()
+    .must();
 
     assert!(matches!(
         session.meta.hangup_reason,
@@ -4216,29 +4238,29 @@ async fn rwi_originate_uses_prepared_caller_leg_for_invite_answer() {
     let offer = session
         .prepare_originate_caller_leg(codecs)
         .await
-        .expect("originate A leg must create the INVITE offer");
-    let offered_port = extract_audio_port(&offer).expect("offer audio port");
+        .must();
+    let offered_port = extract_audio_port(&offer).must();
     assert!(
         (39000..=39010).contains(&offered_port),
         "originate offer port {offered_port} must honor the configured RTP range"
     );
     let caller_leg_before = session
         .media_leg(&LegId::from("caller"))
-        .expect("prepared caller A leg");
+        .must();
     assert!(
         session.media_leg(&LegId::from("callee")).is_none(),
         "one-target originate must not synthesize a B leg"
     );
 
-    let remote = LegInner::new("rwi-remote", &LegConfig::rtp_pcmu(), None).expect("remote RTP leg");
-    let answer = remote.answer(&offer).await.expect("remote SDP answer");
+    let remote = LegInner::new("rwi-remote", &LegConfig::rtp_pcmu(), None).must();
+    let answer = remote.answer(&offer).await.must();
     let caller_leg = session
         .media_leg(&LegId::from("caller"))
-        .expect("prepared caller A leg");
+        .must();
     caller_leg
         .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .expect("answer must apply to prepared A leg");
+        .must();
     caller_leg.accept();
     assert!(
         session.media.bridge.is_none(),
@@ -4247,7 +4269,7 @@ async fn rwi_originate_uses_prepared_caller_leg_for_invite_answer() {
 
     let caller_leg_after = session
         .media_leg(&LegId::from("caller"))
-        .expect("completed caller A leg");
+        .must();
     assert!(
         Arc::ptr_eq(&caller_leg_before, &caller_leg_after),
         "answer must not replace the PeerConnection that generated the offer"
@@ -4298,28 +4320,28 @@ async fn rwi_originate_attach_starts_talk_time() {
     let offer = session
         .prepare_originate_caller_leg(codecs)
         .await
-        .expect("originate A leg must create the INVITE offer");
-    let remote = LegInner::new("rwi-remote", &LegConfig::rtp_pcmu(), None).expect("remote RTP leg");
-    let answer = remote.answer(&offer).await.expect("remote SDP answer");
+        .must();
+    let remote = LegInner::new("rwi-remote", &LegConfig::rtp_pcmu(), None).must();
+    let answer = remote.answer(&offer).await.must();
     let (state_tx, _state_rx) = mpsc::unbounded_channel();
     let (dialog, _tx) = dialog_layer
         .create_client_invite_dialog(
             rsipstack::dialog::invitation::InviteOption {
-                caller: "sip:rwi@rustpbx.com".try_into().unwrap(),
-                callee: "sip:target@127.0.0.1".try_into().unwrap(),
-                contact: "sip:rwi@127.0.0.1".try_into().unwrap(),
+                caller: "sip:rwi@rustpbx.com".try_into().must(),
+                callee: "sip:target@127.0.0.1".try_into().must(),
+                contact: "sip:rwi@127.0.0.1".try_into().must(),
                 offer: Some(offer.into_bytes()),
                 ..Default::default()
             },
             state_tx,
         )
-        .expect("client INVITE dialog");
+        .must();
     assert!(session.meta.answer_time.is_none());
 
     session
         .attach_caller_dialog(dialog, Some(answer))
         .await
-        .expect("answered originate must attach");
+        .must();
 
     assert!(
         session.meta.answer_time.is_some(),
@@ -4373,15 +4395,15 @@ async fn rwi_bridge_setup_results_reach_listener_before_call_ends() {
     let offer = session
         .prepare_originate_caller_leg(vec![MediaNegotiator::codec_info_for_type(CodecType::PCMU)])
         .await
-        .unwrap();
-    let remote = LegInner::new("bridge-remote", &LegConfig::rtp_pcmu(), None).unwrap();
-    let answer = remote.answer(&offer).await.unwrap();
-    let caller = session.media_leg(&LegId::from("caller")).unwrap();
+        .must();
+    let remote = LegInner::new("bridge-remote", &LegConfig::rtp_pcmu(), None).must();
+    let answer = remote.answer(&offer).await.must();
+    let caller = session.media_leg(&LegId::from("caller")).must();
     caller
         .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
-    session.media_leg(&LegId::from("caller")).unwrap().accept();
+        .must();
+    session.media_leg(&LegId::from("caller")).must().accept();
     session.update_leg_state(&LegId::from("caller"), LegState::Connected);
     server.active_call_registry.upsert(
         ActiveProxyCallEntry {
@@ -4405,14 +4427,14 @@ async fn rwi_bridge_setup_results_reach_listener_before_call_ends() {
         server.conference_manager.clone(),
     )
     .with_sip_server(server.clone());
-    let listener = processor.register_transfer_notify_listener().await.unwrap();
+    let listener = processor.register_transfer_notify_listener().await.must();
 
-    let ws_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = ws_listener.local_addr().unwrap();
+    let ws_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+    let address = ws_listener.local_addr().must();
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     let ws_task = tokio::spawn(async move {
-        let (stream, _) = ws_listener.accept().await.unwrap();
-        let ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let (stream, _) = ws_listener.accept().await.must();
+        let ws = tokio_tungstenite::accept_async(stream).await.must();
         let _ = stop_rx.await;
         drop(ws);
     });
@@ -4437,15 +4459,15 @@ async fn rwi_bridge_setup_results_reach_listener_before_call_ends() {
             }),
         )
         .await
-        .expect("RWI must return before the session executes setup")
-        .unwrap();
-        let command = commands.recv().await.unwrap();
+        .must()
+        .must();
+        let command = commands.recv().await.must();
         assert!(matches!(command, CallCommand::Transfer { .. }));
         let result = session.execute_command(command, Some(&mut callee_rx)).await;
         assert_eq!(result.success, succeeds, "{:?}", result.message);
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                let entry = events.recv().await.unwrap();
+                let entry = events.recv().await.must();
                 if entry.event.event_type == expected_event {
                     assert_eq!(entry.call_id, call_id);
                     assert_eq!(entry.event.payload["transfer_target"], target);
@@ -4454,7 +4476,7 @@ async fn rwi_bridge_setup_results_reach_listener_before_call_ends() {
             }
         })
         .await
-        .expect("bridge setup result must reach the RWI controller");
+        .must();
         assert!(!session.cancel_token.is_cancelled());
         assert!(session.external_bridge.is_some());
         assert!(
@@ -4484,11 +4506,11 @@ async fn rwi_bridge_setup_results_reach_listener_before_call_ends() {
         ),
     )
     .await
-    .expect("setup must not wait for subscribers to process the result");
+    .must();
     assert!(result.is_err());
     let event = observer_rx
         .try_recv()
-        .expect("bridge setup must emit its own result");
+        .must();
     assert_eq!(event.sip_status, 500);
     assert!(matches!(
         event.event_type,
@@ -4499,7 +4521,7 @@ async fn rwi_bridge_setup_results_reach_listener_before_call_ends() {
 
     session.cleanup().await;
     let _ = stop_tx.send(());
-    ws_task.await.unwrap();
+    ws_task.await.must();
     remote.stop();
     drop(listener);
 }
@@ -4653,7 +4675,7 @@ async fn test_handle_blind_transfer_queue_prefix() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "test-session".to_string(),
@@ -4721,7 +4743,7 @@ async fn test_handle_blind_transfer_queue_not_found() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "test-session".to_string(),
@@ -4830,7 +4852,7 @@ async fn test_blind_transfer_queue_prefix_emits_transferred_with_source() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "test-session".to_string(),
@@ -4881,14 +4903,14 @@ async fn test_blind_transfer_queue_prefix_emits_transferred_with_source() {
 
     let entry = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let entry = events.recv().await.expect("event tap must stay open");
+            let entry = events.recv().await.must();
             if entry.event.event_type == "call_transferred" {
                 return entry;
             }
         }
     })
     .await
-    .expect("call_transferred must be emitted for queue-target blind transfer");
+    .must();
 
     assert_eq!(entry.call_id, "test-session");
     assert_eq!(entry.event.payload["transfer_target"], "queue:test-queue");
@@ -4941,7 +4963,7 @@ async fn recording_identity_blind_transfer_keeps_departing_stage_after_handoff()
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "test-session".to_string(),
@@ -4977,12 +4999,12 @@ async fn recording_identity_blind_transfer_keeps_departing_stage_after_handoff()
     session
         .legs
         .get_mut(&LegId::from("caller"))
-        .unwrap()
+        .must()
         .agent_id = Some("2002".into());
     session.session_ext_set("resolved_agent_id", "2002");
     session.session_ext_set("agent_name", "Alice");
 
-    let gateway = server.rwi_gateway.as_ref().unwrap();
+    let gateway = server.rwi_gateway.as_ref().must();
     let source_id = "12345678-1234-4123-8123-123456789abc";
     let mut meta = gateway
         .read()
@@ -5013,14 +5035,14 @@ async fn recording_identity_blind_transfer_keeps_departing_stage_after_handoff()
 
     let entry = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let entry = events.recv().await.expect("event tap must stay open");
+            let entry = events.recv().await.must();
             if entry.event.event_type == "call_transferred" {
                 return entry;
             }
         }
     })
     .await
-    .expect("call_transferred must be emitted for queue-target blind transfer");
+    .must();
 
     assert_eq!(entry.event.payload["transfer_target_type"], "queue");
     assert_eq!(
@@ -5036,7 +5058,7 @@ async fn recording_identity_blind_transfer_keeps_departing_stage_after_handoff()
     assert_eq!(entry.event.payload["recording_id"], source_id);
 
     // Completion emitters can run after the target agent has replaced the live call metadata.
-    let mut meta = gateway.read().meta_store.get_sync("test-session").unwrap();
+    let mut meta = gateway.read().meta_store.get_sync("test-session").must();
     meta.agent_id = Some("3003".into());
     meta.recording_id = Some("87654321-4321-4321-8321-cba987654321".into());
     gateway
@@ -5052,7 +5074,7 @@ async fn recording_identity_blind_transfer_keeps_departing_stage_after_handoff()
     });
     let completed = std::iter::from_fn(|| events.try_recv().ok())
         .find(|entry| entry.event.event_type == "call_transferred")
-        .unwrap();
+        .must();
     assert_eq!(
         completed.event.payload["transfer_source"]["agent_id"],
         "2002"
@@ -5104,7 +5126,7 @@ async fn inbound_refer_to_app_target_marks_transferred_and_resolves_transferor_e
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
     let dialog_id = server_dialog.id();
 
     let context = CallContext {
@@ -5143,7 +5165,7 @@ async fn inbound_refer_to_app_target_marks_transferred_and_resolves_transferor_e
     session
         .legs
         .get_mut(&LegId::from("caller"))
-        .unwrap()
+        .must()
         .agent_id = Some("2002".into());
     session.session_ext_set("resolved_agent_id", "2002");
 
@@ -5169,7 +5191,7 @@ async fn inbound_refer_to_app_target_marks_transferred_and_resolves_transferor_e
     // gate `handle_callee_state` uses to fire `on_agent_disconnected`.
     let ctx = session
         .transferred_agent_context(&LegId::from("caller"))
-        .expect("transferor BYE must classify as a transfer exit");
+        .must();
     assert!(ctx.transferred);
 }
 
@@ -5210,7 +5232,7 @@ async fn adversarial_customer_refer_preserves_actual_transferor() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
     let dialog_id = server_dialog.id();
 
     let context = CallContext {
@@ -5260,7 +5282,7 @@ async fn adversarial_customer_refer_preserves_actual_transferor() {
     let agent_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&agent_tx, agent_states, None, None)
-        .unwrap();
+        .must();
     let agent_dialog_id = agent_dialog.id();
     session
         .legs
@@ -5336,7 +5358,7 @@ async fn attended_transfer_departure_freezes_served_agent_attribution() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "s5-freeze".to_string(),
@@ -5369,7 +5391,7 @@ async fn attended_transfer_departure_freezes_served_agent_attribution() {
     server
         .rwi_gateway
         .as_ref()
-        .unwrap()
+        .must()
         .write()
         .meta_store
         .insert(
@@ -5390,7 +5412,7 @@ async fn attended_transfer_departure_freezes_served_agent_attribution() {
     session
         .legs
         .get_mut(&callee_leg)
-        .unwrap()
+        .must()
         .agent_id = Some("1001".into());
     session.meta.connected_callee = Some("sip:1002@rustpbx.com".into());
     assert_eq!(
@@ -5441,7 +5463,7 @@ async fn transfer_verdict_freezes_served_agent_pin_and_skips_non_agent() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "s5-verdict".to_string(),
@@ -5476,7 +5498,7 @@ async fn transfer_verdict_freezes_served_agent_pin_and_skips_non_agent() {
     session
         .legs
         .get_mut(&callee_leg)
-        .unwrap()
+        .must()
         .agent_id = Some("1002".into());
     session.freeze_served_agent_attribution(&callee_leg);
     assert_eq!(
@@ -5528,7 +5550,7 @@ async fn command_transfer_to_app_target_does_not_mark_transferred() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "cmd-transfer-queue".to_string(),
@@ -5625,7 +5647,7 @@ async fn test_blind_transfer_reports_agent_flow_source_with_name() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "test-session".to_string(),
@@ -5658,7 +5680,7 @@ async fn test_blind_transfer_reports_agent_flow_source_with_name() {
     session
         .legs
         .get_mut(&LegId::from("caller"))
-        .unwrap()
+        .must()
         .agent_id = Some("2002".into());
     session.session_ext_set("resolved_agent_id", "2002");
     session.session_ext_set("agent_name", "Alice");
@@ -5680,14 +5702,14 @@ async fn test_blind_transfer_reports_agent_flow_source_with_name() {
 
     let entry = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let entry = events.recv().await.expect("event tap must stay open");
+            let entry = events.recv().await.must();
             if entry.event.event_type == "call_transferred" {
                 return entry;
             }
         }
     })
     .await
-    .expect("call_transferred must be emitted for queue-target blind transfer");
+    .must();
 
     assert_eq!(entry.event.payload["transfer_target_type"], "queue");
     assert_eq!(
@@ -5747,7 +5769,7 @@ async fn test_blind_transfer_agent_name_requires_resolved_id() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "test-session".to_string(),
@@ -5781,7 +5803,7 @@ async fn test_blind_transfer_agent_name_requires_resolved_id() {
     session
         .legs
         .get_mut(&LegId::from("caller"))
-        .unwrap()
+        .must()
         .agent_id = Some("2002".into());
     session.meta.connected_callee = Some("sip:2002@rustpbx.com".to_string());
     session.session_ext_set("agent_name", "Alice");
@@ -5803,14 +5825,14 @@ async fn test_blind_transfer_agent_name_requires_resolved_id() {
 
     let entry = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let entry = events.recv().await.expect("event tap must stay open");
+            let entry = events.recv().await.must();
             if entry.event.event_type == "call_transferred" {
                 return entry;
             }
         }
     })
     .await
-    .expect("call_transferred must be emitted for queue-target blind transfer");
+    .must();
 
     assert_eq!(
         entry.event.payload["transfer_source"]["source_type"],
@@ -5893,7 +5915,7 @@ async fn test_blind_transfer_bare_number_routes_to_queue() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "test-session".to_string(),
@@ -5906,7 +5928,7 @@ async fn test_blind_transfer_bare_number_routes_to_queue() {
             .with_caller(
                 "sip:alice@rustpbx.com"
                     .parse()
-                    .expect("caller URI must parse"),
+                    .must(),
             ),
         ),
         cookie: TransactionCookie::default(),
@@ -5946,14 +5968,14 @@ async fn test_blind_transfer_bare_number_routes_to_queue() {
 
     let entry = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let entry = events.recv().await.expect("event tap must stay open");
+            let entry = events.recv().await.must();
             if entry.event.event_type == "call_transferred" {
                 return entry;
             }
         }
     })
     .await
-    .expect("call_transferred must be emitted for the routed queue hand-off");
+    .must();
 
     assert!(
         entry.event.payload["transfer_target"]
@@ -6030,13 +6052,13 @@ async fn test_customer_blind_transfer_route_to_queue() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "test-session".to_string(),
         dialplan: Arc::new(
             Dialplan::new("test-session".to_string(), request, DialDirection::Inbound)
-                .with_caller("sip:alice@rustpbx.com".try_into().unwrap()),
+                .with_caller("sip:alice@rustpbx.com".try_into().must()),
         ),
         cookie: TransactionCookie::default(),
         start_time: Instant::now(),
@@ -6084,7 +6106,7 @@ async fn test_customer_blind_transfer_route_to_queue() {
         ),
     )
     .await
-    .expect("routed queue hand-off must not hang");
+    .must();
     assert!(
         result.success,
         "customer blind transfer to a routed queue must succeed: {:?}",
@@ -6093,14 +6115,14 @@ async fn test_customer_blind_transfer_route_to_queue() {
 
     let entry = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let entry = events.recv().await.expect("event tap must stay open");
+            let entry = events.recv().await.must();
             if entry.event.event_type == "call_transferred" {
                 return entry;
             }
         }
     })
     .await
-    .expect("call_transferred must be emitted for the routed queue hand-off");
+    .must();
     assert!(
         entry.event.payload["transfer_target"]
             .as_str()
@@ -6169,10 +6191,10 @@ async fn outbound_transfer_fixture_with(
     let dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, agent_tx, None, None)
-        .unwrap();
-    dialog.accept(None, None).unwrap();
+        .must();
+    dialog.accept(None, None).must();
     let dialplan = Dialplan::new("outbound-transfer".into(), request, DialDirection::Outbound)
-        .with_caller("sip:agent@127.0.0.1".try_into().unwrap())
+        .with_caller("sip:agent@127.0.0.1".try_into().must())
         .with_media(MediaConfig::new().with_proxy_mode(MediaProxyMode::All));
     let context = CallContext {
         session_id: "outbound-transfer".into(),
@@ -6195,7 +6217,7 @@ async fn outbound_transfer_fixture_with(
     );
     let caller = LegId::from("caller");
     let customer = LegId::from("callee");
-    session.legs.get_mut(&caller).unwrap().agent_id = Some("agent".into());
+    session.legs.get_mut(&caller).must().agent_id = Some("agent".into());
     session.update_leg_state(&caller, LegState::Connected);
     let mut customer_leg = Leg::new(customer.clone());
     customer_leg.state = LegState::Connected;
@@ -6212,25 +6234,25 @@ async fn outbound_transfer_fixture_with(
     let dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, callee_tx.clone(), None, None)
-        .unwrap();
-    dialog.accept(None, None).unwrap();
+        .must();
+    dialog.accept(None, None).must();
     let customer_dialog = dialog.id();
     session
         .legs
         .set_dialog(customer.clone(), Dialog::Invite(dialog));
     session.meta.connected_callee_dialog_id = Some(customer_dialog.clone());
     session.callee_dialogs.insert(customer_dialog.clone(), ());
-    let customer_peer = LegInner::new("callee", &LegConfig::rtp_pcmu(), None).unwrap();
-    let remote = LegInner::new("customer", &LegConfig::rtp_pcmu(), None).unwrap();
-    let offer = remote.create_offer().await.unwrap();
+    let customer_peer = LegInner::new("callee", &LegConfig::rtp_pcmu(), None).must();
+    let remote = LegInner::new("customer", &LegConfig::rtp_pcmu(), None).must();
+    let offer = remote.create_offer().await.must();
     let answer = customer_peer
         .answer(&offer)
         .await
-        .unwrap();
+        .must();
     remote
         .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
     customer_peer.accept();
     remote.accept();
     session.legs.set_media_leg(&customer, customer_peer);
@@ -6286,7 +6308,7 @@ async fn outbound_transfer_fixture_with(
         .iter()
         .find(|(_, leg)| leg.source_leg.as_ref() == Some(&customer))
         .map(|(id, _)| id.clone())
-        .expect("transfer target must be customer-anchored");
+        .must();
     OutboundTransferFixture {
         session,
         agent_states,
@@ -6324,21 +6346,21 @@ async fn receive_transfer_bye_with_headers(
     }
     request.headers.0.extend(headers);
     let (mut tx, _) = create_transaction(request).await;
-    dialog.handle(&mut tx).await.unwrap();
+    dialog.handle(&mut tx).await.must();
     assert!(dialog.state().is_terminated());
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             let state = states
                 .recv()
                 .await
-                .expect("dialog state channel must remain open");
+                .must();
             if matches!(&state, DialogState::Terminated(id, _) if *id == dialog.id()) {
                 return state;
             }
         }
     })
     .await
-    .expect("SIP BYE must emit termination")
+    .must()
 }
 
 /// The agent-home child publishes the committed blind release from the BYE's
@@ -6366,7 +6388,7 @@ async fn child_blind_transfer_release_marks_only_the_accepted_cluster_bye() {
         let (mut server, _) = create_test_server_with_rwi_gateway(
             Default::default(), Arc::new(parking_lot::RwLock::new(gateway)),
         ).await;
-        Arc::get_mut(&mut server).unwrap().cluster_peer_ips = vec![peer.parse().unwrap()];
+        Arc::get_mut(&mut server).must().cluster_peer_ips = vec![peer.parse().must()];
         let mut invite = create_test_request(Method::Invite, "agent", None, "example.test", None);
         invite.headers.push(Header::Other(
             crate::call::uui::UUI_HEADER_NAME.into(),
@@ -6374,7 +6396,7 @@ async fn child_blind_transfer_release_marks_only_the_accepted_cluster_bye() {
         ));
         let (tx, _) = create_transaction(invite.clone()).await;
         let (states, mut rx) = mpsc::unbounded_channel();
-        let dialog = server.dialog_layer.get_or_create_server_invite(&tx, states, None, None).unwrap();
+        let dialog = server.dialog_layer.get_or_create_server_invite(&tx, states, None, None).must();
         let context = CallContext {
             session_id: "child".into(),
             dialplan: Arc::new(Dialplan::new("child".into(), invite, DialDirection::Inbound)),
@@ -6406,7 +6428,7 @@ async fn child_blind_transfer_release_marks_only_the_accepted_cluster_bye() {
         });
         let headers = fact.as_ref().and_then(blind_release_reason_header);
         let state = receive_transfer_bye_with_headers(dialog, &mut rx, headers).await;
-        session.handle_dialog_state(state).await.unwrap();
+        session.handle_dialog_state(state).await.must();
         session.cleanup().await;
         let hangups = drain_call_hangups(&mut events);
         assert_eq!(hangups.len(), 1);
@@ -6415,7 +6437,7 @@ async fn child_blind_transfer_release_marks_only_the_accepted_cluster_bye() {
         let released = hangups[0].get("blind_transfer_release");
         assert_eq!(released.is_some(), expected, "peer {peer} marker {marker:?}");
         if expected {
-            assert_eq!(released, Some(&serde_json::to_value(fact.unwrap()).unwrap()));
+            assert_eq!(released, Some(&serde_json::to_value(fact.must()).must()));
         }
     }
 }
@@ -6425,7 +6447,7 @@ async fn customer_blind_transfer_outbound_target_ends_before_agent_event() {
     for ended in [false, true] {
         let mut fixture = outbound_transfer_fixture().await;
         let _guard = fixture.session.cancel_token.clone().drop_guard();
-        let dialog = fixture.session.caller_dialog.clone().unwrap();
+        let dialog = fixture.session.caller_dialog.clone().must();
         // The SIP stack updates the shared dialog before the session consumes its event.
         let state = receive_transfer_bye(dialog, &mut fixture.agent_states).await;
         let command = if ended {
@@ -6443,7 +6465,7 @@ async fn customer_blind_transfer_outbound_target_ends_before_agent_event() {
             }
         };
         fixture.session.execute_command(command, None).await;
-        fixture.session.handle_dialog_state(state).await.unwrap();
+        fixture.session.handle_dialog_state(state).await.must();
         assert!(
             fixture
                 .session
@@ -6462,19 +6484,19 @@ async fn customer_blind_transfer_outbound_customer_bye_before_agent_reply() {
         .session
         .legs
         .get_dialog(&LegId::from("callee"))
-        .unwrap()
+        .must()
         .clone();
     let Dialog::Invite(dialog) = dialog else {
         panic!("customer must have an INVITE dialog")
     };
     let state = receive_transfer_bye(dialog, &mut fixture.callee_states).await;
-    fixture.session.handle_callee_state(state).await.unwrap();
+    fixture.session.handle_callee_state(state).await.must();
     assert!(
         fixture.session.cancel_token.is_cancelled(),
         "customer BYE must end the session without waiting for the retired agent"
     );
     assert_eq!(
-        fixture.session.legs.get(&fixture.target).unwrap().state,
+        fixture.session.legs.get(&fixture.target).must().state,
         LegState::Ended
     );
 }
@@ -6502,7 +6524,7 @@ async fn transferred_customer_bye_reports_callee_when_dial_pending_or_app_runnin
                 TerminatedReason::UasBye,
             ))
             .await
-            .unwrap();
+            .must();
         assert!(session.cancel_token.is_cancelled());
         // main's transfer fixture keeps the pending target as a dial target
         // only — the target leg enters `session.legs` at answer time, so
@@ -6538,7 +6560,7 @@ async fn customer_blind_transfer_outbound_released_at_dispatch() {
         let caller = LegId::from("caller");
         let customer = LegId::from("callee");
         let agent_dialog = session.caller_dialog_id();
-        let customer_peer = session.media_leg(&customer).unwrap();
+        let customer_peer = session.media_leg(&customer).must();
 
         // 发起即释放: the transferor leg is GONE at dispatch; the release
         // BYE to its dialog is queued.
@@ -6576,17 +6598,17 @@ async fn customer_blind_transfer_outbound_released_at_dispatch() {
             if matches!(outcome, "target_bye") {
                 // The target answers first (the bridge completes); only then
                 // does its BYE release the customer.
-                let target_peer = session.media_leg(&target).unwrap();
-                let target_remote = LegInner::new("target", &LegConfig::rtp_pcmu(), None).unwrap();
+                let target_peer = session.media_leg(&target).must();
+                let target_remote = LegInner::new("target", &LegConfig::rtp_pcmu(), None).must();
                 let offer = target_peer
                     .pc()
                     .local_description()
-                    .unwrap()
+                    .must()
                     .to_sdp_string();
                 let answer = target_remote
                     .answer(&offer)
                     .await
-                    .unwrap();
+                    .must();
                 target_remote.accept();
                 let result = session
                     .execute_command(
@@ -6612,22 +6634,22 @@ async fn customer_blind_transfer_outbound_released_at_dispatch() {
                     .server
                     .dialog_layer
                     .get_or_create_server_invite(&tx, state_tx, None, None)
-                    .unwrap();
+                    .must();
                 session
                     .legs
                     .set_dialog(target.clone(), Dialog::Invite(dialog));
             } else {
-                let target_peer = session.media_leg(&target).unwrap();
-                let target_remote = LegInner::new("target", &LegConfig::rtp_pcmu(), None).unwrap();
+                let target_peer = session.media_leg(&target).must();
+                let target_remote = LegInner::new("target", &LegConfig::rtp_pcmu(), None).must();
                 let offer = target_peer
                     .pc()
                     .local_description()
-                    .unwrap()
+                    .must()
                     .to_sdp_string();
                 let answer = target_remote
                     .answer(&offer)
                     .await
-                    .unwrap();
+                    .must();
                 target_remote.accept();
                 let result = session
                     .execute_command(
@@ -6641,7 +6663,7 @@ async fn customer_blind_transfer_outbound_released_at_dispatch() {
                     .await;
                 assert!(result.success, "{:?}", result.message);
                 assert!(
-                    session.bridge().unwrap().is_bridged(),
+                    session.bridge().must().is_bridged(),
                     "customer and target media must connect"
                 );
                 assert!(!session.cancel_token.is_cancelled());
@@ -6669,7 +6691,7 @@ async fn customer_blind_transfer_outbound_released_at_dispatch() {
                         TerminatedReason::UasBye,
                     ))
                     .await
-                    .unwrap();
+                    .must();
                 assert!(
                     session.cancel_token.is_cancelled(),
                     "customer BYE must end the session"
@@ -6724,7 +6746,7 @@ async fn outbound_transfer_rwi_caller_hint_hands_peer_not_transferor() {
     );
     assert!(session.legs.contains_key(&target), "target leg must be up");
     assert_eq!(
-        session.legs.get(&target).unwrap().source_leg.as_ref(),
+        session.legs.get(&target).must().source_leg.as_ref(),
         Some(&customer),
         "target must be anchored on the transferor's peer, not the transferor"
     );
@@ -6774,7 +6796,7 @@ async fn outbound_transfer_console_callee_hint_hands_peer_not_transferor() {
     );
     assert!(session.legs.contains_key(&target), "target leg must be up");
     assert_eq!(
-        session.legs.get(&target).unwrap().source_leg.as_ref(),
+        session.legs.get(&target).must().source_leg.as_ref(),
         Some(&customer),
         "target must be anchored on the transferor's peer, not the transferor"
     );
@@ -6924,7 +6946,7 @@ async fn resolve_cc_customer_leg_virtual_transferor_originate() {
     // The agent stamp is irrelevant to the shape (the seat stamp may or may
     // not have landed yet when the API transfer arrives).
     let unstamped = {
-        let leg = session.legs.get_mut(&caller).unwrap();
+        let leg = session.legs.get_mut(&caller).must();
         leg.agent_id = None;
         leg.clone()
     };
@@ -7069,13 +7091,13 @@ async fn test_customer_blind_transfer_dynamic_agent_leg_resolves_customer() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "test-session".to_string(),
         dialplan: Arc::new(
             Dialplan::new("test-session".to_string(), request, DialDirection::Inbound)
-                .with_caller("sip:alice@rustpbx.com".try_into().unwrap()),
+                .with_caller("sip:alice@rustpbx.com".try_into().must()),
         ),
         cookie: TransactionCookie::default(),
         start_time: Instant::now(),
@@ -7124,7 +7146,7 @@ async fn test_customer_blind_transfer_dynamic_agent_leg_resolves_customer() {
         ),
     )
     .await
-    .expect("routed queue hand-off must not hang");
+    .must();
     assert!(
         result.success,
         "dynamic agent leg must resolve the customer: {:?}",
@@ -7133,14 +7155,14 @@ async fn test_customer_blind_transfer_dynamic_agent_leg_resolves_customer() {
 
     let entry = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let entry = events.recv().await.expect("event tap must stay open");
+            let entry = events.recv().await.must();
             if entry.event.event_type == "call_transferred" {
                 return entry;
             }
         }
     })
     .await
-    .expect("call_transferred must be emitted");
+    .must();
     assert_eq!(entry.event.payload["transfer_target_type"], "queue");
 
     assert!(
@@ -7234,21 +7256,21 @@ async fn assert_customer_blind_transfer_route(
     if routed {
         config = test_forward_route_config();
         if target.contains("9001") {
-            let rule = &mut config.routes.as_mut().unwrap()[0];
+            let rule = &mut config.routes.as_mut().must()[0];
             rule.action.action = Some("busy".into());
             rule.action.dest = None;
         }
     }
     if target.contains('@') {
-        config.routes.as_mut().unwrap()[0]
+        config.routes.as_mut().must()[0]
             .match_conditions
-            .request_uri_host = Some(target.split_once('@').unwrap().1.to_string());
+            .request_uri_host = Some(target.split_once('@').must().1.to_string());
     }
-    let wire_target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let wire_target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
     if registered {
-        config.trunks.get_mut("gw1").unwrap().dest =
-            format!("sip:{}", wire_target.local_addr().unwrap());
-        config.routes.as_mut().unwrap()[0].rewrite = Some(crate::proxy::routing::RewriteRules {
+        config.trunks.get_mut("gw1").must().dest =
+            format!("sip:{}", wire_target.local_addr().must());
+        config.routes.as_mut().must()[0].rewrite = Some(crate::proxy::routing::RewriteRules {
             to_user: Some("rewritten".into()),
             ..Default::default()
         });
@@ -7267,13 +7289,13 @@ async fn assert_customer_blind_transfer_route(
                 "9000",
                 Some("rustpbx.com"),
                 Location {
-                    aor: "sip:registered@127.0.0.1:9".try_into().unwrap(),
+                    aor: "sip:registered@127.0.0.1:9".try_into().must(),
                     expires: 3600,
                     ..Default::default()
                 },
             )
             .await
-            .unwrap();
+            .must();
         use rsipstack::transport::udp::UdpConnection;
         server
             .endpoint
@@ -7281,12 +7303,12 @@ async fn assert_customer_blind_transfer_route(
             .transport_layer
             .del_transport(&SipAddr {
                 r#type: Some(rsipstack::sip::Transport::Udp),
-                addr: "127.0.0.1:5060".try_into().unwrap(),
+                addr: "127.0.0.1:5060".try_into().must(),
             });
         let transport =
-            UdpConnection::create_connection("127.0.0.1:0".parse().unwrap(), None, None)
+            UdpConnection::create_connection("127.0.0.1:0".parse().must(), None, None)
                 .await
-                .unwrap();
+                .must();
         server
             .endpoint
             .inner
@@ -7294,7 +7316,7 @@ async fn assert_customer_blind_transfer_route(
             .add_transport(transport.into());
         let endpoint = server.endpoint.inner.clone();
         serving = Some(tokio::spawn(async move {
-            endpoint.serve().await.unwrap();
+            endpoint.serve().await.must();
         }));
     }
     let request = create_test_request(
@@ -7309,13 +7331,13 @@ async fn assert_customer_blind_transfer_route(
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "test-session".to_string(),
         dialplan: Arc::new(
             Dialplan::new("test-session".to_string(), request, DialDirection::Inbound)
-                .with_caller("sip:alice@rustpbx.com".try_into().unwrap()),
+                .with_caller("sip:alice@rustpbx.com".try_into().must()),
         ),
         cookie: TransactionCookie::default(),
         start_time: Instant::now(),
@@ -7365,7 +7387,7 @@ async fn assert_customer_blind_transfer_route(
         ),
     )
     .await
-    .expect("dial dispatch must return, not hang");
+    .must();
     if !succeeds {
         assert!(
             !result.success,
@@ -7409,7 +7431,7 @@ async fn assert_customer_blind_transfer_route(
         .iter()
         .find(|(_, leg)| leg.source_leg.as_ref() == Some(&LegId::from("caller")))
         .map(|(id, _)| id.clone())
-        .expect("transfer target must be customer-anchored");
+        .must();
     session
         .execute_command(
             CallCommand::LegConnected {
@@ -7434,11 +7456,11 @@ async fn assert_customer_blind_transfer_route(
         let (size, _) =
             tokio::time::timeout(Duration::from_secs(3), wire_target.recv_from(&mut buffer))
                 .await
-                .expect("the configured trunk must receive the transfer INVITE")
-                .unwrap();
+                .must()
+                .must();
         let rsipstack::sip::SipMessage::Request(invite) =
-            rsipstack::sip::SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap())
-                .unwrap()
+            rsipstack::sip::SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must())
+                .must()
         else {
             panic!("expected INVITE");
         };
@@ -7448,20 +7470,20 @@ async fn assert_customer_blind_transfer_route(
             Some("rewritten")
         );
         session.cancel_token.cancel();
-        serving.take().unwrap().abort();
+        serving.take().must().abort();
     }
 
     // The transfer event reports a SIP dial — the queue route was ignored.
     let entry = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let entry = events.recv().await.expect("event tap must stay open");
+            let entry = events.recv().await.must();
             if entry.event.event_type == "call_transferred" {
                 return entry;
             }
         }
     })
     .await
-    .expect("call_transferred must be emitted for the dispatched dial");
+    .must();
     assert_eq!(
         entry.event.payload["transfer_target_type"], "sip",
         "routing disabled → the target dials as SIP, no queue takeover"
@@ -7491,7 +7513,7 @@ async fn test_leg_id_for_dialog_resolves_caller_leg() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
     let caller_dialog_id = server_dialog.id().to_string();
 
     let context = CallContext {
@@ -7539,13 +7561,13 @@ fn test_home_proxy_self_ident_matches_own_address() {
     let target = Location {
         home_proxy: Some(SipAddr {
             r#type: None,
-            addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").unwrap(),
+            addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").must(),
         }),
         ..Default::default()
     };
     let self_ident = SipAddr {
         r#type: None,
-        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").must(),
     };
     assert!(!SipSession::route_via_home_proxy(
         &target,
@@ -7559,13 +7581,13 @@ fn test_home_proxy_self_ident_rejects_foreign_address() {
     let target = Location {
         home_proxy: Some(SipAddr {
             r#type: None,
-            addr: rsipstack::sip::HostWithPort::try_from("10.172.149.126:8060").unwrap(),
+            addr: rsipstack::sip::HostWithPort::try_from("10.172.149.126:8060").must(),
         }),
         ..Default::default()
     };
     let self_ident = SipAddr {
         r#type: None,
-        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").must(),
     };
     assert!(SipSession::route_via_home_proxy(
         &target,
@@ -7579,13 +7601,13 @@ fn test_home_proxy_self_ident_rejects_port_mismatch() {
     let target = Location {
         home_proxy: Some(SipAddr {
             r#type: None,
-            addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:5070").unwrap(),
+            addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:5070").must(),
         }),
         ..Default::default()
     };
     let self_ident = SipAddr {
         r#type: None,
-        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").must(),
     };
     assert!(SipSession::route_via_home_proxy(
         &target,
@@ -7600,13 +7622,13 @@ fn test_home_proxy_self_ident_compares_addr_string_not_transport() {
     let target = Location {
         home_proxy: Some(SipAddr {
             r#type: Some(rsipstack::sip::Transport::Udp),
-            addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").unwrap(),
+            addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").must(),
         }),
         ..Default::default()
     };
     let self_ident = SipAddr {
         r#type: Some(rsipstack::sip::Transport::Wss),
-        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").must(),
     };
     assert!(!SipSession::route_via_home_proxy(
         &target,
@@ -7621,7 +7643,7 @@ fn test_home_proxy_self_ident_compares_addr_string_not_transport() {
 fn test_route_via_home_proxy_false_without_home_proxy() {
     let destination = SipAddr {
         r#type: Some(rsipstack::sip::Transport::Udp),
-        addr: rsipstack::sip::HostWithPort::try_from("192.168.1.10:5060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("192.168.1.10:5060").must(),
     };
     let target = Location {
         destination: Some(destination.clone()),
@@ -7636,11 +7658,11 @@ fn test_route_via_home_proxy_remote_home_proxy_sets_via_flag() {
     // home_proxy != local -> route_via_home_proxy stays true.
     let destination = SipAddr {
         r#type: Some(rsipstack::sip::Transport::Udp),
-        addr: rsipstack::sip::HostWithPort::try_from("10.172.149.126:8060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.172.149.126:8060").must(),
     };
     let home_proxy = SipAddr {
         r#type: None,
-        addr: rsipstack::sip::HostWithPort::try_from("10.172.149.126:8060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.172.149.126:8060").must(),
     };
     let target = Location {
         destination: Some(destination),
@@ -7649,7 +7671,7 @@ fn test_route_via_home_proxy_remote_home_proxy_sets_via_flag() {
     };
     let cluster_self = SipAddr {
         r#type: None,
-        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").must(),
     };
     let via_home_proxy = SipSession::route_via_home_proxy(&target, true, Some(&cluster_self));
     assert!(
@@ -7662,11 +7684,11 @@ fn test_route_via_home_proxy_remote_home_proxy_sets_via_flag() {
 fn test_route_via_home_proxy_local_home_proxy_no_via_flag() {
     let destination = SipAddr {
         r#type: Some(rsipstack::sip::Transport::Udp),
-        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").must(),
     };
     let home_proxy = SipAddr {
         r#type: None,
-        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").must(),
     };
     let target = Location {
         destination: Some(destination.clone()),
@@ -7675,7 +7697,7 @@ fn test_route_via_home_proxy_local_home_proxy_no_via_flag() {
     };
     let cluster_self = SipAddr {
         r#type: None,
-        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").must(),
     };
     let via_home_proxy = SipSession::route_via_home_proxy(&target, true, Some(&cluster_self));
     assert!(
@@ -7706,11 +7728,11 @@ fn test_route_via_home_proxy_does_not_add_self_referencing_record_route() {
     // Verify: home_proxy is recognized as remote -> via_home_proxy=true
     let destination = SipAddr {
         r#type: Some(rsipstack::sip::Transport::Udp),
-        addr: rsipstack::sip::HostWithPort::try_from("10.172.149.126:8060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.172.149.126:8060").must(),
     };
     let home_proxy = SipAddr {
         r#type: None,
-        addr: rsipstack::sip::HostWithPort::try_from("10.172.149.126:8060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.172.149.126:8060").must(),
     };
     let target = Location {
         destination: Some(destination.clone()),
@@ -7721,7 +7743,7 @@ fn test_route_via_home_proxy_does_not_add_self_referencing_record_route() {
     // 10.172.149.126 must route via the home node...
     let self_ident = SipAddr {
         r#type: None,
-        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").unwrap(),
+        addr: rsipstack::sip::HostWithPort::try_from("10.172.148.121:8060").must(),
     };
     let via_home_proxy = SipSession::route_via_home_proxy(&target, true, Some(&self_ident));
     assert!(
@@ -7839,7 +7861,7 @@ a=fmtp:102 profile-level-id=42801F;packetization-mode=1\r\n";
         generated_answer,
         &accepted_video_caps,
     )
-    .unwrap();
+    .must();
 
     assert!(answer.contains("m=video 9 UDP/TLS/RTP/SAVPF 102\r\n"));
     assert!(answer.contains("a=rtpmap:102 H264/90000\r\n"));
@@ -7996,9 +8018,9 @@ async fn audio_only_leg_accepts_later_h264_video_without_inventing_vp8() {
         &crate::media::leg::LegConfig::rtp_pcmu(),
         None,
     )
-    .expect("audio-only leg");
+    .must();
 
-    let initial_offer = leg.create_offer().await.expect("initial audio offer");
+    let initial_offer = leg.create_offer().await.must();
     assert!(
         !initial_offer.contains("m=video"),
         "audio-only call must not invent video:\n{initial_offer}"
@@ -8014,7 +8036,7 @@ a=rtpmap:0 PCMU/8000\r\n\
 a=rtcp:41001\r\n";
     leg.apply_remote_sdp(initial_answer, rustrtc::SdpType::Answer)
         .await
-        .expect("initial answer");
+        .must();
 
     let reinvite = "v=0\r\n\
 o=- 1 2 IN IP4 127.0.0.1\r\n\
@@ -8036,8 +8058,8 @@ a=rtcp:42001\r\n";
     );
     let draft = SipSession::prepare_local_answer(leg.pc(), reinvite, Some(&video_caps))
         .await
-        .expect("prepare video re-INVITE answer");
-    let answer = leg.commit_local_answer(&draft, rustrtc::SdpType::Answer).await.unwrap();
+        .must();
+    let answer = leg.commit_local_answer(&draft, rustrtc::SdpType::Answer).await.must();
 
     assert!(answer.contains("m=video "));
     assert!(answer.contains("a=rtpmap:102 H264/90000"));
@@ -8099,8 +8121,8 @@ a=fmtp:96 profile-level-id=42801F\r\n";
     let caller = LegId::from("caller");
     let callee = LegId::from("callee");
     for (id, offer) in [(&caller, sendrecv_offer), (&callee, recvonly_offer.as_str())] {
-        let leg = LegInner::new(id.as_str(), &cfg, None).unwrap();
-        leg.answer(offer).await.unwrap();
+        let leg = LegInner::new(id.as_str(), &cfg, None).must();
+        leg.answer(offer).await.must();
         leg.accept();
         session.legs.set_media_leg(id, leg);
         assert!(session.legs.leg_has_video(id));
@@ -8127,13 +8149,13 @@ a=fmtp:96 profile-level-id=42801F\r\n";
             &offer,
         )
         .await
-        .unwrap();
-    let parsed = rustrtc::SessionDescription::parse(rustrtc::SdpType::Answer, &answer).unwrap();
+        .must();
+    let parsed = rustrtc::SessionDescription::parse(rustrtc::SdpType::Answer, &answer).must();
     let video = parsed
         .media_sections
         .iter()
         .find(|section| section.kind == rustrtc::MediaKind::Video)
-        .unwrap();
+        .must();
     assert!(!parsed.is_media_rejected(video), "{answer}");
     assert_eq!(video.direction, rustrtc::Direction::SendRecv, "{answer}");
     assert!(session.legs.leg_has_video(&callee));
@@ -8169,7 +8191,7 @@ async fn ensure_caller_leg_answers_offer_with_video_ssrc() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "video-caller-leg".to_string(),
@@ -8232,13 +8254,13 @@ a=fingerprint:sha-256 F3:04:99:7A:51:6A:C4:D7:30:46:B5:69:82:2A:38:D3:37:D9:66:5
     session
         .ensure_caller_leg()
         .await
-        .expect("caller leg must be created");
+        .must();
 
     let answer = session
         .media
         .answer
         .clone()
-        .expect("caller answer must be generated");
+        .must();
     assert!(
         answer.contains("m=video"),
         "answer lacks a video m-line:\n{answer}"
@@ -8266,12 +8288,12 @@ async fn ensure_caller_leg_recovers_after_busy_rtp_port() {
     use crate::proxy::tests::test_sip_session_regressions::build_session_with_cmd_rx_on;
 
     let occupied = loop {
-        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        if socket.local_addr().unwrap().port() % 2 == 0 {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").must();
+        if socket.local_addr().must().port() % 2 == 0 {
             break socket;
         }
     };
-    let port = occupied.local_addr().unwrap().port();
+    let port = occupied.local_addr().must().port();
     let (server, _) = create_test_server().await;
     let request = create_test_request(
         rsipstack::sip::Method::Invite,
@@ -8313,8 +8335,8 @@ async fn ensure_caller_leg_recovers_after_busy_rtp_port() {
     session
         .ensure_caller_leg()
         .await
-        .expect("caller media must recover after port release");
-    let answer = session.media.answer.as_ref().expect("caller SDP answer");
+        .must();
+    let answer = session.media.answer.as_ref().must();
     assert!(
         answer.contains(&format!("m=audio {port} RTP/AVP 0")),
         "{answer}"
@@ -8322,7 +8344,7 @@ async fn ensure_caller_leg_recovers_after_busy_rtp_port() {
     session
         .ensure_caller_leg()
         .await
-        .expect("existing caller media must remain reusable");
+        .must();
 }
 
 /// Regression test for issue #281: a Groundwire-style SDES-SRTP offer
@@ -8351,7 +8373,7 @@ async fn ensure_caller_leg_answers_sdes_srtp_offer_with_crypto() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "sdes-caller-leg".to_string(),
@@ -8398,12 +8420,12 @@ async fn ensure_caller_leg_answers_sdes_srtp_offer_with_crypto() {
     session
         .ensure_caller_leg()
         .await
-        .expect("caller leg must be created");
+        .must();
 
     // The caller leg PC must run SDES-SRTP, not plain RTP.
     let caller_leg = session
         .media_leg(&LegId::from("caller"))
-        .expect("caller media leg");
+        .must();
     assert_eq!(
         crate::media::TransportMode::of(caller_leg.pc().config()),
         crate::media::TransportMode::Srtp,
@@ -8415,7 +8437,7 @@ async fn ensure_caller_leg_answers_sdes_srtp_offer_with_crypto() {
         .media
         .answer
         .clone()
-        .expect("caller answer must be generated");
+        .must();
     assert!(
         answer.contains("m=audio") && answer.contains("RTP/SAVP"),
         "answer must keep the RTP/SAVP profile:\n{answer}"
@@ -8459,7 +8481,7 @@ async fn video_strip_policy_omits_video_mline() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "video-strip".to_string(),
@@ -8517,13 +8539,13 @@ a=fingerprint:sha-256 F3:04:99:7A:51:6A:C4:D7:30:46:B5:69:82:2A:38:D3:37:D9:66:5
     session
         .ensure_caller_leg()
         .await
-        .expect("caller leg must be created");
+        .must();
 
     let answer = session
         .media
         .answer
         .clone()
-        .expect("caller answer must be generated");
+        .must();
     // Video is forced inactive (port 0) — the caller must not get a usable
     // video m-line (audio a=ssrc is expected and fine).
     assert!(
@@ -8540,42 +8562,42 @@ a=fingerprint:sha-256 F3:04:99:7A:51:6A:C4:D7:30:46:B5:69:82:2A:38:D3:37:D9:66:5
 
 #[test]
 fn test_trunk_host_port_sip_uri_with_port() {
-    let (host, port) = trunk_dest_host_port("sip:198.51.100.74:6988").unwrap();
+    let (host, port) = trunk_dest_host_port("sip:198.51.100.74:6988").must();
     assert_eq!(host, "198.51.100.74");
     assert_eq!(port, 6988);
 }
 
 #[test]
 fn test_trunk_host_port_sip_uri_without_port() {
-    let (host, port) = trunk_dest_host_port("sip:pbx.example.com").unwrap();
+    let (host, port) = trunk_dest_host_port("sip:pbx.example.com").must();
     assert_eq!(host, "pbx.example.com");
     assert_eq!(port, 5060);
 }
 
 #[test]
 fn test_trunk_host_port_sip_uri_with_user_and_port() {
-    let (host, port) = trunk_dest_host_port("sip:user@203.0.113.5:5060").unwrap();
+    let (host, port) = trunk_dest_host_port("sip:user@203.0.113.5:5060").must();
     assert_eq!(host, "203.0.113.5");
     assert_eq!(port, 5060);
 }
 
 #[test]
 fn test_trunk_host_port_bare_host_port() {
-    let (host, port) = trunk_dest_host_port("198.51.100.74:6988").unwrap();
+    let (host, port) = trunk_dest_host_port("198.51.100.74:6988").must();
     assert_eq!(host, "198.51.100.74");
     assert_eq!(port, 6988);
 }
 
 #[test]
 fn test_trunk_host_port_bare_host_only() {
-    let (host, port) = trunk_dest_host_port("203.0.113.10").unwrap();
+    let (host, port) = trunk_dest_host_port("203.0.113.10").must();
     assert_eq!(host, "203.0.113.10");
     assert_eq!(port, 5060);
 }
 
 #[test]
 fn test_trunk_host_port_bare_ipv6() {
-    let (host, port) = trunk_dest_host_port("[::1]").unwrap();
+    let (host, port) = trunk_dest_host_port("[::1]").must();
     assert_eq!(host, "[::1]");
     assert_eq!(port, 5060);
 }
@@ -8724,7 +8746,7 @@ async fn media_bridge_caller_answer_follows_callee_answer_codec() {
         let server_dialog = server
             .dialog_layer
             .get_or_create_server_invite(&tx, state_tx, None, None)
-            .expect("failed to create server dialog");
+            .must();
 
         let mut dialplan = Dialplan::new(
             "callee-codec-answer".to_string(),
@@ -8774,7 +8796,7 @@ async fn media_bridge_caller_answer_follows_callee_answer_codec() {
         let callee_offer = session
             .create_callee_track(false)
             .await
-            .expect("callee offer");
+            .must();
         let callee_offer_profile = MediaNegotiator::extract_leg_profile(&callee_offer);
         assert_eq!(
             callee_offer_profile.audio.as_ref().map(|codec| codec.codec),
@@ -8782,30 +8804,30 @@ async fn media_bridge_caller_answer_follows_callee_answer_codec() {
             "configured codecs must control the callee offer"
         );
 
-        let callee = LegInner::new("callee-answer", &LegConfig::rtp_pcmu(), None).expect("callee leg");
-        let callee_answer = callee.answer(&callee_offer).await.expect("callee answer");
+        let callee = LegInner::new("callee-answer", &LegConfig::rtp_pcmu(), None).must();
+        let callee_answer = callee.answer(&callee_offer).await.must();
         let caller_answer = session
             .prepare_caller_answer_from_callee_sdp(Some(callee_answer.clone()), false, if early.is_some() { rustrtc::SdpType::Pranswer } else { rustrtc::SdpType::Answer })
             .await
-            .expect("prepare caller answer")
-            .expect("caller answer");
+            .must()
+            .must();
 
-        let caller_pc = session.media_leg(&LegId::from("caller")).unwrap().pc().clone();
+        let caller_pc = session.media_leg(&LegId::from("caller")).must().pc().clone();
         assert_eq!(caller_pc.signaling_state(), rustrtc::SignalingState::HaveRemoteOffer);
         assert!(caller_pc.local_description().is_none(), "preparing must not commit the caller answer");
-        assert!(session.media_leg(&LegId::from("caller")).unwrap().negotiated().is_none());
+        assert!(session.media_leg(&LegId::from("caller")).must().negotiated().is_none());
 
         let caller_answer = if let Some(with_final_sdp) = early {
-            let peer = session.media_leg(&LegId::from("caller")).unwrap();
+            let peer = session.media_leg(&LegId::from("caller")).must();
             peer.commit_local_answer(&caller_answer, rustrtc::SdpType::Pranswer)
-                .await.expect("commit caller 183");
+                .await.must();
             session.media.early_media_sent = true;
-            session.activate_callee_media(true).await.expect("activate early media");
+            session.activate_callee_media(true).await.must();
             let final_sdp = with_final_sdp.then(|| callee_answer.clone());
             let answer = session.prepare_caller_answer_from_callee_sdp(final_sdp, false, rustrtc::SdpType::Answer)
-                .await.expect("prepare final answer").expect("cached early answer");
+                .await.must().must();
             assert_eq!(caller_pc.signaling_state(), rustrtc::SignalingState::HaveRemoteOffer);
-            assert_eq!(caller_pc.local_description().unwrap().sdp_type, rustrtc::SdpType::Pranswer,
+            assert_eq!(caller_pc.local_description().must().sdp_type, rustrtc::SdpType::Pranswer,
                 "preparing the final answer must not promote the caller 183");
             answer
         } else {
@@ -8813,14 +8835,14 @@ async fn media_bridge_caller_answer_follows_callee_answer_codec() {
         };
 
         session.accept_call(Some("sip:bob@rustpbx.com".into()), Some(caller_answer.clone()))
-            .await.expect("accept caller");
+            .await.must();
         assert_eq!(
             session.bridge.legs,
             vec![LegId::from("caller"), LegId::from("callee")],
             "direct dialing must record the pair for hold/playback restoration"
         );
         assert_eq!(caller_pc.signaling_state(), rustrtc::SignalingState::Stable);
-        assert_eq!(caller_pc.local_description().unwrap().to_sdp_string(), caller_answer);
+        assert_eq!(caller_pc.local_description().must().to_sdp_string(), caller_answer);
         let caller_answer_profile = MediaNegotiator::extract_leg_profile(&caller_answer);
         assert_eq!(
             caller_answer_profile
@@ -8833,7 +8855,7 @@ async fn media_bridge_caller_answer_follows_callee_answer_codec() {
         let caller_leg_profile = session
             .media_leg(&LegId::from("caller"))
             .and_then(|leg| leg.negotiated())
-            .expect("caller leg profile");
+            .must();
         assert_eq!(
             caller_leg_profile.audio.as_ref().map(|codec| codec.codec),
             Some(CodecType::PCMU),
@@ -8842,15 +8864,15 @@ async fn media_bridge_caller_answer_follows_callee_answer_codec() {
         // A later callee response must not replace an established caller's
         // negotiated SDP with a new draft or change its codec profile.
         session.media.answer = session.media.caller_offer.clone();
-        session.media_leg(&LegId::from("callee")).unwrap().pc().set_local_description(
-            rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, &callee_offer).unwrap(),
-        ).expect("new callee offer while caller remains established");
+        session.media_leg(&LegId::from("callee")).must().pc().set_local_description(
+            rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, &callee_offer).must(),
+        ).must();
         let preserved = session.prepare_caller_answer_from_callee_sdp(
             Some(callee_answer), false, rustrtc::SdpType::Answer,
-        ).await.expect("prepare with established caller").expect("existing answer");
-        assert_eq!(preserved, caller_pc.local_description().unwrap().to_sdp_string());
-        assert_eq!(session.media_leg(&LegId::from("caller")).unwrap().negotiated()
-            .unwrap().audio.unwrap().codec, CodecType::PCMU);
+        ).await.must().must();
+        assert_eq!(preserved, caller_pc.local_description().must().to_sdp_string());
+        assert_eq!(session.media_leg(&LegId::from("caller")).must().negotiated()
+            .must().audio.must().codec, CodecType::PCMU);
     }
 }
 
@@ -8902,7 +8924,7 @@ async fn webrtc_callee_offer_for_allow(allow: Vec<CodecType>) -> String {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let mut dialplan = Dialplan::new(
         "webrtc-g729".to_string(),
@@ -8935,7 +8957,7 @@ async fn webrtc_callee_offer_for_allow(allow: Vec<CodecType>) -> String {
     session
         .create_callee_track(true)
         .await
-        .expect("webrtc callee offer")
+        .must()
 }
 
 #[tokio::test]
@@ -9023,7 +9045,7 @@ async fn test_parallel_fork_callee_offer_caches_same_transport_port() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let mut dialplan = Dialplan::new(
         "test-fork-cache".to_string(),
@@ -9070,11 +9092,11 @@ async fn test_parallel_fork_callee_offer_caches_same_transport_port() {
     );
 
     let target1 = Location {
-        aor: "sip:agent1@rustpbx.com".try_into().unwrap(),
+        aor: "sip:agent1@rustpbx.com".try_into().must(),
         ..Default::default()
     };
     let target2 = Location {
-        aor: "sip:agent2@rustpbx.com".try_into().unwrap(),
+        aor: "sip:agent2@rustpbx.com".try_into().must(),
         ..Default::default()
     };
 
@@ -9082,21 +9104,21 @@ async fn test_parallel_fork_callee_offer_caches_same_transport_port() {
         session
             .prepare_callee_media_offer(&target1)
             .await
-            .expect("1st offer creation")
-            .expect("1st offer"),
+            .must()
+            .must(),
     )
-    .unwrap();
-    let port1 = extract_audio_port(&sdp1).expect("1st SDP port");
+    .must();
+    let port1 = extract_audio_port(&sdp1).must();
 
     let sdp2 = String::from_utf8(
         session
             .prepare_callee_media_offer(&target2)
             .await
-            .expect("2nd offer creation")
-            .expect("2nd offer"),
+            .must()
+            .must(),
     )
-    .unwrap();
-    let port2 = extract_audio_port(&sdp2).expect("2nd SDP port");
+    .must();
+    let port2 = extract_audio_port(&sdp2).must();
 
     assert_eq!(
         port1, port2,
@@ -9133,7 +9155,7 @@ async fn test_parallel_fork_callee_offer_regenerates_for_different_transport() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let mut dialplan = Dialplan::new(
         "test-fork-cross".to_string(),
@@ -9181,7 +9203,7 @@ async fn test_parallel_fork_callee_offer_regenerates_for_different_transport() {
 
     // First fork: WebRTC target → SDP has DTLS fingerprint
     let webrtc_target = Location {
-        aor: "sip:agent-webrtc@rustpbx.com".try_into().unwrap(),
+        aor: "sip:agent-webrtc@rustpbx.com".try_into().must(),
         supports_webrtc: true,
         ..Default::default()
     };
@@ -9189,10 +9211,10 @@ async fn test_parallel_fork_callee_offer_regenerates_for_different_transport() {
         session
             .prepare_callee_media_offer(&webrtc_target)
             .await
-            .expect("WebRTC offer creation")
-            .expect("WebRTC offer"),
+            .must()
+            .must(),
     )
-    .unwrap();
+    .must();
     assert!(
         sdp_w.contains("a=fingerprint"),
         "WebRTC target SDP must have DTLS fingerprint: {}",
@@ -9201,17 +9223,17 @@ async fn test_parallel_fork_callee_offer_regenerates_for_different_transport() {
 
     // Second fork: RTP target → SDP must NOT have DTLS fingerprint
     let rtp_target = Location {
-        aor: "sip:agent-rtp@rustpbx.com".try_into().unwrap(),
+        aor: "sip:agent-rtp@rustpbx.com".try_into().must(),
         ..Default::default()
     };
     let sdp_r = String::from_utf8(
         session
             .prepare_callee_media_offer(&rtp_target)
             .await
-            .expect("RTP offer creation")
-            .expect("RTP offer"),
+            .must()
+            .must(),
     )
-    .unwrap();
+    .must();
     assert!(
         !sdp_r.contains("a=fingerprint"),
         "RTP target SDP must NOT have DTLS fingerprint: {}",
@@ -9260,7 +9282,7 @@ async fn test_hold_sdp_contains_sendonly() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .unwrap();
+        .must();
 
     let (mut session, _h, _rx) = SipSession::new(
         server,
@@ -9303,7 +9325,7 @@ async fn test_hold_sdp_contains_sendonly() {
 
     let hold_sdp = session
         .generate_sdp_for_side(&LegId::from("caller"), true)
-        .expect("hold SDP");
+        .must();
     assert!(
         hold_sdp.contains("a=sendonly"),
         "hold SDP must be sendonly, got: {}",
@@ -9316,7 +9338,7 @@ async fn test_hold_sdp_contains_sendonly() {
 
     let unhold_sdp = session
         .generate_sdp_for_side(&LegId::from("caller"), false)
-        .expect("unhold SDP");
+        .must();
     assert!(
         unhold_sdp.contains("a=sendrecv"),
         "unhold SDP must be sendrecv, got: {}",
@@ -9383,7 +9405,7 @@ fn hold_offer_pins_the_negotiated_codec() {
     let mline = pinned
         .lines()
         .find(|l| l.starts_with("m=audio"))
-        .expect("audio m-line");
+        .must();
     assert!(
         !mline.contains(" 18 ") && !mline.contains(" 111 "),
         "m-line payload list must be narrowed: {mline}"
@@ -9399,7 +9421,7 @@ fn hold_offer_pins_the_negotiated_codec() {
 fn test_parse_info_media_play() {
     let params = serde_json::json!({"source": {"source_type": "file", "uri": "/tmp/test.wav"}, "loop": true});
     let cmd = SipSession::parse_info_command("media.play", Some(&params), &params)
-        .expect("parse_info_command returned None");
+        .must();
     match cmd {
         CallCommand::Play {
             source: crate::call::domain::MediaSource::File { ref path },
@@ -9407,7 +9429,7 @@ fn test_parse_info_media_play() {
             ..
         } => {
             assert_eq!(path, "/tmp/test.wav");
-            assert!(options.as_ref().unwrap().loop_playback);
+            assert!(options.as_ref().must().loop_playback);
         }
         _ => panic!("expected Play with File source"),
     }
@@ -9416,7 +9438,7 @@ fn test_parse_info_media_play() {
 #[test]
 fn test_parse_info_media_stop() {
     let json = serde_json::json!({"leg_id": "callee"});
-    let cmd = SipSession::parse_info_command("media.stop", Some(&json), &json).unwrap();
+    let cmd = SipSession::parse_info_command("media.stop", Some(&json), &json).must();
     assert!(
         matches!(&cmd, CallCommand::StopPlayback { leg_id } if leg_id == &Some(LegId::from("callee")))
     );
@@ -9425,7 +9447,7 @@ fn test_parse_info_media_stop() {
 #[test]
 fn test_parse_info_record_start() {
     let json = serde_json::json!({"path": "/tmp/rec.wav", "beep": false});
-    let cmd = SipSession::parse_info_command("record.start", Some(&json), &json).unwrap();
+    let cmd = SipSession::parse_info_command("record.start", Some(&json), &json).must();
     assert!(
         matches!(&cmd, CallCommand::StartRecording { config } if config.path == "/tmp/rec.wav" && !config.beep)
     );
@@ -9439,7 +9461,7 @@ fn test_parse_info_record_start_with_segment_fields() {
         "id": "seg9",
         "notify_app": false
     });
-    let cmd = SipSession::parse_info_command("record.start", Some(&json), &json).unwrap();
+    let cmd = SipSession::parse_info_command("record.start", Some(&json), &json).must();
     match cmd {
         CallCommand::StartRecording { config } => {
             assert_eq!(config.segment_type.as_deref(), Some("ivr"));
@@ -9462,7 +9484,7 @@ fn test_parse_info_record_stop() {
 #[test]
 fn test_parse_info_hold() {
     let json = serde_json::json!({"leg_id": "callee"});
-    let cmd = SipSession::parse_info_command("hold", Some(&json), &json).unwrap();
+    let cmd = SipSession::parse_info_command("hold", Some(&json), &json).must();
     assert!(
         matches!(&cmd, CallCommand::Hold { leg_id, music } if leg_id == &LegId::from("callee") && music.is_none())
     );
@@ -9471,14 +9493,14 @@ fn test_parse_info_hold() {
 #[test]
 fn test_parse_info_unhold() {
     let json = serde_json::json!({"leg_id": "callee"});
-    let cmd = SipSession::parse_info_command("unhold", Some(&json), &json).unwrap();
+    let cmd = SipSession::parse_info_command("unhold", Some(&json), &json).must();
     assert!(matches!(&cmd, CallCommand::Unhold { leg_id } if leg_id == &LegId::from("callee")));
 }
 
 #[test]
 fn test_parse_info_hold_with_music() {
     let json = serde_json::json!({"music": {"source_type": "file", "uri": "/tmp/hold.wav"}});
-    let cmd = SipSession::parse_info_command("hold", Some(&json), &json).unwrap();
+    let cmd = SipSession::parse_info_command("hold", Some(&json), &json).must();
     assert!(matches!(&cmd, CallCommand::Hold { music: Some(_), .. }));
 }
 
@@ -9486,7 +9508,7 @@ fn test_parse_info_hold_with_music() {
 fn test_parse_info_consult_initiate() {
     let parsed = serde_json::json!({});
     let json = serde_json::json!({"leg_id": "caller"});
-    let cmd = SipSession::parse_info_command("consult.initiate", Some(&json), &parsed).unwrap();
+    let cmd = SipSession::parse_info_command("consult.initiate", Some(&json), &parsed).must();
     assert!(
         matches!(&cmd, CallCommand::Hold { leg_id, music: None } if leg_id == &LegId::from("caller"))
     );
@@ -9495,7 +9517,7 @@ fn test_parse_info_consult_initiate() {
 #[test]
 fn test_parse_info_consult_cancel() {
     let parsed = serde_json::json!({"call_id": "dynamic-leg"});
-    let cmd = SipSession::parse_info_command("consult.cancel", None, &parsed).unwrap();
+    let cmd = SipSession::parse_info_command("consult.cancel", None, &parsed).must();
     assert!(
         matches!(&cmd, CallCommand::Unhold { leg_id } if leg_id == &LegId::from("dynamic-leg"))
     );
@@ -9517,17 +9539,17 @@ async fn builtin_app_factory_creates_ivr_from_db_store() {
     use sea_orm::{ConnectionTrait, Database, sea_query::SqliteQueryBuilder};
 
     // Setup in-memory SQLite with config_entries table
-    let db = Database::connect("sqlite::memory:").await.unwrap();
+    let db = Database::connect("sqlite::memory:").await.must();
     let schema = sea_orm::Schema::new(db.get_database_backend());
     let stmt = schema.create_table_from_entity(crate::models::config_entry::Entity);
     let sql = stmt.to_string(SqliteQueryBuilder);
-    db.execute_unprepared(&sql).await.unwrap();
+    db.execute_unprepared(&sql).await.must();
     db.execute_unprepared(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_config_entries_category_name \
          ON config_entries (category, entry_name)",
     )
     .await
-    .unwrap();
+    .must();
 
     // Write a valid IVR entry into the DB store
     let store = crate::config_store::GeneratedConfigStore::Database { db: db.clone(), cipher: None };
@@ -9544,7 +9566,7 @@ max_retries = 3
     store
         .write("ivr", "test_ivr.generated.toml", ivr_toml)
         .await
-        .unwrap();
+        .must();
 
     // Config with generated_db = true (must match server's real config)
     let mut config = crate::config::Config::default();
@@ -9589,7 +9611,7 @@ endpoint = "example-step"
     store
         .write("ivr", "endpoint-step-ivr.generated.toml", step_ivr_toml)
         .await
-        .unwrap();
+        .must();
 
     let mut endpoint_config = crate::config::Config::default();
     endpoint_config.proxy.generated_db = true;
@@ -9613,7 +9635,7 @@ endpoint = "example-step"
         factory
             .create_app("ivr", endpoint_params.clone(), &endpoint_ctx)
             .await
-            .unwrap()
+            .must()
             .is_some(),
         "configured deployment endpoint should create the shared Step IVR"
     );
@@ -9634,7 +9656,7 @@ url = "https://provider.example.test/ivr/step"
     store
         .write("ivr", "direct-step-ivr.generated.toml", direct_config)
         .await
-        .unwrap();
+        .must();
     let direct_params = Some(serde_json::json!({
         "file": "db://ivr/direct-step-ivr.generated.toml"
     }));
@@ -9642,7 +9664,7 @@ url = "https://provider.example.test/ivr/step"
         factory
             .create_app("ivr", direct_params.clone(), &app_ctx)
             .await
-            .unwrap()
+            .must()
             .is_some(),
         "legacy direct provider URLs should remain supported"
     );
@@ -9657,7 +9679,7 @@ url = "https://provider.example.test/ivr/step"
             ),
         )
         .await
-        .unwrap();
+        .must();
     let error = factory
         .create_app("ivr", direct_params, &endpoint_ctx)
         .await
@@ -9674,7 +9696,7 @@ url = "https://provider.example.test/ivr/step"
             ),
         )
         .await
-        .unwrap();
+        .must();
     let whitespace_params = Some(serde_json::json!({
         "file": "db://ivr/direct-step-ivr.generated.toml"
     }));
@@ -9738,7 +9760,7 @@ a=rtpmap:111 opus/48000/2\r\n\
 a=sendrecv\r\n";
     let answer = offer.replace("a=ice-ufrag:test", "a=ice-ufrag:answer");
     let parsed =
-        SipSession::parse_sdp(rustrtc::SdpType::Offer, offer, "test").expect("parse WebRTC offer");
+        SipSession::parse_sdp(rustrtc::SdpType::Offer, offer, "test").must();
 
     assert!(!MediaNegotiator::signals_hold(
         rustrtc::Direction::SendRecv,
@@ -9900,7 +9922,7 @@ fn test_resolve_audio_file_path_falls_back_to_config_prefix() {
     // files live under "config/sounds/" at dev time. The resolver must
     // transparently rewrite to the existing config-prefixed path.
     let tmp = std::env::temp_dir().join("rp_bench_exists.wav");
-    std::fs::write(&tmp, b"dummy").unwrap();
+    std::fs::write(&tmp, b"dummy").must();
     let abs = tmp.to_string_lossy().to_string();
     // Absolute path that exists → passthrough.
     assert_eq!(SipSession::resolve_audio_file_path(&abs), abs);
@@ -9943,7 +9965,7 @@ fn test_resolve_audio_file_path_falls_back_to_core_sounds_outside_checkout() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("rp_audio_outside_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).must();
     let module = module_path!()
         .split_once("::")
         .map(|(_, rest)| rest)
@@ -9951,12 +9973,12 @@ fn test_resolve_audio_file_path_falls_back_to_core_sounds_outside_checkout() {
     let name = format!(
         "{module}::test_resolve_audio_file_path_falls_back_to_core_sounds_outside_checkout"
     );
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = std::process::Command::new(std::env::current_exe().must())
         .args([name.as_str(), "--exact", "--nocapture"])
         .env("RP_AUDIO_OUTSIDE_CHECKOUT", "1")
         .current_dir(&dir)
         .output()
-        .unwrap();
+        .must();
     let _ = std::fs::remove_dir_all(&dir);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -10055,12 +10077,12 @@ async fn arm_bridged_rtp_timeouts_sends_hangup_on_inactivity() {
     let mut mb = crate::media::media_bridge::MediaBridge::new("rtp-timeout-session-test");
     mb.replace_leg(
         LegSide::A,
-        LegInner::new("caller", &LegConfig::rtp_pcmu(), None).unwrap(),
+        LegInner::new("caller", &LegConfig::rtp_pcmu(), None).must(),
     )
     .await;
     mb.replace_leg(
         LegSide::B,
-        LegInner::new("callee", &LegConfig::rtp_pcmu(), None).unwrap(),
+        LegInner::new("callee", &LegConfig::rtp_pcmu(), None).must(),
     )
     .await;
 
@@ -10206,10 +10228,10 @@ async fn route_leg_resolves_application_with_carried_and_rewritten_headers() {
     let (server, _) = create_test_server_with_config(test_application_route_config()).await;
     let target: rsipstack::sip::Uri = format!("sip:{}{}{}", "39230", "@", "rustpbx.test")
         .try_into()
-        .unwrap();
+        .must();
     let caller: rsipstack::sip::Uri = format!("sip:{}{}{}", "alice", "@", "rustpbx.test")
         .try_into()
-        .unwrap();
+        .must();
     let contact = caller.clone();
     let carry_headers = vec![rsipstack::sip::Header::Other(
         "X-Carried".to_string(),
@@ -10226,8 +10248,8 @@ async fn route_leg_resolves_application_with_carried_and_rewritten_headers() {
         TransactionCookie::default(),
     )
     .await
-    .expect("route_leg should not error")
-    .expect("route should be handled");
+    .must()
+    .must();
 
     match result {
         crate::config::RouteResult::Application {
@@ -10262,9 +10284,9 @@ async fn route_outbound_leg_applies_forward_trunk() {
     use crate::proxy::tests::common::create_test_server_with_config;
 
     let (server, _) = create_test_server_with_config(test_forward_route_config()).await;
-    let target: rsipstack::sip::Uri = "sip:9001@rustpbx.com".try_into().unwrap();
-    let caller: rsipstack::sip::Uri = "sip:alice@rustpbx.com".try_into().unwrap();
-    let contact: rsipstack::sip::Uri = "sip:rustpbx@rustpbx.com".try_into().unwrap();
+    let target: rsipstack::sip::Uri = "sip:9001@rustpbx.com".try_into().must();
+    let caller: rsipstack::sip::Uri = "sip:alice@rustpbx.com".try_into().must();
+    let contact: rsipstack::sip::Uri = "sip:rustpbx@rustpbx.com".try_into().must();
 
     let result = route_outbound_leg(
         &server,
@@ -10275,18 +10297,18 @@ async fn route_outbound_leg_applies_forward_trunk() {
         TransactionCookie::default(),
     )
     .await
-    .expect("route_outbound_leg should not error");
+    .must();
 
-    let result = result.expect("expected a Forward result");
+    let result = result.must();
     match result {
         crate::config::RouteResult::Forward(mut targets) => {
             assert_eq!(targets.len(), 1);
-            let option = targets.pop().unwrap().option;
+            let option = targets.pop().must().option;
             assert_eq!(
-                option.destination.as_ref().unwrap().addr.to_string(),
+                option.destination.as_ref().must().addr.to_string(),
                 "gateway.rustpbx.test:5060"
             );
-            let cred = option.credential.as_ref().expect("credential stamped");
+            let cred = option.credential.as_ref().must();
             assert_eq!(cred.username, "gwuser");
         }
         _ => panic!("expected Forward, got a different RouteResult"),
@@ -10318,7 +10340,7 @@ async fn route_originated_leg_disabled_returns_location_unchanged() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "sess-route-off".to_string(),
@@ -10328,7 +10350,7 @@ async fn route_originated_leg_disabled_returns_location_unchanged() {
                 request,
                 DialDirection::Inbound,
             )
-            .with_caller("sip:alice@rustpbx.com".try_into().unwrap()),
+            .with_caller("sip:alice@rustpbx.com".try_into().must()),
         ),
         cookie: TransactionCookie::default(),
         start_time: Instant::now(),
@@ -10349,13 +10371,13 @@ async fn route_originated_leg_disabled_returns_location_unchanged() {
     );
 
     let loc = Location {
-        aor: "sip:9001@rustpbx.com".try_into().unwrap(),
+        aor: "sip:9001@rustpbx.com".try_into().must(),
         ..Default::default()
     };
     let (routed, hints) = session
         .route_originated_leg(&loc)
         .await
-        .expect("routing should not error when disabled");
+        .must();
     assert_eq!(routed.aor, loc.aor);
     assert!(
         routed.destination.is_none(),
@@ -10387,13 +10409,13 @@ async fn route_originated_leg_applies_forward_to_location() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "sess-route-on".to_string(),
         dialplan: Arc::new(
             Dialplan::new("sess-route-on".to_string(), request, DialDirection::Inbound)
-                .with_caller("sip:alice@rustpbx.com".try_into().unwrap()),
+                .with_caller("sip:alice@rustpbx.com".try_into().must()),
         ),
         cookie: TransactionCookie::default(),
         start_time: Instant::now(),
@@ -10414,19 +10436,19 @@ async fn route_originated_leg_applies_forward_to_location() {
     );
 
     let loc = Location {
-        aor: "sip:9001@rustpbx.com".try_into().unwrap(),
+        aor: "sip:9001@rustpbx.com".try_into().must(),
         ..Default::default()
     };
     let (routed, hints) = session
         .route_originated_leg(&loc)
         .await
-        .expect("routing should succeed");
+        .must();
     assert_eq!(
-        routed.destination.as_ref().unwrap().addr.to_string(),
+        routed.destination.as_ref().must().addr.to_string(),
         "gateway.rustpbx.test:5060"
     );
     assert_eq!(
-        routed.credential.as_ref().expect("credential").username,
+        routed.credential.as_ref().must().username,
         "gwuser"
     );
     assert!(hints.is_some());
@@ -10455,7 +10477,7 @@ async fn route_originated_leg_session_flag_overrides_global() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "sess-flag-override".to_string(),
@@ -10465,7 +10487,7 @@ async fn route_originated_leg_session_flag_overrides_global() {
                 request,
                 DialDirection::Inbound,
             )
-            .with_caller("sip:alice@rustpbx.com".try_into().unwrap())
+            .with_caller("sip:alice@rustpbx.com".try_into().must())
             .with_route_originated_calls(Some(true)),
         ),
         cookie: TransactionCookie::default(),
@@ -10492,13 +10514,13 @@ async fn route_originated_leg_session_flag_overrides_global() {
     );
     // No routes configured → NotHandled → location unchanged, no hints.
     let loc = Location {
-        aor: "sip:9001@rustpbx.com".try_into().unwrap(),
+        aor: "sip:9001@rustpbx.com".try_into().must(),
         ..Default::default()
     };
     let (routed, hints) = session
         .route_originated_leg(&loc)
         .await
-        .expect("routing should succeed");
+        .must();
     assert_eq!(routed.aor, loc.aor);
     assert!(hints.is_none());
 }
@@ -10526,13 +10548,13 @@ async fn track_routed_leg_hints_stores_lease_and_holds() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "sess-hints".to_string(),
         dialplan: Arc::new(
             Dialplan::new("sess-hints".to_string(), request, DialDirection::Inbound)
-                .with_caller("sip:alice@rustpbx.com".try_into().unwrap()),
+                .with_caller("sip:alice@rustpbx.com".try_into().must()),
         ),
         cookie: TransactionCookie::default(),
         start_time: Instant::now(),
@@ -10555,7 +10577,7 @@ async fn track_routed_leg_hints_stores_lease_and_holds() {
     // Empty hints → no tracked lease. Await a (disabled) route first so the
     // session is exercised like the other session tests before tracking.
     let loc = crate::call::Location {
-        aor: "sip:9001@rustpbx.com".try_into().unwrap(),
+        aor: "sip:9001@rustpbx.com".try_into().must(),
         ..Default::default()
     };
     let _ = session.route_originated_leg(&loc).await;
@@ -10563,7 +10585,7 @@ async fn track_routed_leg_hints_stores_lease_and_holds() {
 
     // A non-empty lease is tracked into transient_leases.
     let limiter = crate::call::concurrent_call_limiter::ConcurrentCallLimiter::new(1);
-    let permit = limiter.try_acquire().expect("slot available");
+    let permit = limiter.try_acquire().must();
     let lease = crate::call::concurrent_call_limiter::ConcurrentCallLease::default();
     lease.push(permit);
     assert_eq!(limiter.current(), 1);
@@ -10591,15 +10613,15 @@ async fn resolve_custom_targets_skips_only_unregistered_same_realm_queue_targets
     };
 
     let (server, _) = create_test_server().await;
-    let registered_aor: rsipstack::sip::Uri = "sip:online@rustpbx.com".try_into().unwrap();
-    let registered_contact: rsipstack::sip::Uri = "sip:online@10.0.0.10:5070".try_into().unwrap();
-    let remote_registered_aor: rsipstack::sip::Uri = "sip:remote@rustpbx.com".try_into().unwrap();
+    let registered_aor: rsipstack::sip::Uri = "sip:online@rustpbx.com".try_into().must();
+    let registered_contact: rsipstack::sip::Uri = "sip:online@10.0.0.10:5070".try_into().must();
+    let remote_registered_aor: rsipstack::sip::Uri = "sip:remote@rustpbx.com".try_into().must();
     let remote_contact: rsipstack::sip::Uri = "sip:remote@remote-contact.invalid;transport=ws"
         .try_into()
-        .unwrap();
+        .must();
     let remote_home_proxy = SipAddr {
         r#type: Some(rsipstack::sip::Transport::Udp),
-        addr: "10.0.0.20:5060".try_into().unwrap(),
+        addr: "10.0.0.20:5060".try_into().must(),
     };
     server
         .locator
@@ -10611,14 +10633,14 @@ async fn resolve_custom_targets_skips_only_unregistered_same_realm_queue_targets
                 registered_aor: Some(registered_aor.clone()),
                 destination: Some(SipAddr {
                     r#type: Some(rsipstack::sip::Transport::Udp),
-                    addr: "10.0.0.10:5070".try_into().unwrap(),
+                    addr: "10.0.0.10:5070".try_into().must(),
                 }),
                 expires: 3600,
                 ..Default::default()
             },
         )
         .await
-        .unwrap();
+        .must();
     server
         .locator
         .register(
@@ -10629,7 +10651,7 @@ async fn resolve_custom_targets_skips_only_unregistered_same_realm_queue_targets
                 registered_aor: Some(remote_registered_aor.clone()),
                 destination: Some(SipAddr {
                     r#type: Some(rsipstack::sip::Transport::Ws),
-                    addr: "198.51.100.20:57890".try_into().unwrap(),
+                    addr: "198.51.100.20:57890".try_into().must(),
                 }),
                 home_proxy: Some(remote_home_proxy.clone()),
                 supports_webrtc: true,
@@ -10638,7 +10660,7 @@ async fn resolve_custom_targets_skips_only_unregistered_same_realm_queue_targets
             },
         )
         .await
-        .unwrap();
+        .must();
 
     let request = create_test_request(
         rsipstack::sip::Method::Invite,
@@ -10652,7 +10674,7 @@ async fn resolve_custom_targets_skips_only_unregistered_same_realm_queue_targets
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
     let context = CallContext {
         session_id: "queue-target-resolution".to_string(),
         dialplan: Arc::new(
@@ -10661,7 +10683,7 @@ async fn resolve_custom_targets_skips_only_unregistered_same_realm_queue_targets
                 request,
                 DialDirection::Inbound,
             )
-            .with_caller("sip:alice@rustpbx.com".try_into().unwrap()),
+            .with_caller("sip:alice@rustpbx.com".try_into().must()),
         ),
         cookie: TransactionCookie::default(),
         start_time: Instant::now(),
@@ -10683,7 +10705,7 @@ async fn resolve_custom_targets_skips_only_unregistered_same_realm_queue_targets
 
     let targets = vec![
         Location {
-            aor: "sip:offline@rustpbx.com".try_into().unwrap(),
+            aor: "sip:offline@rustpbx.com".try_into().must(),
             ..Default::default()
         },
         Location {
@@ -10695,11 +10717,11 @@ async fn resolve_custom_targets_skips_only_unregistered_same_realm_queue_targets
             ..Default::default()
         },
         Location {
-            aor: "sip:ringback@rustpbx.com:5099".try_into().unwrap(),
+            aor: "sip:ringback@rustpbx.com:5099".try_into().must(),
             ..Default::default()
         },
         Location {
-            aor: "sip:external@example.net".try_into().unwrap(),
+            aor: "sip:external@example.net".try_into().must(),
             ..Default::default()
         },
     ];
@@ -10735,7 +10757,7 @@ fn make_dialplan(max_ring_time: Option<Duration>) -> crate::call::Dialplan {
     use crate::call::DialDirection;
     let request = rsipstack::sip::Request {
         method: rsipstack::sip::Method::Invite,
-        uri: rsipstack::sip::Uri::try_from("sip:1002@rustpbx.com").unwrap(),
+        uri: rsipstack::sip::Uri::try_from("sip:1002@rustpbx.com").must(),
         version: Default::default(),
         headers: Default::default(),
         body: Vec::new(),
@@ -10838,23 +10860,23 @@ async fn added_second_leg_relays_audio_and_dtmf_without_mixer() {
         channels: 1,
         fmtp: Some("0-16".into()),
     });
-    let caller = LegInner::new("remote-caller", &cfg, None).unwrap();
-    let local = LegInner::new("caller", &cfg, None).unwrap();
-    let offer = caller.create_offer().await.unwrap();
+    let caller = LegInner::new("remote-caller", &cfg, None).must();
+    let local = LegInner::new("caller", &cfg, None).must();
+    let offer = caller.create_offer().await.must();
     let answer = local
         .answer(&offer)
         .await
-        .unwrap();
+        .must();
     caller
         .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
     session.media.caller_offer = Some(offer);
     session.media.answer = Some(answer);
     session
         .legs
         .set_media_leg(&LegId::from("caller"), local.clone());
-    session.media_leg(&LegId::from("caller")).unwrap().accept();
+    session.media_leg(&LegId::from("caller")).must().accept();
     session.update_leg_state(&LegId::from("caller"), LegState::Connected);
 
     // Exercise leg_add itself, including its actual media-offer selection.
@@ -10869,7 +10891,7 @@ async fn added_second_leg_relays_audio_and_dtmf_without_mixer() {
             None,
         )
         .await
-        .unwrap();
+        .must();
     assert_eq!(
         session
             .bridge()
@@ -10880,20 +10902,20 @@ async fn added_second_leg_relays_audio_and_dtmf_without_mixer() {
         None
     );
     assert!(session.legs.media_leg(&alice_id).is_some());
-    let alice = LegInner::new("remote-alice", &cfg, None).unwrap();
+    let alice = LegInner::new("remote-alice", &cfg, None).must();
     let answer = alice
         .answer(
             &session
                 .legs
                 .media_leg(&alice_id)
-                .unwrap()
+                .must()
                 .pc()
                 .local_description()
-                .unwrap()
+                .must()
                 .to_sdp_string(),
         )
         .await
-        .unwrap();
+        .must();
     session
         .execute_command(
             CallCommand::LegConnected {
@@ -10921,14 +10943,14 @@ async fn added_second_leg_relays_audio_and_dtmf_without_mixer() {
             .await
             .success
     );
-    assert!(session.bridge().unwrap().is_bridged());
+    assert!(session.bridge().must().is_bridged());
     for side in [LegSide::A, LegSide::B] {
         assert!(
             session
                 .bridge()
-                .unwrap()
+                .must()
                 .leg(side)
-                .unwrap()
+                .must()
                 .egress_is_relay()
         );
     }
@@ -10956,11 +10978,11 @@ async fn added_second_leg_relays_audio_and_dtmf_without_mixer() {
     ] {
         let mut audio = crate::media::app_ingress::LegPcmStream::attach(
             destination.pc(),
-            destination.negotiated().unwrap(),
+            destination.negotiated().must(),
             LegId::from("observer"),
             session.cancel_token.child_token(),
         )
-        .unwrap();
+        .must();
         source
             .set_egress_source(crate::media::egress::EgressSource::Media {
                 audio: Box::new(
@@ -10969,37 +10991,37 @@ async fn added_second_leg_relays_audio_and_dtmf_without_mixer() {
                         Duration::from_secs(1),
                         8000,
                     )
-                    .unwrap(),
+                    .must(),
                 ),
                 loop_playback: false,
                 on_end: None,
             })
             .await
-            .unwrap();
+            .must();
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                let frame = audio.recv().await.unwrap();
+                let frame = audio.recv().await.must();
                 if !frame.silence && frame.frame.samples.iter().any(|s| s.abs() > 100) {
                     break;
                 }
             }
         })
         .await
-        .expect("opposite endpoint must receive audio");
+        .must();
         let mut received_digits = destination_bridge.dtmf_bus();
-        source.send_dtmf(digit).await.unwrap();
+        source.send_dtmf(digit).await.must();
         let (_, received) = tokio::time::timeout(Duration::from_secs(3), received_digits.recv())
             .await
-            .expect("DTMF must cross the relay")
-            .unwrap();
+            .must()
+            .must();
         assert_eq!(received.digit.to_string(), digit);
     }
     // A subsequent add must not replace the connected Alice transport.
     let first_b = session
         .bridge()
-        .unwrap()
+        .must()
         .leg_for_id(&crate::media::leg_id::LegId::from(alice_id.as_str()))
-        .unwrap()
+        .must()
         .clone();
     let another = session
         .handle_add_leg_inner(
@@ -11010,22 +11032,22 @@ async fn added_second_leg_relays_audio_and_dtmf_without_mixer() {
             None,
         )
         .await
-        .unwrap();
+        .must();
     assert!(Arc::ptr_eq(
         &first_b,
         &session
             .bridge()
-            .unwrap()
+            .must()
             .leg_for_id(&crate::media::leg_id::LegId::from(alice_id.as_str()))
-            .unwrap()
+            .must()
     ));
     assert!(session.legs.media_leg(&another).is_some());
-    let third = LegInner::new("remote-third", &cfg, None).unwrap();
-    let third_peer = session.legs.media_leg(&another).unwrap();
+    let third = LegInner::new("remote-third", &cfg, None).must();
+    let third_peer = session.legs.media_leg(&another).must();
     let answer = third
-        .answer(&third_peer.pc().local_description().unwrap().to_sdp_string())
+        .answer(&third_peer.pc().local_description().must().to_sdp_string())
         .await
-        .unwrap();
+        .must();
     session
         .execute_command(
             CallCommand::LegConnected {
@@ -11041,9 +11063,9 @@ async fn added_second_leg_relays_audio_and_dtmf_without_mixer() {
         &first_b,
         &session
             .bridge()
-            .unwrap()
+            .must()
             .leg_for_id(&crate::media::leg_id::LegId::from(alice_id.as_str()))
-            .unwrap()
+            .must()
     ));
     assert!(session.conference_bridge.conf_id.is_none());
     session
@@ -11060,33 +11082,33 @@ async fn added_second_leg_relays_audio_and_dtmf_without_mixer() {
         &first_b,
         &session
             .bridge()
-            .unwrap()
+            .must()
             .leg_for_id(&crate::media::leg_id::LegId::from(alice_id.as_str()))
-            .unwrap()
+            .must()
     ));
     assert!(Arc::ptr_eq(
         &third_peer,
         &session
             .bridge()
-            .unwrap()
+            .must()
             .leg_for_id(&crate::media::leg_id::LegId::from(another.as_str()))
-            .unwrap()
+            .must()
     ));
     // Signaling and media operations resolve by leg identity even when the
     // caller is no longer selected in either bridge slot.
     assert!(Arc::ptr_eq(
         &local,
-        &session.media_leg(&LegId::from("caller")).unwrap()
+        &session.media_leg(&LegId::from("caller")).must()
     ));
     let mut third_observer = MediaBridge::new("third-observer");
     third_observer.replace_leg(LegSide::A, third.clone()).await;
     third_observer.accept(LegSide::A).await;
     let mut digits = third_observer.dtmf_bus();
-    alice.send_dtmf("8").await.unwrap();
+    alice.send_dtmf("8").await.must();
     let (_, digit) = tokio::time::timeout(Duration::from_secs(3), digits.recv())
         .await
-        .unwrap()
-        .unwrap();
+        .must()
+        .must();
     assert_eq!(digit.digit, '8');
     third_observer.close();
     session.clear_bridge().await;
@@ -11100,40 +11122,40 @@ async fn added_second_leg_relays_audio_and_dtmf_without_mixer() {
         &first_b,
         &session
             .bridge()
-            .unwrap()
+            .must()
             .leg_for_id(&crate::media::leg_id::LegId::from(alice_id.as_str()))
-            .unwrap()
+            .must()
     ));
     let mut audio = crate::media::app_ingress::LegPcmStream::attach(
         alice.pc(),
-        alice.negotiated().unwrap(),
+        alice.negotiated().must(),
         LegId::from("restored"),
         session.cancel_token.child_token(),
     )
-    .unwrap();
+    .must();
     caller
         .set_egress_source(crate::media::egress::EgressSource::Media {
             audio: Box::new(
                 crate::media::audio_source::ToneAudioSource::new(660, Duration::from_secs(1), 8000)
-                    .unwrap(),
+                    .must(),
             ),
             loop_playback: false,
             on_end: None,
         })
         .await
-        .unwrap();
+        .must();
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let frame = audio.recv().await.unwrap();
+            let frame = audio.recv().await.must();
             if frame.frame.samples.iter().any(|s| s.abs() > 100) {
                 break;
             }
         }
     })
     .await
-    .expect("restored peer must still carry audio");
-    session.handle_remove_leg(another, None).await.unwrap();
-    session.handle_remove_leg(alice_id, None).await.unwrap();
+    .must();
+    session.handle_remove_leg(another, None).await.must();
+    session.handle_remove_leg(alice_id, None).await.must();
     let retry = session
         .handle_add_leg_inner(
             "sip:alice@127.0.0.1:5099".into(),
@@ -11143,13 +11165,13 @@ async fn added_second_leg_relays_audio_and_dtmf_without_mixer() {
             None,
         )
         .await
-        .unwrap();
+        .must();
     assert!(!Arc::ptr_eq(
         &first_b,
-        &session.legs.media_leg(&retry).unwrap()
+        &session.legs.media_leg(&retry).must()
     ));
     third.stop();
-    session.bridge_mut().unwrap().close();
+    session.bridge_mut().must().close();
     for bridge in &mut remotes {
         bridge.close();
     }
@@ -11206,14 +11228,14 @@ async fn bridge_deferred_pair_is_traced_and_activates_once_media_arrives() {
         let mut leg = Leg::new(caller.clone());
         leg.state = LegState::Connected;
         session.legs.insert(caller.clone(), leg);
-        let local = LegInner::new(caller.to_string(), &LegConfig::rtp_pcmu(), None).unwrap();
-        let phone = LegInner::new(format!("phone-{caller}"), &LegConfig::rtp_pcmu(), None).unwrap();
-        let offer = local.create_offer().await.unwrap();
-        let answer = phone.answer(&offer).await.unwrap();
+        let local = LegInner::new(caller.to_string(), &LegConfig::rtp_pcmu(), None).must();
+        let phone = LegInner::new(format!("phone-{caller}"), &LegConfig::rtp_pcmu(), None).must();
+        let offer = local.create_offer().await.must();
+        let answer = phone.answer(&offer).await.must();
         local
             .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
             .await
-            .unwrap();
+            .must();
         local.accept();
         session.legs.set_answer(caller.clone(), answer.clone());
         session.legs.set_media_leg(&caller, local);
@@ -11225,7 +11247,7 @@ async fn bridge_deferred_pair_is_traced_and_activates_once_media_arrives() {
         let mut leg = Leg::new(callee.clone());
         leg.state = LegState::Connected;
         session.legs.insert(callee.clone(), leg);
-        let pending = LegInner::new(callee.to_string(), &LegConfig::rtp_pcmu(), None).unwrap();
+        let pending = LegInner::new(callee.to_string(), &LegConfig::rtp_pcmu(), None).must();
         session.legs.set_media_leg(&callee, pending);
     }
     assert!(session.legs.media_leg(&callee).is_some());
@@ -11233,7 +11255,7 @@ async fn bridge_deferred_pair_is_traced_and_activates_once_media_arrives() {
         session
             .legs
             .media_leg(&callee)
-            .unwrap()
+            .must()
             .negotiated()
             .is_none()
     );
@@ -11270,14 +11292,14 @@ async fn bridge_deferred_pair_is_traced_and_activates_once_media_arrives() {
 
     // Usable media arrives: the callee peer negotiates (production: the
     // final-answer media setup or an in-dialog negotiation applies the SDP).
-    let local = LegInner::new(callee.to_string(), &LegConfig::rtp_pcmu(), None).unwrap();
-    let phone = LegInner::new(format!("phone-{callee}"), &LegConfig::rtp_pcmu(), None).unwrap();
-    let offer = local.create_offer().await.unwrap();
-    let answer = phone.answer(&offer).await.unwrap();
+    let local = LegInner::new(callee.to_string(), &LegConfig::rtp_pcmu(), None).must();
+    let phone = LegInner::new(format!("phone-{callee}"), &LegConfig::rtp_pcmu(), None).must();
+    let offer = local.create_offer().await.must();
+    let answer = phone.answer(&offer).await.must();
     local
         .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
     local.accept();
     session.legs.set_answer(callee.clone(), answer.clone());
     session.legs.set_media_leg(&callee, local);
@@ -11289,7 +11311,7 @@ async fn bridge_deferred_pair_is_traced_and_activates_once_media_arrives() {
         "deferred pair must activate once usable media arrives"
     );
 
-    session.bridge_mut().unwrap().close();
+    session.bridge_mut().must().close();
 }
 
 #[tokio::test]
@@ -11338,14 +11360,14 @@ async fn conference_merge_resolves_queue_agent_alias_and_delivers_audio() {
             leg.source_leg = Some(agent.clone());
         }
         session.legs.insert(id.clone(), leg);
-        let local = LegInner::new(id.to_string(), &LegConfig::rtp_pcmu(), None).unwrap();
-        let phone = LegInner::new(format!("phone-{id}"), &LegConfig::rtp_pcmu(), None).unwrap();
-        let offer = local.create_offer().await.unwrap();
-        let answer = phone.answer(&offer).await.unwrap();
+        let local = LegInner::new(id.to_string(), &LegConfig::rtp_pcmu(), None).must();
+        let phone = LegInner::new(format!("phone-{id}"), &LegConfig::rtp_pcmu(), None).must();
+        let offer = local.create_offer().await.must();
+        let answer = phone.answer(&offer).await.must();
         local
             .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
             .await
-            .unwrap();
+            .must();
         local.accept();
         phone.accept();
         session.legs.set_answer(id.clone(), answer);
@@ -11362,13 +11384,13 @@ async fn conference_merge_resolves_queue_agent_alias_and_delivers_audio() {
     session
         .handle_hold(LegId::from("caller"), None)
         .await
-        .unwrap();
+        .must();
     assert_eq!(
         session.resolve_transfer_leg(),
         agent,
         "hold must retain the queue agent as the selected callee"
     );
-    session.handle_unhold(LegId::from("caller")).await.unwrap();
+    session.handle_unhold(LegId::from("caller")).await.must();
     assert!(
         session
             .setup_bridge(LegId::from("caller"), consult.clone())
@@ -11385,7 +11407,7 @@ async fn conference_merge_resolves_queue_agent_alias_and_delivers_audio() {
         .conference_server
         .create_conference(room.clone(), None)
         .await
-        .unwrap();
+        .must();
     // CC sends the legacy callee alias; the session must join the real UUID
     // leg, while preserving the concrete caller and consultation IDs.
     for id in [
@@ -11409,7 +11431,7 @@ async fn conference_merge_resolves_queue_agent_alias_and_delivers_audio() {
             .conference_server
             .get_conference(&room)
             .await
-            .unwrap()
+            .must()
             .participant_count(),
         3
     );
@@ -11422,20 +11444,20 @@ async fn conference_merge_resolves_queue_agent_alias_and_delivers_audio() {
     );
 
     let cancel = CancellationToken::new();
-    let mut agent_audio = phones[1].pcm_stream(cancel.clone()).unwrap();
+    let mut agent_audio = phones[1].pcm_stream(cancel.clone()).must();
     phones[0]
         .play_media(
             Box::new(
                 crate::media::audio_source::ToneAudioSource::new(440, Duration::from_secs(2), 8000)
-                    .unwrap(),
+                    .must(),
             ),
             true,
         )
         .await
-        .unwrap();
+        .must();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let frame = agent_audio.recv().await.unwrap();
+            let frame = agent_audio.recv().await.must();
             if frame
                 .frame
                 .samples
@@ -11447,9 +11469,9 @@ async fn conference_merge_resolves_queue_agent_alias_and_delivers_audio() {
         }
     })
     .await
-    .expect("queued agent must hear caller audio after three-way merge");
+    .must();
     cancel.cancel();
-    session.handle_leave_mixer().await.unwrap();
+    session.handle_leave_mixer().await.must();
     for phone in phones {
         phone.stop();
     }
@@ -11469,12 +11491,12 @@ async fn consult_media_preserves_peers_across_bridge_and_explicit_mixer() {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .expect("consult-media runtime")
+                .must()
                 .block_on(consult_media_preserves_peers_body())
         })
-        .expect("spawn consult-media test thread")
+        .must()
         .join()
-        .expect("consult-media test body panicked");
+        .must();
 }
 
 async fn consult_media_preserves_peers_body() {
@@ -11540,10 +11562,10 @@ async fn consult_media_preserves_peers_body() {
         let mut bridge = MediaBridge::new("consult-media");
         let mut remote_legs = Vec::new();
         for (side, name) in [(LegSide::A, "caller"), (LegSide::B, "callee")] {
-            let local = LegInner::new(name, &LegConfig::rtp_pcmu(), None).unwrap();
+            let local = LegInner::new(name, &LegConfig::rtp_pcmu(), None).must();
             let remote =
-                LegInner::new(format!("remote-{name}"), &endpoint_config, None).unwrap();
-            let offer = local.create_offer().await.unwrap();
+                LegInner::new(format!("remote-{name}"), &endpoint_config, None).must();
+            let offer = local.create_offer().await.must();
             if side == LegSide::A {
                 session.media.answer = Some(offer.clone());
                 session.media.caller_offer = Some(offer.clone());
@@ -11551,11 +11573,11 @@ async fn consult_media_preserves_peers_body() {
             let answer = remote
                 .answer(&offer)
                 .await
-                .unwrap();
+                .must();
             local
                 .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
                 .await
-                .unwrap();
+                .must();
             session.legs.set_answer(LegId::from(name), answer);
             session.update_leg_state(&LegId::from(name), LegState::Connected);
             local.accept();
@@ -11570,9 +11592,9 @@ async fn consult_media_preserves_peers_body() {
         session.update_leg_state(&LegId::from("caller"), LegState::Hold);
         let agent_pc = session
             .bridge()
-            .unwrap()
+            .must()
             .leg_for_id(&crate::media::leg_id::LegId::from("callee"))
-            .unwrap()
+            .must()
             .pc()
             .clone();
         let agent_sdp = agent_pc.remote_description();
@@ -11583,13 +11605,13 @@ async fn consult_media_preserves_peers_body() {
         let (peer, offer) = session
             .create_leg_peer(&consult, crate::media::TransportMode::Rtp)
             .await
-            .unwrap();
+            .must();
         session.legs.set_media_leg(&consult, peer.clone());
-        let remote = LegInner::new("remote-consult", &endpoint_config, None).unwrap();
+        let remote = LegInner::new("remote-consult", &endpoint_config, None).must();
         let answer = remote
             .answer(&offer)
             .await
-            .unwrap();
+            .must();
 
         session
             .execute_command(
@@ -11602,7 +11624,7 @@ async fn consult_media_preserves_peers_body() {
             )
             .await;
         assert_ne!(
-            session.legs.get(&consult).unwrap().state,
+            session.legs.get(&consult).must().state,
             LegState::Connected
         );
         assert!(session.conference_bridge.conf_id.is_none());
@@ -11623,9 +11645,9 @@ async fn consult_media_preserves_peers_body() {
                 session.bridge.legs,
                 vec![LegId::from("caller"), LegId::from("callee")]
             );
-            assert!(session.bridge().unwrap().is_bridged());
+            assert!(session.bridge().must().is_bridged());
             assert_eq!(
-                session.legs.get(&LegId::from("caller")).unwrap().state,
+                session.legs.get(&LegId::from("caller")).must().state,
                 LegState::Connected
             );
             continue;
@@ -11654,7 +11676,7 @@ async fn consult_media_preserves_peers_body() {
                 .await;
             // Recovery belongs to the CC owner, not generic leg removal.
             assert_eq!(
-                session.legs.get(&LegId::from("caller")).unwrap().state,
+                session.legs.get(&LegId::from("caller")).must().state,
                 LegState::Hold
             );
             for command in [
@@ -11694,7 +11716,7 @@ async fn consult_media_preserves_peers_body() {
             );
             assert!(!session.legs.contains_key(&consult));
             assert_eq!(
-                session.legs.get(&LegId::from("caller")).unwrap().state,
+                session.legs.get(&LegId::from("caller")).must().state,
                 LegState::Connected
             );
             assert!(session.conference_bridge.conf_id.is_none());
@@ -11702,26 +11724,26 @@ async fn consult_media_preserves_peers_body() {
                 while !["caller", "callee"].iter().all(|side| {
                     session
                         .bridge()
-                        .unwrap()
+                        .must()
                         .leg_for_id(&crate::media::leg_id::LegId::from(*side))
-                        .unwrap()
+                        .must()
                         .egress_is_relay()
                 }) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await
-            .expect("original caller-agent relay restored");
+            .must();
             assert!(!session.cancel_token.is_cancelled());
             continue;
         }
         // The INVITE task applies provisional SDP before notifying the session.
         session
             .media_leg(&consult)
-            .unwrap()
+            .must()
             .apply_remote_sdp(&answer, rustrtc::SdpType::Pranswer)
             .await
-            .unwrap();
+            .must();
         // Provisional media may connect the requested B-C pair before final answer.
         let provisional = session
             .execute_command(
@@ -11733,12 +11755,12 @@ async fn consult_media_preserves_peers_body() {
             .await;
         assert!(provisional.success);
         assert_eq!(
-            session.legs.get(&consult).unwrap().state,
+            session.legs.get(&consult).must().state,
             LegState::EarlyMedia
         );
-        assert!(session.bridge().unwrap().is_bridged());
+        assert!(session.bridge().must().is_bridged());
         assert_eq!(
-            session.legs.get(&LegId::from("caller")).unwrap().state,
+            session.legs.get(&LegId::from("caller")).must().state,
             LegState::Hold
         );
         session
@@ -11756,9 +11778,9 @@ async fn consult_media_preserves_peers_body() {
             format!("{:?}", agent_sdp)
         );
         assert!(session.conference_bridge.conf_id.is_none());
-        assert!(session.bridge().unwrap().is_bridged());
+        assert!(session.bridge().must().is_bridged());
         assert_eq!(
-            session.legs.get(&LegId::from("caller")).unwrap().state,
+            session.legs.get(&LegId::from("caller")).must().state,
             LegState::Hold
         );
         if scenario == "core_cancel_answered" {
@@ -11782,7 +11804,7 @@ async fn consult_media_preserves_peers_body() {
                 assert!(
                     session
                         .media_leg(&LegId::from(name))
-                        .unwrap()
+                        .must()
                         .egress_is_relay()
                 );
             }
@@ -11790,14 +11812,14 @@ async fn consult_media_preserves_peers_body() {
         }
         if scenario == "complete" || scenario == "complete_from_customer" {
             if scenario == "complete_from_customer" {
-                session.handle_hold(consult.clone(), None).await.unwrap();
-                session.handle_unhold(LegId::from("caller")).await.unwrap();
+                session.handle_hold(consult.clone(), None).await.must();
+                session.handle_unhold(LegId::from("caller")).await.must();
                 let agent = session.resolve_transfer_leg();
                 assert!(session.setup_bridge(LegId::from("caller"), agent).await);
                 assert!(session.bridge.contains_leg(&LegId::from("caller")));
             }
-            let caller_peer = session.media_leg(&LegId::from("caller")).unwrap();
-            let consult_peer = session.media_leg(&consult).unwrap();
+            let caller_peer = session.media_leg(&LegId::from("caller")).must();
+            let consult_peer = session.media_leg(&consult).must();
             for command in [
                 CallCommand::LeaveMixer,
                 CallCommand::Bridge {
@@ -11822,24 +11844,24 @@ async fn consult_media_preserves_peers_body() {
             }
             assert!(session.legs.get(&LegId::from("callee")).is_none());
             assert!(session.conference_bridge.conf_id.is_none());
-            assert!(session.bridge().unwrap().is_bridged());
+            assert!(session.bridge().must().is_bridged());
             assert!(Arc::ptr_eq(
                 &caller_peer,
-                &session.media_leg(&LegId::from("caller")).unwrap()
+                &session.media_leg(&LegId::from("caller")).must()
             ));
             assert!(Arc::ptr_eq(
                 &consult_peer,
-                &session.media_leg(&consult).unwrap()
+                &session.media_leg(&consult).must()
             ));
             assert!(session.bridge.contains_leg(&LegId::from("caller")));
             assert!(session.bridge.contains_leg(&consult));
             let mut audio = crate::media::app_ingress::LegPcmStream::attach(
                 remote.pc(),
-                remote.negotiated().unwrap(),
+                remote.negotiated().must(),
                 crate::media::leg_id::LegId::from("complete-observer"),
                 CancellationToken::new(),
             )
-            .unwrap();
+            .must();
             remote_legs[0]
                 .play(
                     Box::new(
@@ -11848,23 +11870,23 @@ async fn consult_media_preserves_peers_body() {
                             Duration::from_secs(2),
                             8000,
                         )
-                        .unwrap(),
+                        .must(),
                     ),
                     false,
                     None,
                 )
                 .await
-                .unwrap();
+                .must();
             tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
-                    let frame = audio.recv().await.unwrap();
+                    let frame = audio.recv().await.must();
                     if frame.frame.samples.iter().any(|s| s.abs() > 100) {
                         break;
                     }
                 }
             })
             .await
-            .expect("A must reach C after direct completion");
+            .must();
             for remote in remote_legs {
                 remote.stop();
             }
@@ -11880,17 +11902,17 @@ async fn consult_media_preserves_peers_body() {
                     None,
                 )
                 .await
-                .unwrap();
+                .must();
             let listen_token = session
                 .legs
                 .conference_bridge_handle(&consult)
-                .unwrap()
+                .must()
                 .cancel_token
                 .clone();
             session
                 .handle_supervisor_barge(consult.clone(), LegId::from("callee"), None)
                 .await
-                .unwrap();
+                .must();
             assert!(listen_token.is_cancelled());
             for name in ["caller", "callee", "consult-transfer-media"] {
                 let leg = LegId::from(name);
@@ -11898,18 +11920,18 @@ async fn consult_media_preserves_peers_body() {
                     .conference_server
                     .get_conference_id_for_leg(&session.participant_leg(&leg))
                     .await
-                    .unwrap();
+                    .must();
                 assert_eq!(room.0, "supervisor-consult-media-barge");
                 assert!(
                     !session
                         .legs
                         .conference_bridge_handle(&leg)
-                        .unwrap()
+                        .must()
                         .cancel_token
                         .is_cancelled()
                 );
             }
-            session.handle_leave_mixer().await.unwrap();
+            session.handle_leave_mixer().await.must();
             continue;
         }
         if matches!(scenario, "private_hangup" | "cancel_answered") {
@@ -11931,7 +11953,7 @@ async fn consult_media_preserves_peers_body() {
                 .await;
             // Recovery belongs to the CC owner, not generic leg removal.
             assert_eq!(
-                session.legs.get(&LegId::from("caller")).unwrap().state,
+                session.legs.get(&LegId::from("caller")).must().state,
                 LegState::Hold
             );
             for command in [
@@ -11971,7 +11993,7 @@ async fn consult_media_preserves_peers_body() {
             );
             assert!(!session.legs.contains_key(&consult));
             assert_eq!(
-                session.legs.get(&LegId::from("caller")).unwrap().state,
+                session.legs.get(&LegId::from("caller")).must().state,
                 LegState::Connected
             );
             assert!(session.conference_bridge.conf_id.is_none());
@@ -11979,16 +12001,16 @@ async fn consult_media_preserves_peers_body() {
                 while !["caller", "callee"].iter().all(|side| {
                     session
                         .bridge()
-                        .unwrap()
+                        .must()
                         .leg_for_id(&crate::media::leg_id::LegId::from(*side))
-                        .unwrap()
+                        .must()
                         .egress_is_relay()
                 }) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await
-            .expect("original caller-agent relay restored");
+            .must();
             assert!(!session.cancel_token.is_cancelled());
             continue;
         }
@@ -12025,10 +12047,10 @@ async fn consult_media_preserves_peers_body() {
                 )
                 .await;
             assert_eq!(
-                session.legs.get(&LegId::from("caller")).unwrap().state,
+                session.legs.get(&LegId::from("caller")).must().state,
                 LegState::Connected
             );
-            assert_eq!(session.legs.get(&consult).unwrap().state, LegState::Hold);
+            assert_eq!(session.legs.get(&consult).must().state, LegState::Hold);
         }
         // consult_connected sends Bridge again after LegConnected has attached
         // the private pair. Keep both existing participant bridges.
@@ -12054,11 +12076,11 @@ async fn consult_media_preserves_peers_body() {
         if scenario != "switch_then_merge" {
             let mut agent_audio = crate::media::app_ingress::LegPcmStream::attach(
                 remote_legs[1].pc(),
-                remote_legs[1].negotiated().unwrap(),
+                remote_legs[1].negotiated().must(),
                 crate::media::leg_id::LegId::from("agent-observer"),
                 CancellationToken::new(),
             )
-            .unwrap();
+            .must();
             remote
                 .set_egress_source(crate::media::egress::EgressSource::Media {
                     audio: Box::new(
@@ -12067,23 +12089,23 @@ async fn consult_media_preserves_peers_body() {
                             Duration::from_secs(1),
                             8000,
                         )
-                        .unwrap(),
+                        .must(),
                     ),
                     loop_playback: false,
                     on_end: None,
                 })
                 .await
-                .unwrap();
+                .must();
             tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
-                    let frame = agent_audio.recv().await.unwrap();
+                    let frame = agent_audio.recv().await.must();
                     if !frame.silence && frame.frame.samples.iter().any(|s| s.abs() > 100) {
                         break;
                     }
                 }
             })
             .await
-            .expect("agent must hear consult RTP");
+            .must();
         }
         // Merge keeps the consultation mixer and adds only Charlie.
         {
@@ -12115,16 +12137,16 @@ async fn consult_media_preserves_peers_body() {
                     }
                 })
                 .await
-                .expect("consult conference teardown must settle");
+                .must();
                 session
                     .ensure_conference("consult-consult-media", None)
                     .await
-                    .unwrap();
+                    .must();
                 for name in ["callee", "consult-transfer-media"] {
                     session
                         .handle_join_mixer_leg("consult-consult-media".into(), LegId::from(name))
                         .await
-                        .unwrap();
+                        .must();
                 }
                 private_tokens.clear();
                 for name in ["callee", "consult-transfer-media"] {
@@ -12132,14 +12154,14 @@ async fn consult_media_preserves_peers_body() {
                     let handle = session
                         .legs
                         .conference_bridge_handle(&id)
-                        .expect("restored consultation bridge");
+                        .must();
                     private_tokens.push(handle.cancel_token.clone());
                 }
             }
             session
                 .handle_join_mixer_leg("consult-consult-media".into(), LegId::from("caller"))
                 .await
-                .unwrap();
+                .must();
         }
         assert!(private_tokens.iter().all(|token| !token.is_cancelled()));
         assert_eq!(
@@ -12149,7 +12171,7 @@ async fn consult_media_preserves_peers_body() {
                     "consult-consult-media"
                 ))
                 .await
-                .unwrap()
+                .must()
                 .participant_count(),
             3
         );
@@ -12157,24 +12179,24 @@ async fn consult_media_preserves_peers_body() {
             assert!(
                 !session
                     .media_leg(&LegId::from(id))
-                    .unwrap()
+                    .must()
                     .egress_is_relay(),
                 "merged participants must preserve mixer output"
             );
         }
         assert_eq!(
-            session.legs.get(&LegId::from("caller")).unwrap().state,
+            session.legs.get(&LegId::from("caller")).must().state,
             LegState::Connected
         );
         // Verify the opposite dynamic-leg direction after merge: customer
         // RTP must reach the consult endpoint through the three-way mixer.
         let mut consult_audio = crate::media::app_ingress::LegPcmStream::attach(
             remote.pc(),
-            remote.negotiated().unwrap(),
+            remote.negotiated().must(),
             crate::media::leg_id::LegId::from("consult-observer"),
             CancellationToken::new(),
         )
-        .unwrap();
+        .must();
         remote_legs[0]
             .set_egress_source(crate::media::egress::EgressSource::Media {
                 audio: Box::new(
@@ -12183,30 +12205,30 @@ async fn consult_media_preserves_peers_body() {
                         Duration::from_secs(1),
                         8000,
                     )
-                    .unwrap(),
+                    .must(),
                 ),
                 loop_playback: false,
                 on_end: None,
             })
             .await
-            .unwrap();
+            .must();
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let frame = consult_audio.recv().await.unwrap();
+                let frame = consult_audio.recv().await.must();
                 if !frame.silence && frame.frame.samples.iter().any(|s| s.abs() > 100) {
                     break;
                 }
             }
         })
         .await
-        .expect("consult must hear customer RTP after merge");
+        .must();
         let mut bridge_tokens = Vec::new();
         for name in ["caller", "callee", "consult-transfer-media"] {
             let id = LegId::from(name);
             let handle = session
                 .legs
                 .remove_conference_bridge_handle(&id)
-                .expect("merged bridge");
+                .must();
             assert!(
                 !handle.cancel_token.is_cancelled(),
                 "{name} bridge was replaced by another participant"
@@ -12221,7 +12243,7 @@ async fn consult_media_preserves_peers_body() {
             endpoint
                 .set_egress_source(crate::media::egress::EgressSource::Silence)
                 .await
-                .unwrap();
+                .must();
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         for source in 0..3 {
@@ -12230,11 +12252,11 @@ async fn consult_media_preserves_peers_body() {
                 observers.push(
                     crate::media::app_ingress::LegPcmStream::attach(
                         endpoint.pc(),
-                        endpoint.negotiated().unwrap(),
+                        endpoint.negotiated().must(),
                         crate::media::leg_id::LegId::from(format!("observer-{source}-{index}")),
                         CancellationToken::new(),
                     )
-                    .unwrap(),
+                    .must(),
                 );
             }
             endpoints[source]
@@ -12245,44 +12267,88 @@ async fn consult_media_preserves_peers_body() {
                             Duration::from_secs(2),
                             8000,
                         )
-                        .unwrap(),
+                        .must(),
                     ),
-                    loop_playback: false,
+                    loop_playback: true,
                     on_end: None,
                 })
                 .await
-                .unwrap();
-            let levels =
-                futures::future::join_all(observers.into_iter().map(|mut observer| async move {
-                    let mut audible = false;
-                    let mut frames = 0;
-                    let _ = tokio::time::timeout(Duration::from_millis(600), async {
-                        loop {
-                            let frame = observer.recv().await.unwrap();
-                            frames += 1;
-                            audible |= frame
-                                .frame
-                                .samples
-                                .iter()
-                                .any(|sample| sample.unsigned_abs() > 100);
+                .must();
+            let others_pending = Arc::new(std::sync::atomic::AtomicUsize::new(2));
+            let levels = futures::future::join_all(
+                observers
+                    .into_iter()
+                    .enumerate()
+                    .map(|(destination, mut observer)| {
+                        let others_pending = others_pending.clone();
+                        async move {
+                            let is_self = destination == source;
+                            let mut audible = false;
+                            let mut frames = 0;
+                            let mut max_abs = 0u16;
+                            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                            loop {
+                                let remaining = deadline
+                                    .saturating_duration_since(tokio::time::Instant::now());
+                                if remaining.is_zero() {
+                                    break;
+                                }
+                                if is_self
+                                    && others_pending.load(Ordering::Acquire) == 0
+                                    && frames > 0
+                                {
+                                    break;
+                                }
+                                let wait = if is_self {
+                                    remaining.min(Duration::from_millis(20))
+                                } else {
+                                    remaining
+                                };
+                                match tokio::time::timeout(wait, observer.recv()).await {
+                                    Ok(Some(frame)) => {
+                                        frames += 1;
+                                        let peak = frame
+                                            .frame
+                                            .samples
+                                            .iter()
+                                            .map(|sample| sample.unsigned_abs())
+                                            .max()
+                                            .unwrap_or(0);
+                                        max_abs = max_abs.max(peak);
+                                        audible |= peak > 100;
+                                        if !is_self && audible {
+                                            break;
+                                        }
+                                    }
+                                    Ok(None) => break,
+                                    Err(_) => {
+                                        if !is_self && audible {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if !is_self {
+                                others_pending.fetch_sub(1, Ordering::AcqRel);
+                            }
+                            (audible, frames, max_abs)
                         }
-                    })
-                    .await;
-                    (audible, frames)
-                }))
-                .await;
-            for (destination, (audible, frames)) in levels.into_iter().enumerate() {
+                    }),
+            )
+            .await;
+            for (destination, (audible, frames, max_abs)) in levels.into_iter().enumerate() {
                 assert!(frames > 0, "destination {destination} must receive media");
                 assert_eq!(
                     audible,
                     source != destination,
-                    "source {source}, destination {destination}"
+                    "scenario {scenario}, source {source}, destination {destination}, \
+                     frames {frames}, peak {max_abs}"
                 );
             }
             endpoints[source]
                 .set_egress_source(crate::media::egress::EgressSource::Silence)
                 .await
-                .unwrap();
+                .must();
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
         // Alice hangs up after merge: Charlie and agent retain their mixer bridges.
@@ -12299,7 +12365,7 @@ async fn consult_media_preserves_peers_body() {
         assert!(!bridge_tokens[0].is_cancelled());
         assert!(!bridge_tokens[1].is_cancelled());
         assert_eq!(
-            session.legs.get(&LegId::from("caller")).unwrap().state,
+            session.legs.get(&LegId::from("caller")).must().state,
             LegState::Connected
         );
         assert!(!session.cancel_token.is_cancelled());
@@ -12310,11 +12376,11 @@ async fn consult_media_preserves_peers_body() {
                     "consult-consult-media"
                 ))
                 .await
-                .unwrap()
+                .must()
                 .participant_count(),
             2
         );
-        session.handle_leave_mixer().await.unwrap();
+        session.handle_leave_mixer().await.must();
         assert!(bridge_tokens.iter().all(|token| token.is_cancelled()));
         assert!(session.conference_bridge.conf_id.is_none());
         for name in ["caller", "callee", "consult-transfer-media"] {
@@ -12370,7 +12436,7 @@ async fn consult_retry_uses_new_sip_call_id() {
     let (output_tx, mut output_rx) = mpsc::unbounded_channel();
     let address = rsipstack::transport::SipAddr {
         r#type: Some(rsipstack::sip::Transport::Udp),
-        addr: "127.0.0.1:5060".try_into().unwrap(),
+        addr: "127.0.0.1:5060".try_into().must(),
     };
     server
         .endpoint
@@ -12381,7 +12447,7 @@ async fn consult_retry_uses_new_sip_call_id() {
         input_rx, output_tx, address, None,
     )
     .await
-    .unwrap();
+    .must();
     server
         .endpoint
         .inner
@@ -12398,7 +12464,7 @@ async fn consult_retry_uses_new_sip_call_id() {
                 None,
             )
             .await
-            .unwrap();
+            .must();
         let message = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 if let Some(rsipstack::transport::TransportEvent::Incoming(message, _, _)) =
@@ -12412,11 +12478,11 @@ async fn consult_retry_uses_new_sip_call_id() {
             }
         })
         .await
-        .expect("outgoing consultation INVITE");
+        .must();
         let call_id = message
             .lines()
             .find(|line| line.to_ascii_lowercase().starts_with("call-id:"))
-            .expect("Call-ID header")
+            .must()
             .to_string();
         assert!(
             ids.insert(call_id),
@@ -12461,7 +12527,7 @@ async fn test_record_snapshot_carries_transferred_and_leg_timeline() {
     let server_dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .expect("failed to create server dialog");
+        .must();
 
     let context = CallContext {
         session_id: "snapshot-session".to_string(),
@@ -12555,7 +12621,7 @@ async fn test_record_snapshot_carries_transferred_and_leg_timeline() {
     config.volume_stats.enabled = true;
     config.quality_stats.enabled = true;
     config.quality_stats.sample_interval_ms = 500;
-    let caller = crate::media::leg::LegInner::new("caller", &config, None).unwrap();
+    let caller = crate::media::leg::LegInner::new("caller", &config, None).must();
     session
         .legs
         .set_media_leg(&LegId::from("caller"), caller.clone());
@@ -12563,15 +12629,15 @@ async fn test_record_snapshot_carries_transferred_and_leg_timeline() {
         .play(
             Box::new(
                 crate::media::audio_source::ToneAudioSource::new(440, Duration::from_secs(1), 8000)
-                    .unwrap(),
+                    .must(),
             ),
             true,
             None,
         )
         .await
-        .unwrap();
+        .must();
     tokio::time::sleep(Duration::from_millis(80)).await;
-    assert!(serde_json::to_value(caller.quality_report("A")).unwrap()["pcmEgress"].is_null());
+    assert!(serde_json::to_value(caller.quality_report("A")).must()["pcmEgress"].is_null());
     let (records, mut received) = mpsc::channel(1);
     session.reporter = Some(CallReporter {
         server: server.clone(),
@@ -12579,15 +12645,15 @@ async fn test_record_snapshot_carries_transferred_and_leg_timeline() {
         call_record_sender: Some(records),
     });
     session.cleanup().await;
-    let record = received.try_recv().expect("cleanup must report its CDR");
-    let metadata = serde_json::to_value(record).unwrap();
+    let record = received.try_recv().must();
+    let metadata = serde_json::to_value(record).must();
     let volume = &metadata["metadata"]["media_quality"][0]["pcmEgress"]["volume"];
     assert!(
         volume["sample_count"].as_u64().unwrap_or(0) > 0,
         "the CDR must retain actual short PCM"
     );
-    assert!(volume["rms"].as_f64().unwrap() > 0.0);
-    assert!(volume["observed_ms"].as_u64().unwrap() < 500);
+    assert!(volume["rms"].as_f64().must() > 0.0);
+    assert!(volume["observed_ms"].as_u64().must() < 500);
 }
 
 #[tokio::test]
@@ -12624,18 +12690,18 @@ async fn dynamic_hold_resume_targets_current_bridge_pair() {
                     crate::call::domain::Leg::new(leg_id.clone()),
                 );
             }
-            let local = LegInner::new(name, &LegConfig::rtp_pcmu(), None).unwrap();
+            let local = LegInner::new(name, &LegConfig::rtp_pcmu(), None).must();
             let remote =
-                LegInner::new(format!("remote-{name}"), &LegConfig::rtp_pcmu(), None).unwrap();
-            let offer = remote.create_offer().await.unwrap();
+                LegInner::new(format!("remote-{name}"), &LegConfig::rtp_pcmu(), None).must();
+            let offer = remote.create_offer().await.must();
             let answer = local
                 .answer(&offer)
                 .await
-                .unwrap();
+                .must();
             remote
                 .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
                 .await
-                .unwrap();
+                .must();
             local.accept();
             remote.accept();
             session.legs.set_media_leg(&leg_id, local);
@@ -12660,10 +12726,10 @@ async fn dynamic_hold_resume_targets_current_bridge_pair() {
         // incoming re-INVITE, twice to catch stale route state after resume.
         for _ in 0..2 {
             for direction in ["sendonly", "sendrecv"] {
-                let offer = remote.create_offer().await.unwrap();
+                let offer = remote.create_offer().await.must();
                 let offer = rustrtc::modify_sdp_direction(&offer, direction);
                 let parsed =
-                    rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, &offer).unwrap();
+                    rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, &offer).must();
                 let answer = session
                     .build_local_dialog_answer(
                         side,
@@ -12672,13 +12738,13 @@ async fn dynamic_hold_resume_targets_current_bridge_pair() {
                         &offer,
                     )
                     .await
-                    .unwrap();
-                let local = session.media_leg(&source_leg).unwrap().pc().local_description().unwrap();
+                    .must();
+                let local = session.media_leg(&source_leg).must().pc().local_description().must();
                 assert_eq!(local.to_sdp_string(), answer);
                 remote
                     .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
                     .await
-                    .unwrap();
+                    .must();
                 session
                     .apply_reinvite_hold_transition(side, &source_leg, &parsed, &[])
                     .await;
@@ -12707,8 +12773,8 @@ async fn dynamic_hold_resume_targets_current_bridge_pair() {
                             )
                             .await;
                         assert!(bridged.success, "{:?}", bridged.message);
-                        assert_eq!(session.legs.get(&source_leg).unwrap().state, LegState::Hold);
-                        assert!(!session.bridge().unwrap().is_bridged());
+                        assert_eq!(session.legs.get(&source_leg).must().state, LegState::Hold);
+                        assert!(!session.bridge().must().is_bridged());
                     }
                     // Playback completion / unmute while held must preserve the
                     // intended pair without resuming live media prematurely.
@@ -12718,23 +12784,23 @@ async fn dynamic_hold_resume_targets_current_bridge_pair() {
                     session
                         .handle_unmute_track(source_leg.to_string())
                         .await
-                        .unwrap();
+                        .must();
                     assert_eq!(
                         session.bridge.legs,
                         vec![source_leg.clone(), peer_leg.clone()]
                     );
                 }
-                assert_eq!(session.bridge().unwrap().is_bridged(), resumed);
+                assert_eq!(session.bridge().must().is_bridged(), resumed);
                 let expected_state = if resumed {
                     LegState::Connected
                 } else {
                     LegState::Hold
                 };
                 for leg_id in [&source_leg, &peer_leg] {
-                    assert_eq!(session.legs.get(leg_id).unwrap().state, expected_state);
+                    assert_eq!(session.legs.get(leg_id).must().state, expected_state);
                     if resumed {
                         assert!(
-                            session.media_leg(leg_id).unwrap().egress_is_relay(),
+                            session.media_leg(leg_id).must().egress_is_relay(),
                             "{side:?} resume must restore {leg_id} relay, not merely mark the bridge active"
                         );
                     }
@@ -12767,7 +12833,7 @@ async fn blind_transfer_detaches_agent_before_independent_target_answers() {
         let dialog = server
             .dialog_layer
             .get_or_create_server_invite(&tx, state_tx, None, None)
-            .unwrap();
+            .must();
         let context = CallContext {
             session_id: format!("blind-{outcome}"),
             dialplan: Arc::new(
@@ -12792,18 +12858,18 @@ async fn blind_transfer_detaches_agent_before_independent_target_answers() {
             .insert(agent.clone(), crate::call::domain::Leg::new(agent.clone()));
         let mut remotes = Vec::new();
         for name in ["caller", agent.as_str()] {
-            let local = LegInner::new(name, &LegConfig::rtp_pcmu(), None).unwrap();
+            let local = LegInner::new(name, &LegConfig::rtp_pcmu(), None).must();
             let remote =
-                LegInner::new(format!("remote-{name}"), &LegConfig::rtp_pcmu(), None).unwrap();
-            let offer = remote.create_offer().await.unwrap();
+                LegInner::new(format!("remote-{name}"), &LegConfig::rtp_pcmu(), None).must();
+            let offer = remote.create_offer().await.must();
             let answer = local
                 .answer(&offer)
                 .await
-                .unwrap();
+                .must();
             remote
                 .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
                 .await
-                .unwrap();
+                .must();
             if name == "caller" {
                 session.media.caller_offer = Some(offer);
                 session.media.answer = Some(answer);
@@ -12819,8 +12885,8 @@ async fn blind_transfer_detaches_agent_before_independent_target_answers() {
                 .setup_bridge(LegId::from("caller"), agent.clone())
                 .await
         );
-        let old_peer = session.media_leg(&agent.clone()).unwrap();
-        let caller_peer = session.media_leg(&LegId::from("caller")).unwrap();
+        let old_peer = session.media_leg(&agent.clone()).must();
+        let caller_peer = session.media_leg(&LegId::from("caller")).must();
         let old_dialog = rsipstack::dialog::DialogId {
             call_id: "original-agent".into(),
             local_tag: "local".into(),
@@ -12851,7 +12917,7 @@ async fn blind_transfer_detaches_agent_before_independent_target_answers() {
                 session.execute_command(command, None),
             )
             .await
-            .expect("owner operation must not await target answer");
+            .must();
             assert!(result.success, "{:?}", result.message);
             if adding {
                 // A normal proxy route may exist only in MediaBridge. Leg
@@ -12860,11 +12926,11 @@ async fn blind_transfer_detaches_agent_before_independent_target_answers() {
             }
         }
         assert_ne!(target.as_str(), "callee");
-        let target_peer = session.media_leg(&target).unwrap();
+        let target_peer = session.media_leg(&target).must();
         assert!(!Arc::ptr_eq(&old_peer, &target_peer));
         assert!(Arc::ptr_eq(
             &caller_peer,
-            &session.media_leg(&LegId::from("caller")).unwrap()
+            &session.media_leg(&LegId::from("caller")).must()
         ));
         assert!(
             session.pending_hangup.contains(&old_dialog),
@@ -12872,7 +12938,7 @@ async fn blind_transfer_detaches_agent_before_independent_target_answers() {
         );
         assert!(!session.legs.contains_key(&agent.clone()));
         assert!(
-            !session.bridge().unwrap().is_bridged(),
+            !session.bridge().must().is_bridged(),
             "unanswered C must not enter the media bridge"
         );
         assert!(target_peer.negotiated().is_none());
@@ -12884,7 +12950,7 @@ async fn blind_transfer_detaches_agent_before_independent_target_answers() {
                 rsipstack::dialog::dialog::TerminatedReason::UacBye,
             ))
             .await
-            .unwrap();
+            .must();
         assert!(!session.pending_hangup.contains(&session.caller_dialog_id()));
         assert!(!session.cancel_token.is_cancelled());
 
@@ -12911,22 +12977,22 @@ async fn blind_transfer_detaches_agent_before_independent_target_answers() {
             assert!(session.media_leg(&target).is_none());
             assert!(!session.meta.transfer_in_progress);
         } else {
-            let remote = LegInner::new("alice", &LegConfig::rtp_pcmu(), None).unwrap();
+            let remote = LegInner::new("alice", &LegConfig::rtp_pcmu(), None).must();
             let offer = target_peer
                 .pc()
                 .local_description()
-                .unwrap()
+                .must()
                 .to_sdp_string();
             let answer = remote
                 .answer(&offer)
                 .await
-                .unwrap();
+                .must();
             remote.accept();
             if outcome == "early_media" {
                 target_peer
                     .apply_remote_sdp(&answer, rustrtc::SdpType::Pranswer)
                     .await
-                    .unwrap();
+                    .must();
                 assert!(
                     session
                         .execute_command(
@@ -12939,7 +13005,7 @@ async fn blind_transfer_detaches_agent_before_independent_target_answers() {
                         .success
                 );
                 assert!(
-                    session.bridge().unwrap().is_bridged(),
+                    session.bridge().must().is_bridged(),
                     "usable early media connects A-C"
                 );
             }
@@ -12955,19 +13021,19 @@ async fn blind_transfer_detaches_agent_before_independent_target_answers() {
                 .await;
             assert!(connected.success, "{:?}", connected.message);
             assert!(!session.meta.transfer_in_progress);
-            assert!(session.bridge().unwrap().is_bridged());
+            assert!(session.bridge().must().is_bridged());
             assert!(Arc::ptr_eq(
                 &target_peer,
-                &session.bridge().unwrap().leg(LegSide::B).unwrap()
+                &session.bridge().must().leg(LegSide::B).must()
             ));
             assert!(session.pending_hangup.is_empty());
             let mut audio = crate::media::app_ingress::LegPcmStream::attach(
                 remotes[0].pc(),
-                remotes[0].negotiated().unwrap(),
+                remotes[0].negotiated().must(),
                 crate::media::leg_id::LegId::from("caller-observer"),
                 CancellationToken::new(),
             )
-            .unwrap();
+            .must();
             remote
                 .play_media(
                     Box::new(
@@ -12976,22 +13042,22 @@ async fn blind_transfer_detaches_agent_before_independent_target_answers() {
                             Duration::from_secs(1),
                             8000,
                         )
-                        .unwrap(),
+                        .must(),
                     ),
                     true,
                 )
                 .await
-                .unwrap();
+                .must();
             tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
-                    let frame = audio.recv().await.unwrap();
+                    let frame = audio.recv().await.must();
                     if frame.frame.samples.iter().any(|sample| sample.abs() > 100) {
                         break;
                     }
                 }
             })
             .await
-            .expect("caller must receive Alice audio after transfer");
+            .must();
             if outcome == "answer" {
                 let ended = session
                     .execute_command(
@@ -13007,7 +13073,7 @@ async fn blind_transfer_detaches_agent_before_independent_target_answers() {
             }
             remote.stop();
         }
-        session.bridge_mut().unwrap().close();
+        session.bridge_mut().must().close();
         for remote in remotes {
             remote.stop();
         }
@@ -13028,20 +13094,20 @@ async fn dynamic_hold_before_connected_command_keeps_answered_dialog_owned() {
         [(true, false), (true, true), (false, false), (false, true)]
     {
         let (server, _) = create_test_server().await;
-        let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let target_addr = target.local_addr().unwrap();
-        let local: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+        let target_addr = target.local_addr().must();
+        let local: std::net::SocketAddr = "127.0.0.1:0".parse().must();
         server
             .endpoint
             .inner
             .transport_layer
             .del_transport(&SipAddr {
                 r#type: Some(rsipstack::sip::Transport::Udp),
-                addr: "127.0.0.1:5060".try_into().unwrap(),
+                addr: "127.0.0.1:5060".try_into().must(),
             });
         let transport = UdpConnection::create_connection(local, None, None)
             .await
-            .unwrap();
+            .must();
         server
             .endpoint
             .inner
@@ -13049,7 +13115,7 @@ async fn dynamic_hold_before_connected_command_keeps_answered_dialog_owned() {
             .add_transport(transport.into());
         let endpoint = server.endpoint.inner.clone();
         let serving = tokio::spawn(async move {
-            endpoint.serve().await.unwrap();
+            endpoint.serve().await.must();
         });
         let request = create_test_request(Method::Invite, "bob", None, "rustpbx.com", None);
         let context = CallContext {
@@ -13089,16 +13155,16 @@ async fn dynamic_hold_before_connected_command_keeps_answered_dialog_owned() {
         let mut buffer = [0u8; 65536];
         let (size, pbx_addr) = timeout(Duration::from_secs(3), target.recv_from(&mut buffer))
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         let SipMessage::Request(invite) =
-            SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+            SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
         else {
             panic!("expected INVITE");
         };
         assert_eq!(invite.method, Method::Invite);
-        let call_id = invite.call_id_header().unwrap().value().to_string();
-        let local_to = invite.from_header().unwrap().value().to_string();
+        let call_id = invite.call_id_header().must().value().to_string();
+        let local_to = invite.from_header().must().value().to_string();
 
         // Leg removal is queued before the real SIP 200
         // causes the dial task to append LegConnected to the same channel.
@@ -13107,7 +13173,7 @@ async fn dynamic_hold_before_connected_command_keeps_answered_dialog_owned() {
                 leg_id: leg_id.clone(),
                 reason: None,
             })
-            .unwrap();
+            .must();
         let mut answer =
             server
                 .endpoint
@@ -13128,11 +13194,11 @@ async fn dynamic_hold_before_connected_command_keeps_answered_dialog_owned() {
         target
             .send_to(answer.to_string().as_bytes(), pbx_addr)
             .await
-            .unwrap();
+            .must();
         let queued = timeout(Duration::from_secs(3), async {
             let mut queued = Vec::new();
             loop {
-                let command = commands.recv().await.expect("dial task notification");
+                let command = commands.recv().await.must();
                 let answered = matches!(&command, CallCommand::LegConnected {
                     leg_id: id,
                     dialog_id: Some(command_call_id),
@@ -13145,15 +13211,15 @@ async fn dynamic_hold_before_connected_command_keeps_answered_dialog_owned() {
             }
         })
         .await
-        .expect("real 200 OK produces LegConnected");
+        .must();
         let removed_at = queued
             .iter()
             .position(|cmd| matches!(cmd, CallCommand::LegRemove { .. }))
-            .unwrap();
+            .must();
         let answered_at = queued
             .iter()
             .position(|cmd| matches!(cmd, CallCommand::LegConnected { .. }))
-            .unwrap();
+            .must();
         assert!(removed_at < answered_at);
         let dialogs = server.dialog_layer.get_client_dialog_by_call_id(&call_id);
         assert_eq!(dialogs.len(), 1);
@@ -13172,9 +13238,9 @@ async fn dynamic_hold_before_connected_command_keeps_answered_dialog_owned() {
         // separately queued LegConnected command reaches the session actor.
         timeout(Duration::from_secs(3), async {
             loop {
-                let (size, _) = target.recv_from(&mut buffer).await.unwrap();
+                let (size, _) = target.recv_from(&mut buffer).await.must();
                 if matches!(
-                    SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap(),
+                    SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must(),
                     SipMessage::Request(ref request) if request.method == Method::Ack
                 ) {
                     break;
@@ -13182,7 +13248,7 @@ async fn dynamic_hold_before_connected_command_keeps_answered_dialog_owned() {
             }
         })
         .await
-        .expect("dynamic leg receives ACK");
+        .must();
         let hold_sdp = String::from_utf8_lossy(&invite.body).replace("a=sendrecv", "a=inactive");
         let reinvite = format!(
             "INVITE sip:pbx@{pbx_addr} SIP/2.0\r\n\
@@ -13198,7 +13264,7 @@ async fn dynamic_hold_before_connected_command_keeps_answered_dialog_owned() {
             hold_sdp.len(),
             hold_sdp,
         );
-        let SipMessage::Request(reinvite) = SipMessage::try_from(reinvite.as_str()).unwrap() else {
+        let SipMessage::Request(reinvite) = SipMessage::try_from(reinvite.as_str()).must() else {
             panic!("expected hold re-INVITE request");
         };
         let (tx_handle, mut response_rx) = TransactionHandle::new();
@@ -13209,11 +13275,11 @@ async fn dynamic_hold_before_connected_command_keeps_answered_dialog_owned() {
                 tx_handle,
             ))
             .await
-            .unwrap();
+            .must();
         let response = timeout(Duration::from_secs(3), response_rx.recv())
             .await
-            .expect("immediate hold produces a final response")
-            .expect("response channel stays open");
+            .must()
+            .must();
         let rsipstack::dialog::dialog::TransactionCommand::Respond { status, body, .. } = response;
         assert_eq!(status, StatusCode::OK);
         assert!(
@@ -13263,9 +13329,9 @@ async fn dynamic_hold_before_connected_command_keeps_answered_dialog_owned() {
         };
         let bye = timeout(Duration::from_secs(3), async {
             loop {
-                let (size, _) = target.recv_from(&mut buffer).await.unwrap();
+                let (size, _) = target.recv_from(&mut buffer).await.must();
                 if let SipMessage::Request(request) =
-                    SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+                    SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
                 {
                     if request.method == Method::Bye {
                         return request;
@@ -13274,8 +13340,8 @@ async fn dynamic_hold_before_connected_command_keeps_answered_dialog_owned() {
             }
         })
         .await
-        .expect("target receives BYE over UDP for its late answer");
-        assert_eq!(bye.call_id_header().unwrap().value(), call_id);
+        .must();
+        assert_eq!(bye.call_id_header().must().value(), call_id);
         let response = server
             .endpoint
             .inner
@@ -13283,17 +13349,17 @@ async fn dynamic_hold_before_connected_command_keeps_answered_dialog_owned() {
         target
             .send_to(response.to_string().as_bytes(), pbx_addr)
             .await
-            .unwrap();
+            .must();
         cancel.cancel();
         if let Some(runner) = runner {
             timeout(Duration::from_secs(3), runner)
                 .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
+                .must()
+                .must()
+                .must();
         }
         server.endpoint.shutdown();
-        serving.await.unwrap();
+        serving.await.must();
     }
 }
 
@@ -13308,12 +13374,12 @@ fn rwi_manual_parallel_retry_and_leg_cleanup() {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .expect("rwi-manual runtime")
+                .must()
                 .block_on(rwi_manual_parallel_retry_and_leg_cleanup_body())
         })
-        .expect("spawn rwi-manual test thread")
+        .must()
         .join()
-        .expect("rwi-manual test body panicked");
+        .must();
 }
 
 async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
@@ -13347,23 +13413,23 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
             "rwi-manual".into(),
             crate::rwi::session::OwnershipMode::Control,
         )
-        .unwrap();
+        .must();
     }
     let (server, _) =
         create_test_server_with_rwi_gateway(ProxyConfig::default(), gateway.clone()).await;
-    let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let addr = target.local_addr().unwrap();
+    let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+    let addr = target.local_addr().must();
     server
         .endpoint
         .inner
         .transport_layer
         .del_transport(&SipAddr {
             r#type: Some(rsipstack::sip::Transport::Udp),
-            addr: "127.0.0.1:5060".try_into().unwrap(),
+            addr: "127.0.0.1:5060".try_into().must(),
         });
-    let transport = UdpConnection::create_connection("127.0.0.1:0".parse().unwrap(), None, None)
+    let transport = UdpConnection::create_connection("127.0.0.1:0".parse().must(), None, None)
         .await
-        .unwrap();
+        .must();
     server
         .endpoint
         .inner
@@ -13371,7 +13437,7 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
         .add_transport(transport.into());
     let endpoint = server.endpoint.inner.clone();
     let serving = tokio::spawn(async move {
-        endpoint.serve().await.unwrap();
+        endpoint.serve().await.must();
     });
     let request = create_test_request(Method::Invite, "bob", None, "rustpbx.com", None);
     let context = CallContext {
@@ -13401,17 +13467,17 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
         gateway,
         Arc::new(crate::call::runtime::ConferenceManager::new()),
     ));
-    let caller = LegInner::new("caller", &LegConfig::rtp_pcmu(), None).unwrap();
-    let caller_remote = LegInner::new("caller-remote", &LegConfig::rtp_pcmu(), None).unwrap();
-    let offer = caller_remote.create_offer().await.unwrap();
+    let caller = LegInner::new("caller", &LegConfig::rtp_pcmu(), None).must();
+    let caller_remote = LegInner::new("caller-remote", &LegConfig::rtp_pcmu(), None).must();
+    let offer = caller_remote.create_offer().await.must();
     let answer = caller
         .answer(&offer)
         .await
-        .unwrap();
+        .must();
     caller_remote
         .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
     caller.accept();
     caller_remote.accept();
     session
@@ -13440,13 +13506,13 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
             answer: None,
         } = timeout(Duration::from_secs(3), task)
             .await
-            .unwrap()
-            .unwrap()
-            .unwrap()
+            .must()
+            .must()
+            .must()
         else {
             panic!("expected leg ID in result");
         };
-        let command = commands.recv().await.unwrap();
+        let command = commands.recv().await.must();
         let leg_id = match &command {
             CallCommand::LegAdd {
                 leg_id: Some(id), ..
@@ -13457,10 +13523,10 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
         assert!(session.execute_command(command, None).await.success);
         let (size, pbx) = timeout(Duration::from_secs(3), target.recv_from(&mut buffer))
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         let SipMessage::Request(invite) =
-            SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+            SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
         else {
             panic!("INVITE");
         };
@@ -13476,12 +13542,12 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
         target
             .send_to(ringing.to_string().as_bytes(), pbx)
             .await
-            .unwrap();
+            .must();
         // Drain the ringing notification before requesting the next leg.
         let cmd = timeout(Duration::from_secs(3), commands.recv())
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         assert!(matches!(&cmd, CallCommand::LegRinging { leg_id: id } if id.as_str() == leg_id));
         session.execute_command(cmd, None).await;
         invites.push((leg_id, invite, pbx));
@@ -13499,11 +13565,11 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
     target
         .send_to(rejection.to_string().as_bytes(), rejected.2)
         .await
-        .unwrap();
+        .must();
     let failed = timeout(Duration::from_secs(3), commands.recv())
         .await
-        .unwrap()
-        .unwrap();
+        .must()
+        .must();
     assert!(
         matches!(&failed, CallCommand::LegFailed { leg_id, .. } if leg_id.as_str() == rejected.0)
     );
@@ -13513,11 +13579,11 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
 
     let mut answered_peers = Vec::new();
     for winner in [&invites[1], &invites[3]] {
-        let remote = LegInner::new("winner-remote", &LegConfig::rtp_pcmu(), None).unwrap();
+        let remote = LegInner::new("winner-remote", &LegConfig::rtp_pcmu(), None).must();
         let answer_sdp = remote
-            .answer(std::str::from_utf8(&winner.1.body).unwrap())
+            .answer(std::str::from_utf8(&winner.1.body).must())
             .await
-            .unwrap();
+            .must();
         remote.accept();
         let mut answer = server.endpoint.inner.make_response(
             &winner.1,
@@ -13537,11 +13603,11 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
         target
             .send_to(answer.to_string().as_bytes(), winner.2)
             .await
-            .unwrap();
+            .must();
         let connected = timeout(Duration::from_secs(3), commands.recv())
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         assert!(matches!(&connected, CallCommand::LegConnected { .. }));
         assert!(session.execute_command(connected, None).await.success);
         assert!(!session.bridge.active, "answered peer must remain isolated");
@@ -13564,19 +13630,19 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
     ] {
         let processor = processor.clone();
         let task = tokio::spawn(async move { processor.process_command(payload).await });
-        task.await.unwrap().unwrap();
+        task.await.must().must();
         let cmd = timeout(Duration::from_secs(3), commands.recv())
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         assert!(session.execute_command(cmd, None).await.success);
     }
     assert!(caller.egress_is_relay());
     let cancel_request = timeout(Duration::from_secs(3), async {
         loop {
-            let (size, _) = target.recv_from(&mut buffer).await.unwrap();
+            let (size, _) = target.recv_from(&mut buffer).await.must();
             if let SipMessage::Request(req) =
-                SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+                SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
             {
                 if req.method == Method::Cancel {
                     break req;
@@ -13585,10 +13651,10 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
         }
     })
     .await
-    .expect("ringing loser receives CANCEL");
+    .must();
     assert_eq!(
-        cancel_request.call_id_header().unwrap(),
-        invites[2].1.call_id_header().unwrap()
+        cancel_request.call_id_header().must(),
+        invites[2].1.call_id_header().must()
     );
     let ok = server
         .endpoint
@@ -13597,7 +13663,7 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
     target
         .send_to(ok.to_string().as_bytes(), invites[2].2)
         .await
-        .unwrap();
+        .must();
     let terminated =
         server
             .endpoint
@@ -13606,7 +13672,7 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
     target
         .send_to(terminated.to_string().as_bytes(), invites[2].2)
         .await
-        .unwrap();
+        .must();
 
     // Explicit unbridge must persist through later media updates.
 
@@ -13637,9 +13703,9 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
     assert!(result.success);
     let bye = timeout(Duration::from_secs(3), async {
         loop {
-            let (size, _) = target.recv_from(&mut buffer).await.unwrap();
+            let (size, _) = target.recv_from(&mut buffer).await.must();
             if let SipMessage::Request(req) =
-                SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+                SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
             {
                 if req.method == Method::Bye {
                     break req;
@@ -13648,10 +13714,10 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
         }
     })
     .await
-    .expect("answered leg receives BYE");
+    .must();
     assert_eq!(
-        bye.call_id_header().unwrap(),
-        invites[3].1.call_id_header().unwrap()
+        bye.call_id_header().must(),
+        invites[3].1.call_id_header().must()
     );
     let ok = server
         .endpoint
@@ -13660,10 +13726,10 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
     target
         .send_to(ok.to_string().as_bytes(), winner.2)
         .await
-        .unwrap();
+        .must();
     assert!(!cancel.is_cancelled());
     assert_eq!(
-        session.legs.get(&LegId::from("caller")).unwrap().state,
+        session.legs.get(&LegId::from("caller")).must().state,
         LegState::Connected
     );
 
@@ -13694,9 +13760,9 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
     assert!(session.legs.contains_key(&LegId::from("retry")));
     let retry_invite = timeout(Duration::from_secs(3), async {
         loop {
-            let (size, _) = target.recv_from(&mut buffer).await.unwrap();
+            let (size, _) = target.recv_from(&mut buffer).await.must();
             if let SipMessage::Request(req) =
-                SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+                SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
             {
                 if req.method == Method::Invite {
                     break req;
@@ -13705,10 +13771,10 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
         }
     })
     .await
-    .unwrap();
+    .must();
     assert_ne!(
-        retry_invite.call_id_header().unwrap(),
-        rejected.1.call_id_header().unwrap()
+        retry_invite.call_id_header().must(),
+        rejected.1.call_id_header().must()
     );
     assert!(session.legs.contains_key(&LegId::new(&winner.0)));
     // Setup failure after enqueue must be observable through the same event channel.
@@ -13746,7 +13812,7 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
         && e["sip_status"] == 486));
     assert!(leg_events.iter().any(|e| e["leg_id"] == "setup-failure"
         && e["event_type"] == "call_hangup"
-        && e["reason"].as_str().unwrap().contains("No command sender")));
+        && e["reason"].as_str().must().contains("No command sender")));
     // Per-leg miss hangup: an explicit removal of a never-connected leg now
     // emits its own hangup with the generic cancel reason (the RWI
     // `leg_remove` API passes no reason).
@@ -13790,7 +13856,7 @@ async fn rwi_manual_parallel_retry_and_leg_cleanup_body() {
         peer.stop();
     }
     server.endpoint.shutdown();
-    serving.await.unwrap();
+    serving.await.must();
 }
 
 #[test]
@@ -13802,12 +13868,12 @@ fn rwi_leg_add_offer_answers_webrtc_and_bridges_to_caller() {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .expect("rwi-offer runtime")
+                .must()
                 .block_on(rwi_leg_add_offer_body())
         })
-        .expect("spawn rwi-offer test thread")
+        .must()
         .join()
-        .expect("rwi-offer test body panicked");
+        .must();
 }
 
 async fn rwi_leg_add_offer_body() {
@@ -13856,14 +13922,14 @@ async fn rwi_leg_add_offer_body() {
     ));
 
     // A connected PCMU caller, as a carrier leg would be.
-    let caller = LegInner::new("caller", &LegConfig::rtp_pcmu(), None).unwrap();
-    let caller_remote = LegInner::new("caller-remote", &LegConfig::rtp_pcmu(), None).unwrap();
-    let offer = caller_remote.create_offer().await.unwrap();
-    let answer = caller.answer(&offer).await.unwrap();
+    let caller = LegInner::new("caller", &LegConfig::rtp_pcmu(), None).must();
+    let caller_remote = LegInner::new("caller-remote", &LegConfig::rtp_pcmu(), None).must();
+    let offer = caller_remote.create_offer().await.must();
+    let answer = caller.answer(&offer).await.must();
     caller_remote
         .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
     caller.accept();
     caller_remote.accept();
     session
@@ -13896,8 +13962,8 @@ async fn rwi_leg_add_offer_body() {
         },
         None,
     )
-    .unwrap();
-    let client_offer = client.create_offer().await.unwrap();
+    .must();
+    let client_offer = client.create_offer().await.must();
 
     // A target and an offer are exclusive.
     let both = processor
@@ -13927,8 +13993,8 @@ async fn rwi_leg_add_offer_body() {
     // The processor waits for the session to answer the offer.
     let command = timeout(Duration::from_secs(3), commands.recv())
         .await
-        .unwrap()
-        .unwrap();
+        .must()
+        .must();
     assert!(
         matches!(&command, CallCommand::LegAddOffer { leg_id: Some(id), .. } if id.as_str() == "agent")
     );
@@ -13938,9 +14004,9 @@ async fn rwi_leg_add_offer_body() {
         answer: Some(answer),
     } = timeout(Duration::from_secs(10), task)
         .await
-        .unwrap()
-        .unwrap()
-        .unwrap()
+        .must()
+        .must()
+        .must()
     else {
         panic!("expected leg ID and answer in result");
     };
@@ -13952,7 +14018,7 @@ async fn rwi_leg_add_offer_body() {
     let audio = answer
         .lines()
         .find(|line| line.starts_with("m=audio"))
-        .expect("audio m-line");
+        .must();
     assert!(audio.contains("UDP/TLS/RTP/SAVPF"), "{audio}");
     assert_eq!(
         audio.split_whitespace().nth(3),
@@ -13963,7 +14029,7 @@ async fn rwi_leg_add_offer_body() {
     client
         .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
 
     let agent = LegId::from("agent");
     assert_eq!(
@@ -13991,7 +14057,7 @@ async fn rwi_leg_add_offer_body() {
         )
         .await;
     assert!(!duplicate.success);
-    assert!(refused.await.unwrap().is_err());
+    assert!(refused.await.must().is_err());
 
     let bridged = session
         .execute_command(
@@ -14034,12 +14100,12 @@ fn added_legs_require_explicit_bridge_and_allow_removed_ids() {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .expect("added-legs runtime")
+                .must()
                 .block_on(added_legs_require_explicit_bridge_and_allow_removed_ids_body())
         })
-        .expect("spawn added-legs test thread")
+        .must()
         .join()
-        .expect("added-legs test body panicked");
+        .must();
 }
 
 async fn added_legs_require_explicit_bridge_and_allow_removed_ids_body() {
@@ -14067,18 +14133,18 @@ async fn added_legs_require_explicit_bridge_and_allow_removed_ids_body() {
                 let leg = crate::call::domain::Leg::new(LegId::from(name));
                 session.legs.insert(LegId::from(name), leg);
             }
-            let peer = LegInner::new(name, &LegConfig::rtp_pcmu(), None).unwrap();
+            let peer = LegInner::new(name, &LegConfig::rtp_pcmu(), None).must();
             let remote =
-                LegInner::new(format!("remote-{name}"), &LegConfig::rtp_pcmu(), None).unwrap();
-            let offer = remote.create_offer().await.unwrap();
+                LegInner::new(format!("remote-{name}"), &LegConfig::rtp_pcmu(), None).must();
+            let offer = remote.create_offer().await.must();
             let answer = peer
                 .answer(&offer)
                 .await
-                .unwrap();
+                .must();
             remote
                 .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
                 .await
-                .unwrap();
+                .must();
             peer.accept();
             remote.accept();
             session.legs.set_media_leg(&LegId::from(name), peer);
@@ -14097,7 +14163,7 @@ async fn added_legs_require_explicit_bridge_and_allow_removed_ids_body() {
         assert!(
             !session
                 .media_leg(&LegId::from("caller"))
-                .unwrap()
+                .must()
                 .egress_is_relay()
         );
         assert!(
@@ -14106,18 +14172,18 @@ async fn added_legs_require_explicit_bridge_and_allow_removed_ids_body() {
                 .await
         );
         assert!(session.bridge.active);
-        session.handle_mute_track("caller".into()).await.unwrap();
+        session.handle_mute_track("caller".into()).await.must();
         assert!(
             !session
                 .media_leg(&LegId::from("caller"))
-                .unwrap()
+                .must()
                 .egress_is_relay()
         );
-        session.handle_unmute_track("caller".into()).await.unwrap();
+        session.handle_unmute_track("caller".into()).await.must();
         assert!(
             session
                 .media_leg(&LegId::from("caller"))
-                .unwrap()
+                .must()
                 .egress_is_relay()
         );
 
@@ -14133,11 +14199,11 @@ async fn added_legs_require_explicit_bridge_and_allow_removed_ids_body() {
                     }),
                 )
                 .await
-                .unwrap();
+                .must();
             assert!(
                 !session
                     .media_leg(&LegId::from("caller"))
-                    .unwrap()
+                    .must()
                     .egress_is_relay()
             );
             if unbridge_during_playback {
@@ -14150,12 +14216,12 @@ async fn added_legs_require_explicit_bridge_and_allow_removed_ids_body() {
                     )
                     .await;
             } else {
-                session.handle_stop_playback(None).await.unwrap();
+                session.handle_stop_playback(None).await.must();
             }
             // Process the real playback completion's restore command.
             tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
-                    let command = commands.recv().await.unwrap();
+                    let command = commands.recv().await.must();
                     let restored = matches!(command, CallCommand::ResumeMedia);
                     session.execute_command(command, None).await;
                     if restored {
@@ -14164,19 +14230,19 @@ async fn added_legs_require_explicit_bridge_and_allow_removed_ids_body() {
                 }
             })
             .await
-            .expect("playback must request media restoration");
+            .must();
             assert_eq!(session.bridge.active, !unbridge_during_playback);
             for name in ["caller", "target"] {
                 assert_eq!(
                     session
                         .media_leg(&LegId::from(name))
-                        .unwrap()
+                        .must()
                         .egress_is_relay(),
                     !unbridge_during_playback
                 );
             }
         }
-        session.handle_unmute_track("caller".into()).await.unwrap();
+        session.handle_unmute_track("caller".into()).await.must();
         assert!(
             !session.bridge.active,
             "unmute must not invent a pair after explicit unbridge"
@@ -14245,7 +14311,7 @@ async fn added_legs_require_explicit_bridge_and_allow_removed_ids_body() {
                 session
                     .legs
                     .get(&LegId::from("reused"))
-                    .unwrap()
+                    .must()
                     .endpoint
                     .as_deref(),
                 Some(target)
@@ -14280,7 +14346,7 @@ async fn added_legs_require_explicit_bridge_and_allow_removed_ids_body() {
             .await;
         let result = response;
         assert!(!result.success);
-        assert!(result.message.unwrap().contains("No command sender"));
+        assert!(result.message.must().contains("No command sender"));
         session.cmd_tx = saved_sender;
         assert!(!session.legs.contains_key(&LegId::from("bad-target")));
         assert!(session.legs.contains_key(&LegId::from("caller")));
@@ -14336,14 +14402,14 @@ async fn rwi_route_app_waits_and_announces_to_configured_context() {
             &context,
         )
         .await
-        .unwrap()
-        .unwrap();
+        .must()
+        .must();
     let mut stack = MockCallStack::run_with_context(app, context);
     let event = tokio::time::timeout(Duration::from_secs(2), events_rx.recv())
         .await
-        .unwrap()
-        .unwrap();
-    let event = serde_json::to_value(event).unwrap();
+        .must()
+        .must();
+    let event = serde_json::to_value(event).must();
     assert_eq!(event["event_type"], "call_created");
     assert_eq!(event["call_id"], "test-session");
     assert_eq!(event["context"], "test-router");
@@ -14376,7 +14442,7 @@ async fn unpaired_leg_confirmation_and_bye_preserve_selected_pair() {
     let dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .unwrap();
+        .must();
     let context = CallContext {
         session_id: "refer-source-guard".into(),
         dialplan: Arc::new(Dialplan::new(
@@ -14423,8 +14489,8 @@ async fn unpaired_leg_confirmation_and_bye_preserve_selected_pair() {
             rsipstack::sip::Response::default(),
         ))
         .await
-        .unwrap();
-    assert_eq!(session.legs.get(&b).unwrap().state, LegState::Connected);
+        .must();
+    assert_eq!(session.legs.get(&b).must().state, LegState::Connected);
 
     // A confirmation must preserve B's negotiated hold, and even stale
     // connected-dialog metadata must not override the selected A-C pair.
@@ -14436,8 +14502,8 @@ async fn unpaired_leg_confirmation_and_bye_preserve_selected_pair() {
             rsipstack::sip::Response::default(),
         ))
         .await
-        .unwrap();
-    assert_eq!(session.legs.get(&b).unwrap().state, LegState::Hold);
+        .must();
+    assert_eq!(session.legs.get(&b).must().state, LegState::Hold);
     assert!(session.callee_dialogs.contains_key(&b_dialog));
 
     session
@@ -14446,7 +14512,7 @@ async fn unpaired_leg_confirmation_and_bye_preserve_selected_pair() {
             TerminatedReason::UasBye,
         ))
         .await
-        .unwrap();
+        .must();
     assert!(!session.legs.contains_key(&b));
     assert!(!session.callee_dialogs.contains_key(&b_dialog));
     assert!(session.legs.contains_key(&c));
@@ -14478,7 +14544,7 @@ async fn dynamic_leg_rejects_known_unregistered_user_before_dialing() {
             ..Default::default()
         })
         .await
-        .unwrap();
+        .must();
     let target = LegId::from("offline-target");
     let error = session
         .handle_add_leg_inner(
@@ -14493,7 +14559,7 @@ async fn dynamic_leg_rejects_known_unregistered_user_before_dialing() {
     assert_eq!(
         error
             .downcast_ref::<transfer::BlindTransferDialError>()
-            .unwrap()
+            .must()
             .code,
         480
     );
@@ -14519,8 +14585,8 @@ async fn removing_terminated_leg_does_not_schedule_bye() {
     );
     let dialplan = Dialplan::new("ended-leg".into(), request, DialDirection::Inbound);
     let (mut session, _handle, _commands) = build_session_with_cmd_rx(dialplan).await;
-    let dialog = session.caller_dialog.as_ref().unwrap().clone();
-    dialog.reject(Some(StatusCode::Decline), None).unwrap();
+    let dialog = session.caller_dialog.as_ref().must().clone();
+    dialog.reject(Some(StatusCode::Decline), None).must();
     assert!(dialog.state().is_terminated());
     let leg_id = LegId::from("ended-agent");
     let mut leg = crate::call::domain::Leg::new(leg_id.clone());
@@ -14534,7 +14600,7 @@ async fn removing_terminated_leg_does_not_schedule_bye() {
     session
         .handle_remove_leg(leg_id.clone(), None)
         .await
-        .unwrap();
+        .must();
 
     assert!(!session.legs.contains_key(&leg_id));
     assert!(!session.pending_hangup.contains(&dialog.id()));
@@ -14557,9 +14623,9 @@ async fn agent_consultation_uses_active_call_without_headers() {
                 2,
             )
             .await
-            .unwrap();
+            .must();
     }
-    Arc::get_mut(&mut server).unwrap().agent_registry = Some(agents.clone());
+    Arc::get_mut(&mut server).must().agent_registry = Some(agents.clone());
     let mut sessions = Vec::new();
     for (id, target, busy, authenticated, expected) in [
         ("parent", "1003", false, true, false),
@@ -14589,7 +14655,7 @@ async fn agent_consultation_uses_active_call_without_headers() {
                 },
             )
             .await
-            .unwrap();
+            .must();
         let request = create_test_request(
             rsipstack::sip::Method::Invite,
             "bob",
@@ -14660,7 +14726,7 @@ async fn agent_consultation_uses_active_call_without_headers() {
             session
                 .legs
                 .get(&LegId::from("caller"))
-                .unwrap()
+                .must()
                 .agent_id
                 .as_deref(),
             (expected || marked_consult).then_some("bob"),
@@ -14682,13 +14748,13 @@ async fn agent_consultation_uses_active_call_without_headers() {
             session.meta.transferred = true;
             let departure = session
                 .transferred_agent_context(&LegId::from("old-b"))
-                .unwrap();
+                .must();
             assert_eq!(
                 departure
                     .extensions
                     .read()
                     .get::<HashMap<String, String>>()
-                    .unwrap()
+                    .must()
                     .get("resolved_agent_id")
                     .map(String::as_str),
                 Some("bob")
@@ -14701,7 +14767,7 @@ async fn agent_consultation_uses_active_call_without_headers() {
                 session
                     .legs
                     .get(&LegId::from("callee"))
-                    .unwrap()
+                    .must()
                     .agent_id
                     .as_deref(),
                 Some("charlie")
@@ -14740,8 +14806,8 @@ async fn caller_leg_not_agent_for_non_agent_extension() {
             2,
         )
         .await
-        .unwrap();
-    Arc::get_mut(&mut server).unwrap().agent_registry = Some(agents.clone());
+        .must();
+    Arc::get_mut(&mut server).must().agent_registry = Some(agents.clone());
 
     for (name, caller, callee, expect_agent) in [
         ("ext-outbound", "1002", "13800000000", false), // ordinary extension → external number
@@ -14779,7 +14845,7 @@ async fn caller_leg_not_agent_for_non_agent_extension() {
 
         session.stamp_caller_agent_identity().await;
 
-        let caller_leg = session.legs.get(&LegId::from("caller")).unwrap();
+        let caller_leg = session.legs.get(&LegId::from("caller")).must();
         assert_eq!(caller_leg.agent_id.is_some(), expect_agent, "{name}");
         assert_eq!(
             caller_leg.leg_role(),
@@ -14812,8 +14878,8 @@ async fn answered_agent_outbound_attributes_only_the_agent_leg() {
             1,
         )
         .await
-        .unwrap();
-    Arc::get_mut(&mut server).unwrap().agent_registry = Some(registry);
+        .must();
+    Arc::get_mut(&mut server).must().agent_registry = Some(registry);
     let request = create_test_request(
         rsipstack::sip::Method::Invite,
         "agent-1",
@@ -14850,7 +14916,7 @@ async fn answered_agent_outbound_attributes_only_the_agent_leg() {
     session.callee_dialogs.insert(dialog.clone(), ());
     session.meta.connected_callee_dialog_id = Some(dialog);
 
-    session.accept_call(Some(target.into()), None).await.unwrap();
+    session.accept_call(Some(target.into()), None).await.must();
     session.update_leg_state(&callee, LegState::Connected);
     session.update_leg_state(&LegId::from("caller"), LegState::Connected);
     let mut agent_answers = Vec::new();
@@ -14914,7 +14980,7 @@ async fn sip_consult_switch_events_follow_only_b_reinvite_transitions() {
     session
         .legs
         .get_mut(&LegId::from("caller"))
-        .unwrap()
+        .must()
         .agent_id = Some("bob".into());
     session.extensions.write().insert(HashMap::from([(
         "resolved_agent_id".to_string(),
@@ -15035,7 +15101,7 @@ async fn sip_consult_switch_events_follow_only_b_reinvite_transitions() {
         ),
     ] {
         session.meta.answer_time = (scenario != "unanswered").then(Instant::now);
-        session.legs.get_mut(&LegId::from("callee")).unwrap().state = if scenario == "early_media" {
+        session.legs.get_mut(&LegId::from("callee")).must().state = if scenario == "early_media" {
             LegState::EarlyMedia
         } else {
             LegState::Connected
@@ -15057,7 +15123,7 @@ async fn sip_consult_switch_events_follow_only_b_reinvite_transitions() {
         } else {
             "callee"
         });
-        session.legs.get_mut(&leg).unwrap().state = prev;
+        session.legs.get_mut(&leg).must().state = prev;
         while events.try_recv().is_ok() {}
         let next = if direction == "sendonly" {
             LegState::Hold
@@ -15072,7 +15138,7 @@ async fn sip_consult_switch_events_follow_only_b_reinvite_transitions() {
             let sdp = format!(
                 "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 23456 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na={direction}\r\n"
             );
-            let offer = rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, &sdp).unwrap();
+            let offer = rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, &sdp).must();
             session
                 .apply_reinvite_hold_transition(side, &leg, &offer, &[])
                 .await;
@@ -15128,7 +15194,7 @@ async fn caller_dialog_confirmation_preserves_negotiated_hold() {
     let dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .unwrap();
+        .must();
     let context = CallContext {
         session_id: "caller-confirm-hold".into(),
         dialplan: Arc::new(Dialplan::new(
@@ -15157,7 +15223,7 @@ async fn caller_dialog_confirmation_preserves_negotiated_hold() {
     // has already run for the client's inactive/sendonly offer).
     session.update_leg_state(&LegId::from("caller"), LegState::Hold);
     assert_eq!(
-        session.legs.get(&LegId::from("caller")).unwrap().state,
+        session.legs.get(&LegId::from("caller")).must().state,
         LegState::Hold
     );
 
@@ -15167,10 +15233,10 @@ async fn caller_dialog_confirmation_preserves_negotiated_hold() {
         session.caller_dialog_id(),
         rsipstack::sip::Response::default(),
     );
-    session.handle_dialog_state(confirmed).await.unwrap();
+    session.handle_dialog_state(confirmed).await.must();
 
     assert_eq!(
-        session.legs.get(&LegId::from("caller")).unwrap().state,
+        session.legs.get(&LegId::from("caller")).must().state,
         LegState::Hold,
         "caller Confirmed must not undo negotiated hold (mirrors the callee-side guard)"
     );
@@ -15198,7 +15264,7 @@ async fn caller_confirmation_does_not_rearm_rtp_watchdog_while_held() {
     let dialog = server
         .dialog_layer
         .get_or_create_server_invite(&tx, state_tx, None, None)
-        .unwrap();
+        .must();
     let context = CallContext {
         session_id: "caller-confirm-watchdog".into(),
         dialplan: Arc::new(Dialplan::new(
@@ -15225,7 +15291,7 @@ async fn caller_confirmation_does_not_rearm_rtp_watchdog_while_held() {
 
     // Wire a real media peer for the caller leg, as an answered call has.
     let cfg = LegConfig::rtp_pcmu();
-    let peer = LegInner::new("caller", &cfg, None).unwrap();
+    let peer = LegInner::new("caller", &cfg, None).must();
     session
         .legs
         .set_media_leg(&LegId::from("caller"), peer.clone());
@@ -15235,7 +15301,7 @@ async fn caller_confirmation_does_not_rearm_rtp_watchdog_while_held() {
     assert!(
         session
             .media_leg(&LegId::from("caller"))
-            .unwrap()
+            .must()
             .rtp_timeout_state()
             .active
             .load(std::sync::atomic::Ordering::SeqCst),
@@ -15247,7 +15313,7 @@ async fn caller_confirmation_does_not_rearm_rtp_watchdog_while_held() {
     assert!(
         !session
             .media_leg(&LegId::from("caller"))
-            .unwrap()
+            .must()
             .rtp_timeout_state()
             .active
             .load(std::sync::atomic::Ordering::SeqCst),
@@ -15259,12 +15325,12 @@ async fn caller_confirmation_does_not_rearm_rtp_watchdog_while_held() {
         session.caller_dialog_id(),
         rsipstack::sip::Response::default(),
     );
-    session.handle_dialog_state(confirmed).await.unwrap();
+    session.handle_dialog_state(confirmed).await.must();
 
     assert!(
         !session
             .media_leg(&LegId::from("caller"))
-            .unwrap()
+            .must()
             .rtp_timeout_state()
             .active
             .load(std::sync::atomic::Ordering::SeqCst),
@@ -15284,7 +15350,7 @@ async fn queue_agent_answer_restores_held_caller_media() {
 
     let target = "sip:agent@example.com";
     let location = Location {
-        aor: target.parse().unwrap(),
+        aor: target.parse().must(),
         ..Default::default()
     };
     let config = QueueConfig {
@@ -15303,7 +15369,7 @@ async fn queue_agent_answer_restores_held_caller_media() {
         match stack
             .next_cmd(2000)
             .await
-            .expect("queue must dial an agent")
+            .must()
         {
             CallCommand::LegAdd {
                 leg_id: Some(id), ..
@@ -15329,17 +15395,17 @@ async fn queue_agent_answer_restores_held_caller_media() {
         .insert(agent.clone(), crate::call::domain::Leg::new(agent.clone()));
     let mut remotes = Vec::new();
     for id in [LegId::from("caller"), agent.clone()] {
-        let local = LegInner::new(id.as_str(), &LegConfig::rtp_pcmu(), None).unwrap();
-        let remote = LegInner::new(format!("remote-{id}"), &LegConfig::rtp_pcmu(), None).unwrap();
-        let offer = remote.create_offer().await.unwrap();
+        let local = LegInner::new(id.as_str(), &LegConfig::rtp_pcmu(), None).must();
+        let remote = LegInner::new(format!("remote-{id}"), &LegConfig::rtp_pcmu(), None).must();
+        let offer = remote.create_offer().await.must();
         let answer = local
             .answer(&offer)
             .await
-            .unwrap();
+            .must();
         remote
             .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
             .await
-            .unwrap();
+            .must();
         local.accept();
         remote.accept();
         session.legs.set_media_leg(&id, local);
@@ -15365,18 +15431,18 @@ async fn queue_agent_answer_restores_held_caller_media() {
             assert!(result.success, "{:?}", result.message);
         }
     }
-    stack.join().await.unwrap();
+    stack.join().await.must();
     assert_eq!(
-        session.legs.get(&LegId::from("caller")).unwrap().state,
+        session.legs.get(&LegId::from("caller")).must().state,
         LegState::Connected
     );
     assert!(
-        session.bridge().unwrap().is_bridged(),
+        session.bridge().must().is_bridged(),
         "queue handoff must resume live media"
     );
     for id in [LegId::from("caller"), agent] {
         assert!(
-            session.media_leg(&id).unwrap().egress_is_relay(),
+            session.media_leg(&id).must().egress_is_relay(),
             "{id} must forward live audio"
         );
     }
@@ -15423,34 +15489,34 @@ async fn own_side_unhold_restores_media_path_when_bridge_down() {
     // Wire negotiated media for caller + agent legs (same recipe as the
     // added-media bridge test above: remote peer offers, local leg answers).
     let cfg = LegConfig::rtp_pcmu();
-    let remote_caller = LegInner::new("remote-caller", &cfg, None).unwrap();
-    let caller_peer = LegInner::new("caller", &cfg, None).unwrap();
-    let caller_offer = remote_caller.create_offer().await.unwrap();
+    let remote_caller = LegInner::new("remote-caller", &cfg, None).must();
+    let caller_peer = LegInner::new("caller", &cfg, None).must();
+    let caller_offer = remote_caller.create_offer().await.must();
     let caller_answer = caller_peer
         .answer(&caller_offer)
         .await
-        .unwrap();
+        .must();
     remote_caller
         .apply_remote_sdp(&caller_answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
     session
         .legs
         .set_media_leg(&LegId::from("caller"), caller_peer.clone());
-    session.media_leg(&LegId::from("caller")).unwrap().accept();
+    session.media_leg(&LegId::from("caller")).must().accept();
     session.update_leg_state(&LegId::from("caller"), LegState::Connected);
 
-    let remote_agent = LegInner::new("remote-agent", &cfg, None).unwrap();
-    let agent_peer = LegInner::new("agent", &cfg, None).unwrap();
-    let agent_offer = remote_agent.create_offer().await.unwrap();
+    let remote_agent = LegInner::new("remote-agent", &cfg, None).must();
+    let agent_peer = LegInner::new("agent", &cfg, None).must();
+    let agent_offer = remote_agent.create_offer().await.must();
     let agent_answer = agent_peer
         .answer(&agent_offer)
         .await
-        .unwrap();
+        .must();
     remote_agent
         .apply_remote_sdp(&agent_answer, rustrtc::SdpType::Answer)
         .await
-        .unwrap();
+        .must();
     session.legs.insert(
         LegId::from("agent"),
         crate::call::domain::Leg::new(LegId::from("agent")),
@@ -15458,7 +15524,7 @@ async fn own_side_unhold_restores_media_path_when_bridge_down() {
     session
         .legs
         .set_media_leg(&LegId::from("agent"), agent_peer.clone());
-    session.media_leg(&LegId::from("agent")).unwrap().accept();
+    session.media_leg(&LegId::from("agent")).must().accept();
     session.update_leg_state(&LegId::from("agent"), LegState::Connected);
 
     // Logical pair selected (queue handoff bridged caller+agent once).
@@ -15479,10 +15545,10 @@ async fn own_side_unhold_restores_media_path_when_bridge_down() {
         "precondition: bridge established"
     );
     if let Some(mb) = session.bridge_mut() {
-        mb.unbridge().await.unwrap();
+        mb.unbridge().await.must();
     }
     assert!(
-        !session.bridge().unwrap().is_bridged(),
+        !session.bridge().must().is_bridged(),
         "precondition: media bridge torn down (held)"
     );
 
@@ -15492,18 +15558,18 @@ async fn own_side_unhold_restores_media_path_when_bridge_down() {
     // Client retrieves: sendrecv re-INVITE offer arrives on the caller dialog.
     let sdp = "v=0\r\no=- 9 9 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n\
                m=audio 23456 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n";
-    let offer = rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, sdp).unwrap();
+    let offer = rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, sdp).must();
     session
         .apply_reinvite_hold_transition(DialogSide::Caller, &LegId::from("caller"), &offer, &[])
         .await;
 
     assert_eq!(
-        session.legs.get(&LegId::from("caller")).unwrap().state,
+        session.legs.get(&LegId::from("caller")).must().state,
         LegState::Connected,
         "own-side unhold must leave the leg Connected"
     );
     assert!(
-        session.bridge().unwrap().is_bridged(),
+        session.bridge().must().is_bridged(),
         "own-side unhold with a bridged pair must restore the media path (stop hold music)"
     );
 }
@@ -15519,7 +15585,7 @@ async fn test_leg_agent_id_uses_the_legs_own_agent() {
     let request = create_test_request(rsipstack::sip::Method::Invite, "caller", None, "rustpbx.com", None);
     let (tx, _) = create_transaction(request.clone()).await;
     let (state_tx, _state_rx) = mpsc::unbounded_channel();
-    let dialog = server.dialog_layer.get_or_create_server_invite(&tx, state_tx, None, None).unwrap();
+    let dialog = server.dialog_layer.get_or_create_server_invite(&tx, state_tx, None, None).must();
     let context = CallContext {
         session_id: "parallel-agents".into(),
         dialplan: Arc::new(Dialplan::new("parallel-agents".into(), request, DialDirection::Inbound)),
@@ -15694,11 +15760,11 @@ async fn app_reanswer_preserves_answered_metrics() {
         session
             .accept_call(callee, Some(String::new()))
             .await
-            .unwrap();
+            .must();
         session.cleanup().await;
         let hangups = drain_call_hangups(&mut events);
         assert_eq!(hangups.len(), 1);
-        let duration = hangups[0]["duration_secs"].as_u64().unwrap();
+        let duration = hangups[0]["duration_secs"].as_u64().must();
         assert!(
             (expected_secs..expected_secs + 2).contains(&duration),
             "previous_answer={previous_answer}: expected {expected_secs}s, got {duration}s"
@@ -15804,7 +15870,7 @@ async fn direct_outbound_customer_bye_reports_callee_on_every_surface() {
     while events.try_recv().is_ok() {}
     session.cleanup().await;
     let hangups = drain_call_hangups(&mut events);
-    let session_event = hangups.last().expect("session-scoped call_hangup");
+    let session_event = hangups.last().must();
     assert_eq!(
         session_event["hangup_by"], "callee",
         "RWI call_hangup must report the customer hangup: {session_event}"
@@ -15859,7 +15925,7 @@ async fn direct_outbound_seat_bye_reports_agent_on_every_surface() {
     session.cleanup().await;
     let hangups = drain_call_hangups(&mut events);
     assert_eq!(
-        hangups.last().expect("session call_hangup")["hangup_by"],
+        hangups.last().must()["hangup_by"],
         "agent"
     );
 }
@@ -15891,7 +15957,7 @@ async fn agent_callee_bye_stays_agent_on_every_surface() {
     while events.try_recv().is_ok() {}
     session.cleanup().await;
     let hangups = drain_call_hangups(&mut events);
-    let session_event = hangups.last().expect("session call_hangup");
+    let session_event = hangups.last().must();
     assert_eq!(session_event["hangup_by"], "agent");
 }
 
@@ -15952,9 +16018,9 @@ async fn failed_agent_outbound_teardown_reports_agent_caller_leg() {
             1,
         )
         .await
-        .unwrap();
+        .must();
     Arc::get_mut(&mut server)
-        .expect("test server uniquely held")
+        .must()
         .agent_registry = Some(registry);
 
     let request = create_test_request(
@@ -15993,7 +16059,7 @@ async fn failed_agent_outbound_teardown_reports_agent_caller_leg() {
         session
             .legs
             .get(&LegId::from("caller"))
-            .unwrap()
+            .must()
             .agent_id
             .as_deref(),
         Some("agent-1"),
@@ -16040,7 +16106,7 @@ async fn failed_non_agent_outbound_stays_single_session_hangup() {
         session
             .legs
             .get(&LegId::from("caller"))
-            .unwrap()
+            .must()
             .agent_id
             .is_none(),
         "an unregistered caller must not be agent-attributed"
@@ -16128,8 +16194,8 @@ async fn child_leg_role_marker_parsed_only_from_trusted_peer() {
     )
     .await;
     std::sync::Arc::get_mut(&mut server)
-        .unwrap()
-        .cluster_peer_ips = vec!["192.0.2.10".parse().unwrap()];
+        .must()
+        .cluster_peer_ips = vec!["192.0.2.10".parse().must()];
 
     for (i, (leg, peer, expected_role)) in [
         (Some("agent"), Some("192.0.2.10:5060"), Some("agent")),
@@ -16164,7 +16230,7 @@ async fn child_leg_role_marker_parsed_only_from_trusted_peer() {
         let server_dialog = server
             .dialog_layer
             .get_or_create_server_invite(&tx, state_tx, None, None)
-            .expect("server dialog");
+            .must();
         let cookie = TransactionCookie::default();
         if let Some(peer) = peer {
             cookie.insert_extension(crate::call::CallerPeerContext(peer.to_string()));
@@ -16214,13 +16280,13 @@ async fn child_leg_role_marker_parsed_only_from_trusted_peer() {
                     rsipstack::sip::Response::default(),
                 ))
                 .await
-                .unwrap();
+                .must();
             for direction in ["sendonly", "sendrecv"] {
                 let sdp = format!(
                     "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 23456 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na={direction}\r\n"
                 );
                 let offer =
-                    rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, &sdp).unwrap();
+                    rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, &sdp).must();
                 session
                     .apply_reinvite_hold_transition(DialogSide::Callee, &callee, &offer, &[])
                     .await;
@@ -16307,7 +16373,7 @@ async fn device_dial_leg_marker_synthesizes_transfer_source() {
         let server_dialog = server
             .dialog_layer
             .get_or_create_server_invite(&tx, state_tx, None, None)
-            .expect("server dialog");
+            .must();
         let cookie = TransactionCookie::default();
         let context = CallContext {
             session_id: format!("device-dial-{i}"),
@@ -16347,8 +16413,8 @@ async fn device_dial_leg_marker_synthesizes_transfer_source() {
             .read()
             .meta_store
             .get_sync(&format!("device-dial-{i}"))
-            .expect("own meta entry");
-        let root = gw.read().meta_store.get_sync(ROOT).expect("root meta entry");
+            .must();
+        let root = gw.read().meta_store.get_sync(ROOT).must();
         match leg {
             Some("consult" | "transfer") => {
                 assert_eq!(
@@ -16401,8 +16467,8 @@ async fn failed_blind_transfer_restores_agent_leg_locality() {
     use rsipstack::transport::{SipAddr, udp::UdpConnection};
 
     for original_remote in [false, true] {
-        let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let address = target.local_addr().unwrap();
+        let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+        let address = target.local_addr().must();
         let gateway = crate::rwi::gateway::RwiGateway::new();
         let mut events = gateway.subscribe_events();
         let (mut server, _) = create_test_server_with_rwi_gateway(
@@ -16410,21 +16476,21 @@ async fn failed_blind_transfer_restores_agent_leg_locality() {
             Arc::new(parking_lot::RwLock::new(gateway)),
         )
         .await;
-        Arc::get_mut(&mut server).unwrap().cluster_peer_ips = vec![address.ip()];
+        Arc::get_mut(&mut server).must().cluster_peer_ips = vec![address.ip()];
         let endpoint = server.endpoint.inner.clone();
         for local in endpoint.transport_layer.get_addrs() {
             endpoint.transport_layer.del_transport(&local);
         }
         let transport =
-            UdpConnection::create_connection("127.0.0.1:0".parse().unwrap(), None, None)
+            UdpConnection::create_connection("127.0.0.1:0".parse().must(), None, None)
                 .await
-                .unwrap();
+                .must();
         endpoint.transport_layer.add_transport(transport.into());
         let serving_endpoint = endpoint.clone();
         let serving = tokio::spawn(async move {
-            serving_endpoint.serve().await.unwrap();
+            serving_endpoint.serve().await.must();
         });
-        let target_uri: rsipstack::sip::Uri = format!("sip:target@{address}").parse().unwrap();
+        let target_uri: rsipstack::sip::Uri = format!("sip:target@{address}").parse().must();
         server
             .locator
             .register(
@@ -16436,14 +16502,14 @@ async fn failed_blind_transfer_restores_agent_leg_locality() {
                     registered_aor: Some(target_uri.clone()),
                     home_proxy: (!original_remote).then(|| SipAddr {
                         r#type: Some(rsipstack::sip::Transport::Udp),
-                        addr: address.to_string().as_str().try_into().unwrap(),
+                        addr: address.to_string().as_str().try_into().must(),
                     }),
                     ..Default::default()
                 },
             )
             .await
-            .unwrap();
-        let registered = server.locator.lookup(&target_uri).await.unwrap();
+            .must();
+        let registered = server.locator.lookup(&target_uri).await.must();
         assert_eq!(
             registered.len(),
             1,
@@ -16452,7 +16518,7 @@ async fn failed_blind_transfer_restores_agent_leg_locality() {
         assert_eq!(registered[0].home_proxy.is_some(), !original_remote);
         let request = create_test_request(Method::Invite, "customer", None, "example.test", None);
         let dialplan = Dialplan::new("failed-locality".into(), request, DialDirection::Inbound)
-            .with_caller("sip:customer@example.test".parse().unwrap());
+            .with_caller("sip:customer@example.test".parse().must());
         let (mut session, _handle, _commands) =
             build_session_with_cmd_rx_on(server.clone(), dialplan).await;
         setup_recording_test_media(&mut session).await;
@@ -16463,14 +16529,14 @@ async fn failed_blind_transfer_restores_agent_leg_locality() {
         let original_dialog = server
             .dialog_layer
             .get_or_create_server_invite(&tx, state_tx, None, None)
-            .unwrap();
+            .must();
         let original_id = original_dialog.id();
         let callee = LegId::from("callee");
         session.legs.set_dialog(
             callee.clone(),
             rsipstack::dialog::dialog::Dialog::Invite(original_dialog),
         );
-        let leg = session.legs.get_mut(&callee).unwrap();
+        let leg = session.legs.get_mut(&callee).must();
         leg.agent_id = Some("agent".into());
         leg.purpose = Some(crate::call::domain::LegPurpose::Agent);
         leg.remote_registered = original_remote;
@@ -16485,10 +16551,10 @@ async fn failed_blind_transfer_restores_agent_leg_locality() {
             let (size, source) =
                 tokio::time::timeout(Duration::from_secs(3), target.recv_from(&mut buffer))
                     .await
-                    .unwrap()
-                    .unwrap();
+                    .must()
+                    .must();
             let SipMessage::Request(invite) =
-                SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+                SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
             else {
                 panic!("expected INVITE");
             };
@@ -16503,7 +16569,7 @@ async fn failed_blind_transfer_restores_agent_leg_locality() {
             target
                 .send_to(response.to_string().as_bytes(), source)
                 .await
-                .unwrap();
+                .must();
         });
         let result = tokio::time::timeout(
             Duration::from_secs(5),
@@ -16516,21 +16582,21 @@ async fn failed_blind_transfer_restores_agent_leg_locality() {
             ),
         )
         .await
-        .expect("transfer must receive the rejection");
-        responder.await.unwrap();
+        .must();
+        responder.await.must();
         serving.abort();
         assert!(result.is_err(), "486 must fail the replacement");
         assert!(result.unwrap_err().to_string().contains("486"));
-        assert_eq!(session.legs.get_dialog(&callee).unwrap().id(), original_id);
+        assert_eq!(session.legs.get_dialog(&callee).must().id(), original_id);
         while events.try_recv().is_ok() {}
         let sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 23456 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendonly\r\n";
-        let offer = rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, sdp).unwrap();
+        let offer = rustrtc::SessionDescription::parse(rustrtc::SdpType::Offer, sdp).must();
         session.bridge.legs.clear();
         session
             .apply_reinvite_hold_transition(DialogSide::Callee, &callee, &offer, &[])
             .await;
         session.emit_rwi_leg_hangup(&callee, Some("UasBye".into()));
-        let remote_after_failure = session.legs.get(&callee).unwrap().remote_registered;
+        let remote_after_failure = session.legs.get(&callee).must().remote_registered;
         let mut payloads = Vec::new();
         while let Ok(entry) = events.try_recv() {
             if matches!(entry.event.event_type, "call_held" | "call_hangup") {
@@ -16616,7 +16682,7 @@ async fn child_leg_session_event_shape() {
     // …so the root session behavior is intact once the role is absent.
     session.meta.child_leg_role = None;
     session.emit_session_call_answered_once();
-    let answered = events.try_recv().expect("root session answered");
+    let answered = events.try_recv().must();
     assert_eq!(answered.event.event_type, "call_answered");
     assert!(answered.event.payload.get("leg_id").is_none());
 
@@ -16634,7 +16700,7 @@ async fn child_leg_session_event_shape() {
     // positional "callee" lost the agent attribution (same fix family as
     // answered/held/hangup).
     session.emit_call_ringing(Some("callee".into()), false, None);
-    let leg_ringing = events.try_recv().expect("child leg ringing");
+    let leg_ringing = events.try_recv().must();
     assert_eq!(leg_ringing.event.event_type, "call_ringing");
     assert_eq!(leg_ringing.event.payload["leg_id"], "callee");
     assert_eq!(
@@ -16647,10 +16713,10 @@ async fn child_leg_session_event_shape() {
     // role-attributed events (caller + callee both transition Connected
     // when the agent picks up).
     session.emit_call_ringing(Some("caller".into()), false, None);
-    let hop_ringing = events.try_recv().expect("hop leg ringing");
+    let hop_ringing = events.try_recv().must();
     assert_eq!(hop_ringing.event.payload["leg_role"], "caller");
     session.update_leg_state(&LegId::from("caller"), crate::call::domain::LegState::Connected);
-    let hop_answered = events.try_recv().expect("hop leg answered");
+    let hop_answered = events.try_recv().must();
     assert_eq!(hop_answered.event.event_type, "call_answered");
     assert_eq!(
         hop_answered.event.payload["leg_role"], "caller",
@@ -16664,7 +16730,7 @@ async fn child_leg_session_event_shape() {
         crate::call::domain::Leg::new(LegId::from("callee")),
     );
     session.emit_call_ringing(Some("callee".into()), false, None);
-    let plain_ringing = events.try_recv().expect("plain leg ringing");
+    let plain_ringing = events.try_recv().must();
     assert_eq!(plain_ringing.event.payload["leg_role"], "callee");
 }
 
@@ -16701,7 +16767,7 @@ async fn target_invite_declares_agent_leg_marker_when_purpose_agent() {
                 request,
                 DialDirection::Inbound,
             )
-            .with_caller("sip:alice@rustpbx.com".try_into().unwrap()),
+            .with_caller("sip:alice@rustpbx.com".try_into().must()),
         ),
         cookie: TransactionCookie::default(),
         start_time: Instant::now(),
@@ -16715,7 +16781,7 @@ async fn target_invite_declares_agent_leg_marker_when_purpose_agent() {
         SipSession::new_uac(server, CancellationToken::new(), None, context, false);
 
     let target = Location {
-        aor: "sip:agent@example.test".parse().unwrap(),
+        aor: "sip:agent@example.test".parse().must(),
         ..Default::default()
     };
 
@@ -16723,7 +16789,7 @@ async fn target_invite_declares_agent_leg_marker_when_purpose_agent() {
     let (invite, _, _, _) = session
         .build_target_invite_option(&target, None, None)
         .await
-        .unwrap();
+        .must();
     let headers = invite.headers.unwrap_or_default();
     assert!(
         !headers
@@ -16740,7 +16806,7 @@ async fn target_invite_declares_agent_leg_marker_when_purpose_agent() {
     let (invite, _, _, _) = session
         .build_target_invite_option(&target, None, None)
         .await
-        .unwrap();
+        .must();
     let headers = invite.headers.unwrap_or_default();
     let mut uui_bag = rsipstack::sip::Headers::default();
     uui_bag.extend(
@@ -16751,7 +16817,7 @@ async fn target_invite_declares_agent_leg_marker_when_purpose_agent() {
             .collect::<Vec<_>>(),
     );
     let uui = crate::call::uui::extract_cc_uui(&uui_bag)
-        .expect("agent-facing dial must declare the UUI marker");
+        .must();
     assert_eq!(uui.leg.as_deref(), Some("agent"));
     assert!(
         uui.session_id == "agent-marker-sess",
@@ -16772,7 +16838,7 @@ async fn target_invite_declares_agent_leg_marker_when_purpose_agent() {
     let (invite, _, _, _) = session
         .build_target_invite_option(&enriched, None, None)
         .await
-        .unwrap();
+        .must();
     let headers = invite.headers.unwrap_or_default();
     let uui_count = headers
         .iter()
@@ -16787,7 +16853,7 @@ async fn target_invite_declares_agent_leg_marker_when_purpose_agent() {
             .cloned()
             .collect::<Vec<_>>(),
     );
-    let uui = crate::call::uui::extract_cc_uui(&uui_bag).expect("merged UUI must parse");
+    let uui = crate::call::uui::extract_cc_uui(&uui_bag).must();
     assert_eq!(uui.leg.as_deref(), Some("agent"));
     assert_eq!(uui.queue_id.as_deref(), Some("sales"));
     assert_eq!(uui.queue_name.as_deref(), Some("Sales Hotline"));
@@ -16854,7 +16920,7 @@ async fn child_leg_agent_bye_reports_agent_role_exactly_once() {
     let session_event = hangups
         .iter()
         .find(|h| h.get("leg_id").is_none())
-        .expect("session-scoped event present");
+        .must();
     assert!(
         session_event.get("leg_role").is_none(),
         "session event must not re-claim the already-reported leg role, got {session_event:?}"
@@ -16890,7 +16956,7 @@ async fn child_leg_session_hangup_claims_role_without_leg_agent_id() {
     let session_event = hangups
         .iter()
         .find(|h| h.get("leg_id").is_none())
-        .expect("session-scoped teardown present");
+        .must();
     assert_eq!(
         session_event["leg_role"], "agent",
         "child session teardown must claim the declared role without a leg \
@@ -16945,7 +17011,7 @@ async fn attended_refer_marks_only_the_committed_agent_child_release() {
         let terminal = hangups
             .iter()
             .find(|event| event.get("leg_id").is_none())
-            .expect("session teardown event");
+            .must();
         assert_eq!(terminal["reason"], expected_reason, "{child_role:?} {status}");
         assert_eq!(terminal["hangup_by"], expected_initiator);
     }
@@ -16970,7 +17036,7 @@ async fn child_leg_miss_hangup_claims_role_on_ring_timeout() {    let child_id =
     let session_event = hangups
         .iter()
         .find(|h| h.get("leg_id").is_none())
-        .expect("session-scoped teardown present");
+        .must();
     assert_eq!(
         session_event["leg_role"], "agent",
         "miss teardown must claim the declared role: {session_event:?}"
@@ -17013,7 +17079,7 @@ async fn transfer_slot_reuse_strips_stale_agent_role() {
         let mut server = server;
         if let Some(registry) = agent_registry {
             Arc::get_mut(&mut server)
-                .expect("test server uniquely held")
+                .must()
                 .agent_registry = Some(registry);
         }
         let request = create_test_request(
@@ -17052,12 +17118,12 @@ async fn transfer_slot_reuse_strips_stale_agent_role() {
     let (mut session, mut events) = session_with_agent_callee_slot("repro-slot-ivr", None).await;
     while events.try_recv().is_ok() {}
 
-    let ivr_target: rsipstack::sip::Uri = "sip:ivr-9001@rustpbx.com".parse().unwrap();
+    let ivr_target: rsipstack::sip::Uri = "sip:ivr-9001@rustpbx.com".parse().must();
     session.reset_callee_slot_identity(&ivr_target).await;
     let leg = session
         .legs
         .get(&LegId::from("callee"))
-        .expect("slot present");
+        .must();
     assert!(
         leg.agent_id.is_none() && leg.purpose.is_none(),
         "IVR/extension target must not inherit the agent pin, got {:?}",
@@ -17070,7 +17136,7 @@ async fn transfer_slot_reuse_strips_stale_agent_role() {
     session.update_leg_state(&LegId::from("callee"), LegState::Ringing);
     let ringing = events
         .try_recv()
-        .expect("replacement target rings")
+        .must()
         .event
         .payload;
     assert_eq!(ringing["event_type"], "call_ringing");
@@ -17090,19 +17156,19 @@ async fn transfer_slot_reuse_strips_stale_agent_role() {
             1,
         )
         .await
-        .unwrap();
+        .must();
     registry
         .update_presence("2002", PresenceState::Idle)
         .await
-        .unwrap();
+        .must();
     let (mut session, _events) =
         session_with_agent_callee_slot("repro-slot-agent", Some(registry)).await;
-    let agent_target: rsipstack::sip::Uri = "sip:2002@rustpbx.com".parse().unwrap();
+    let agent_target: rsipstack::sip::Uri = "sip:2002@rustpbx.com".parse().must();
     session.reset_callee_slot_identity(&agent_target).await;
     let leg = session
         .legs
         .get(&LegId::from("callee"))
-        .expect("slot present");
+        .must();
     assert_eq!(
         leg.agent_id.as_deref(),
         Some("2002"),
@@ -17171,7 +17237,7 @@ async fn leg_remove_of_unconnected_leg_emits_miss_hangup() {
 
     let hangup = events
         .try_recv()
-        .expect("miss hangup for the ringing agent leg");
+        .must();
     assert_eq!(hangup.event.event_type, "call_hangup");
     assert_eq!(hangup.event.payload["leg_id"], "agent-1");
     assert_eq!(hangup.event.payload["leg_role"], "agent");
@@ -17264,7 +17330,7 @@ async fn remote_registered_leg_events_carry_no_leg_role() {
         &LegId::from("agent-remote"),
         crate::call::domain::LegState::Ringing,
     );
-    let ringing = events.try_recv().expect("leg ringing");
+    let ringing = events.try_recv().must();
     assert_eq!(ringing.event.event_type, "call_ringing");
     assert_eq!(ringing.event.payload["leg_id"], "agent-remote");
     assert!(
@@ -17276,7 +17342,7 @@ async fn remote_registered_leg_events_carry_no_leg_role() {
         &LegId::from("agent-remote"),
         crate::call::domain::LegState::Connected,
     );
-    let answered = events.try_recv().expect("leg answered");
+    let answered = events.try_recv().must();
     assert_eq!(answered.event.event_type, "call_answered");
     assert_eq!(answered.event.payload["leg_id"], "agent-remote");
     assert!(answered.event.payload.get("leg_role").is_none());
@@ -17364,7 +17430,7 @@ async fn remote_registered_leg_miss_hangup_keeps_event_drops_role() {
         )
         .await;
 
-    let hangup = events.try_recv().expect("miss hangup still emitted");
+    let hangup = events.try_recv().must();
     assert_eq!(hangup.event.event_type, "call_hangup");
     assert_eq!(hangup.event.payload["leg_id"], "agent-remote");
     assert_eq!(hangup.event.payload["reason"], "ring_timeout");
@@ -17424,7 +17490,7 @@ async fn remote_registered_leg_hangup_by_stays_agent_without_role() {
     SipSession::set_pinned_agent_id(&session.extensions, "bob");
 
     session.emit_rwi_leg_hangup(&LegId::from("agent-remote"), Some("UasBye".into()));
-    let hangup = events.try_recv().expect("leg hangup");
+    let hangup = events.try_recv().must();
     assert_eq!(hangup.event.payload["leg_id"], "agent-remote");
     assert_eq!(
         hangup.event.payload["hangup_by"], "agent",
@@ -17492,7 +17558,7 @@ async fn child_leg_session_stamps_attributed_role_on_lifecycle_events() {
 
     // Answered: the UUI role, NOT the positional callee role.
     session.update_leg_state(&LegId::from("agent-leg"), crate::call::domain::LegState::Connected);
-    let answered = events.try_recv().expect("leg answered");
+    let answered = events.try_recv().must();
     assert_eq!(answered.event.event_type, "call_answered");
     assert_eq!(
         answered.event.payload["leg_role"], "agent",
@@ -17501,7 +17567,7 @@ async fn child_leg_session_stamps_attributed_role_on_lifecycle_events() {
 
     // Leg-scoped hangup: the UUI role rides the teardown too.
     session.emit_rwi_leg_hangup(&LegId::from("agent-leg"), Some("UasBye".into()));
-    let hangup = events.try_recv().expect("leg hangup");
+    let hangup = events.try_recv().must();
     assert_eq!(hangup.event.event_type, "call_hangup");
     assert_eq!(
         hangup.event.payload["leg_role"], "agent",
@@ -17601,7 +17667,7 @@ async fn caller_termination_preserves_application_exit_cause() {
             Ok(AppAction::Continue)
         }
         async fn on_exit(&mut self, reason: ExitReason) -> anyhow::Result<()> {
-            self.0.lock().unwrap().push(reason.to_string());
+            self.0.lock().must().push(reason.to_string());
             Ok(())
         }
     }
@@ -17665,7 +17731,7 @@ async fn caller_termination_preserves_application_exit_cause() {
             DefaultAppRuntime::new(AppRuntimeConfig {
                 session_id: "test-session".into(),
                 handle,
-                context: session.app_runtime.app_context().unwrap().clone(),
+                context: session.app_runtime.app_context().must().clone(),
             })
             .with_factory(Arc::new(Factory(exits.clone()))),
         );
@@ -17674,26 +17740,26 @@ async fn caller_termination_preserves_application_exit_cause() {
             .app_runtime
             .start_app("exit-capture", None, false)
             .await
-            .unwrap();
+            .must();
         tokio::time::timeout(Duration::from_secs(5), commands.recv())
             .await
-            .unwrap()
-            .expect("app must enter");
-        let dialog_id = session.caller_dialog.as_ref().unwrap().id();
+            .must()
+            .must();
+        let dialog_id = session.caller_dialog.as_ref().must().id();
         session
             .handle_dialog_state(DialogState::Terminated(dialog_id, cause.clone()))
             .await
-            .unwrap();
+            .must();
         loop {
             let command = tokio::time::timeout(Duration::from_secs(5), commands.recv())
                 .await
-                .unwrap()
-                .expect("app must exit");
+                .must()
+                .must();
             if matches!(command, CallCommand::AppExited { .. }) {
                 break;
             }
         }
-        let actual = exits.lock().unwrap().clone();
+        let actual = exits.lock().must().clone();
         if actual != [expected] {
             failures.push(format!("{cause:?}: expected {expected}, got {actual:?}"));
         }
@@ -17735,7 +17801,7 @@ async fn child_leg_role_normalizes_to_agent_for_registered_target() {
         let mut server = server;
         if let Some(registry) = registry {
             Arc::get_mut(&mut server)
-                .expect("test server uniquely held")
+                .must()
                 .agent_registry = Some(registry);
         }
         let request = create_test_request(
@@ -17779,18 +17845,18 @@ async fn child_leg_role_normalizes_to_agent_for_registered_target() {
             1,
         )
         .await
-        .unwrap();
+        .must();
     registry
         .update_presence("2002", PresenceState::Idle)
         .await
-        .unwrap();
+        .must();
 
     for declared in ["transfer", "consult"] {
         let (mut session, mut events) =
             child_session_with_role(declared, Some(registry.clone())).await;
         session.ensure_child_agent_pinned().await;
         session.emit_call_ringing(Some("callee".into()), false, None);
-        let ringing = events.try_recv().expect("child leg ringing").event.payload;
+        let ringing = events.try_recv().must().event.payload;
         assert_eq!(
             ringing["leg_role"], "agent",
             "REPRO {declared}: a transfer/consult landing on a REGISTERED agent \
@@ -17810,7 +17876,7 @@ async fn child_leg_role_normalizes_to_agent_for_registered_target() {
     }
     session.ensure_child_agent_pinned().await;
     session.emit_call_ringing(Some("callee".into()), false, None);
-    let ringing = events.try_recv().expect("child leg ringing").event.payload;
+    let ringing = events.try_recv().must().event.payload;
     assert_eq!(
         ringing["leg_role"], "consult",
         "non-agent target keeps its declared role: {ringing:?}"
@@ -17837,8 +17903,8 @@ async fn adversarial_opaque_registered_contact_marks_actual_transfer_invite() {
         ("registered-aor", OutboundTransferCommand::CustomerApi),
         ("trunk", OutboundTransferCommand::CustomerApi),
     ] {
-        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let address = socket.local_addr().unwrap();
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+        let address = socket.local_addr().must();
         let (mut server, _) = create_test_server().await;
         let registry = Arc::new(MemoryRegistry::new());
         registry
@@ -17850,11 +17916,11 @@ async fn adversarial_opaque_registered_contact_marks_actual_transfer_invite() {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .update_presence("canonical-agent", PresenceState::Idle)
             .await
-            .unwrap();
+            .must();
         registry
             .register(
                 "opaque-random-contact".into(),
@@ -17864,7 +17930,7 @@ async fn adversarial_opaque_registered_contact_marks_actual_transfer_invite() {
                 1,
             )
             .await
-            .unwrap();
+            .must();
         registry
             .register(
                 "2002".into(),
@@ -17874,21 +17940,21 @@ async fn adversarial_opaque_registered_contact_marks_actual_transfer_invite() {
                 1,
             )
             .await
-            .unwrap();
-        Arc::get_mut(&mut server).unwrap().agent_registry = Some(registry);
+            .must();
+        Arc::get_mut(&mut server).must().agent_registry = Some(registry);
         let endpoint = server.endpoint.inner.clone();
         for local in endpoint.transport_layer.get_addrs() {
             endpoint.transport_layer.del_transport(&local);
         }
         endpoint.transport_layer.add_transport(
-            UdpConnection::create_connection("127.0.0.1:0".parse().unwrap(), None, None)
+            UdpConnection::create_connection("127.0.0.1:0".parse().must(), None, None)
                 .await
-                .unwrap()
+                .must()
                 .into(),
         );
         let serving_endpoint = endpoint.clone();
         let serving = tokio::spawn(async move {
-            serving_endpoint.serve().await.unwrap();
+            serving_endpoint.serve().await.must();
         });
         let target = if identity == "registered-username" {
             "2002"
@@ -17904,23 +17970,23 @@ async fn adversarial_opaque_registered_contact_marks_actual_transfer_invite() {
                 Location {
                     aor: format!("sip:opaque-random-contact@{address}")
                         .parse()
-                        .unwrap(),
+                        .must(),
                     expires: 3600,
                     registered_username: (identity == "registered-username").then(|| "2002".into()),
                     registered_aor: (identity == "registered-aor")
-                        .then(|| "sip:2002@example.test".parse().unwrap()),
+                        .then(|| "sip:2002@example.test".parse().must()),
                     home_proxy: Some(SipAddr {
                         r#type: Some(rsipstack::sip::Transport::Udp),
-                        addr: address.to_string().as_str().try_into().unwrap(),
+                        addr: address.to_string().as_str().try_into().must(),
                     }),
                     ..Default::default()
                 },
             )
             .await
-            .unwrap();
+            .must();
         let request = create_test_request(Method::Invite, "customer", None, "example.test", None);
         let plan = Dialplan::new("opaque-root-call".into(), request, DialDirection::Inbound)
-            .with_caller("sip:customer@example.test".parse().unwrap());
+            .with_caller("sip:customer@example.test".parse().must());
         let (mut session, _handle, _commands) =
             build_session_with_cmd_rx_on(server.clone(), plan).await;
         session.id = "0b9e6c1e1b404e8f9c212f5a8d3e7b61".into();
@@ -17928,7 +17994,7 @@ async fn adversarial_opaque_registered_contact_marks_actual_transfer_invite() {
         let _cancel = session.cancel_token.clone().drop_guard();
         setup_recording_test_media(&mut session).await;
         session.update_leg_state(&LegId::from("caller"), LegState::Connected);
-        let agent = session.legs.get_mut(&LegId::from("callee")).unwrap();
+        let agent = session.legs.get_mut(&LegId::from("callee")).must();
         agent.state = LegState::Connected;
         agent.agent_id = Some("departing-agent".into());
         SipSession::set_pinned_agent_id(&session.extensions, "departing-agent");
@@ -17959,10 +18025,10 @@ async fn adversarial_opaque_registered_contact_marks_actual_transfer_invite() {
         let mut buffer = [0u8; 65536];
         let (size, _) = tokio::time::timeout(Duration::from_secs(3), socket.recv_from(&mut buffer))
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         let SipMessage::Request(invite) =
-            SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+            SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
         else {
             panic!("INVITE required")
         };
@@ -17977,13 +18043,13 @@ async fn adversarial_opaque_registered_contact_marks_actual_transfer_invite() {
             assert_eq!(uui.leg.as_deref(), Some("agent"));
             assert_eq!(uui.session_id, session.id.to_string());
             let (mut home, _) = create_test_server().await;
-            Arc::get_mut(&mut home).unwrap().cluster_peer_ips = vec![address.ip()];
+            Arc::get_mut(&mut home).must().cluster_peer_ips = vec![address.ip()];
             let (tx, _) = crate::proxy::tests::common::create_transaction(invite.clone()).await;
             let (events, _rx) = mpsc::unbounded_channel();
             let dialog = home
                 .dialog_layer
                 .get_or_create_server_invite(&tx, events, None, None)
-                .unwrap();
+                .must();
             let cookie = crate::call::TransactionCookie::default();
             cookie.insert_extension(crate::call::CallerPeerContext(address.to_string()));
             let context = CallContext {
@@ -18018,7 +18084,7 @@ async fn adversarial_opaque_registered_contact_marks_actual_transfer_invite() {
                     .is_some_and(|endpoint| endpoint.contains(target))
             })
             .map(|(_, leg)| leg)
-            .unwrap();
+            .must();
         assert_eq!(
             transfer_leg.agent_id.as_deref(),
             (identity != "trunk").then_some("canonical-agent"),
@@ -18042,13 +18108,13 @@ url = "wss://example.com/realtime"
 protocol = "openai"
 api_key = "test-preset-key"
 model = "test-model"
-"#).unwrap();
+"#).must();
     let (server, _) = create_test_server().await;
     server.realtime_presets.store(Arc::new(config.realtime.clone()));
     let request = create_test_request(rsipstack::sip::Method::Invite, "alice", None, "rustpbx.com", None);
     let (tx, _caller_endpoint) = create_transaction(request.clone()).await;
     let (state_tx, _state_rx) = mpsc::unbounded_channel();
-    let dialog = server.dialog_layer.get_or_create_server_invite(&tx, state_tx, None, None).unwrap();
+    let dialog = server.dialog_layer.get_or_create_server_invite(&tx, state_tx, None, None).must();
     let context = CallContext {
         session_id: "realtime-preset".into(),
         dialplan: Arc::new(Dialplan::new("realtime-preset".into(), request, DialDirection::Inbound)),
@@ -18063,25 +18129,25 @@ model = "test-model"
     let (session, _handle, _commands) = SipSession::new(
         server.clone(), CancellationToken::new(), None, context, dialog, false,
     );
-    let app_ctx = session.app_runtime.app_context().unwrap();
+    let app_ctx = session.app_runtime.app_context().must();
     assert_eq!(app_ctx.config.realtime, config.realtime);
     let factory = BuiltinAppFactory::new(None, None);
-    assert!(factory.create_app("realtime", Some(serde_json::json!({"preset": "inworld"})), app_ctx).await.unwrap().is_some());
+    assert!(factory.create_app("realtime", Some(serde_json::json!({"preset": "inworld"})), app_ctx).await.must().is_some());
     assert!(factory.create_app("realtime", Some(serde_json::json!({"preset": "missing"})), app_ctx).await.is_err());
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().must();
     let path = dir.path().join("config.toml");
     let mut updated = config.clone();
-    updated.realtime.as_mut().unwrap()[0].model = Some("updated-model".into());
-    std::fs::write(&path, toml::to_string(&updated).unwrap()).unwrap();
-    let result = server.reload_proxy_config(path.to_str().unwrap()).await.unwrap();
+    updated.realtime.as_mut().must()[0].model = Some("updated-model".into());
+    std::fs::write(&path, toml::to_string(&updated).must()).must();
+    let result = server.reload_proxy_config(path.to_str().must()).await.must();
     assert!(result.contains("realtime"));
     assert_eq!(server.realtime_presets.load().as_ref(), &updated.realtime);
     // Existing calls retain their snapshot; subsequent calls use the reloaded presets.
     assert_eq!(app_ctx.config.realtime, config.realtime);
     updated.realtime = None;
-    std::fs::write(&path, toml::to_string(&updated).unwrap()).unwrap();
-    server.reload_proxy_config(path.to_str().unwrap()).await.unwrap();
+    std::fs::write(&path, toml::to_string(&updated).must()).must();
+    server.reload_proxy_config(path.to_str().must()).await.must();
     assert!(server.realtime_presets.load().is_none());
 }
 
@@ -18097,36 +18163,36 @@ async fn early_update_is_answered_while_invite_pending_and_preserves_new_media()
     use rsipstack::transport::udp::UdpConnection;
 
     let (server, _) = create_test_server().await;
-    let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = target.local_addr().unwrap();
+    let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+    let address = target.local_addr().must();
     let endpoint = server.endpoint.inner.clone();
     for local in endpoint.transport_layer.get_addrs() {
         endpoint.transport_layer.del_transport(&local);
     }
     endpoint.transport_layer.add_transport(UdpConnection::create_connection(
-        "127.0.0.1:0".parse().unwrap(), None, None,
-    ).await.unwrap().into());
-    let mut incoming = server.endpoint.incoming_transactions().unwrap();
+        "127.0.0.1:0".parse().must(), None, None,
+    ).await.must().into());
+    let mut incoming = server.endpoint.incoming_transactions().must();
     let layer = server.dialog_layer.clone();
     let dispatch = tokio::spawn(async move {
         while let Some(mut tx) = incoming.recv().await {
-            let mut dialog = layer.match_dialog(&tx).expect("UPDATE must match early dialog");
-            dialog.handle(&mut tx).await.unwrap();
+            let mut dialog = layer.match_dialog(&tx).must();
+            dialog.handle(&mut tx).await.must();
         }
     });
     let serving_endpoint = endpoint.clone();
-    let serving = tokio::spawn(async move { serving_endpoint.serve().await.unwrap(); });
+    let serving = tokio::spawn(async move { serving_endpoint.serve().await.must(); });
     let request = create_test_request(Method::Invite, "customer", None, "example.test", None);
     let mut plan = Dialplan::new("early-update".into(), request, DialDirection::Inbound)
-        .with_caller("sip:customer@example.test".parse().unwrap());
+        .with_caller("sip:customer@example.test".parse().must());
     plan.media.proxy_mode = MediaProxyMode::All;
     let (mut session, _handle, _commands) = build_session_with_cmd_rx_on(server.clone(), plan).await;
     // Keep the caller transaction alive so ringing/accept can enqueue their
     // responses; the generic session fixture drops its transaction at return.
-    let caller_request = session.caller_dialog.as_ref().unwrap().initial_request();
+    let caller_request = session.caller_dialog.as_ref().must().initial_request();
     let (caller_tx, _caller_endpoint) = crate::proxy::tests::common::create_transaction(caller_request).await;
     let (caller_events, _caller_states) = mpsc::unbounded_channel();
-    let caller_dialog = server.dialog_layer.get_or_create_server_invite(&caller_tx, caller_events, None, None).unwrap();
+    let caller_dialog = server.dialog_layer.get_or_create_server_invite(&caller_tx, caller_events, None, None).must();
     session.legs.set_dialog(LegId::from("caller"), Dialog::Invite(caller_dialog.clone()));
     session.caller_dialog = Some(caller_dialog);
     let _cancel = session.cancel_token.clone().drop_guard();
@@ -18136,8 +18202,8 @@ async fn early_update_is_answered_while_invite_pending_and_preserves_new_media()
     let layer = server.dialog_layer.clone();
     let responder = async move {
         let mut buffer = [0u8; 65536];
-        let (size, source) = target.recv_from(&mut buffer).await.unwrap();
-        let SipMessage::Request(invite) = SipMessage::try_from(&buffer[..size]).unwrap() else { panic!("expected INVITE"); };
+        let (size, source) = target.recv_from(&mut buffer).await.must();
+        let SipMessage::Request(invite) = SipMessage::try_from(&buffer[..size]).must() else { panic!("expected INVITE"); };
         let sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 18494 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n";
         let mut ringing = endpoint.make_response(&invite, StatusCode::Ringing, None);
         ringing.headers.unique_push(Header::To(format!("<sip:target@{address}>;tag=ims").into()));
@@ -18147,31 +18213,31 @@ async fn early_update_is_answered_while_invite_pending_and_preserves_new_media()
         ringing.headers.unique_push(Header::ContentType("application/sdp".into()));
         ringing.body = sdp.as_bytes().to_vec();
         ringing.headers.unique_push(Header::ContentLength(ringing.body.len().to_string().into()));
-        target.send_to(ringing.to_string().as_bytes(), source).await.unwrap();
+        target.send_to(ringing.to_string().as_bytes(), source).await.must();
         loop {
-            let (size, _) = target.recv_from(&mut buffer).await.unwrap();
-            if let SipMessage::Request(prack) = SipMessage::try_from(&buffer[..size]).unwrap() {
+            let (size, _) = target.recv_from(&mut buffer).await.must();
+            if let SipMessage::Request(prack) = SipMessage::try_from(&buffer[..size]).must() {
                 if prack.method == Method::PRack {
                     let response = endpoint.make_response(&prack, StatusCode::OK, None);
-                    target.send_to(response.to_string().as_bytes(), source).await.unwrap();
+                    target.send_to(response.to_string().as_bytes(), source).await.must();
                     break;
                 }
             }
         }
-        let call_id = invite.call_id_header().unwrap().value().to_string();
-        let from = ringing.to_header().unwrap().value().to_string();
-        let to = invite.from_header().unwrap().value().to_string();
+        let call_id = invite.call_id_header().must().value().to_string();
+        let from = ringing.to_header().must().value().to_string();
+        let to = invite.from_header().must().value().to_string();
         for (seq, body, expected) in [
             (1, String::new(), StatusCode::OK),
             (2, sdp.replace("18494", "18532").replace("o=- 1 1", "o=- 1 2"), StatusCode::OK),
             (3, "invalid SDP".to_string(), StatusCode::NotAcceptableHere),
         ] {
             let update = format!("UPDATE sip:pbx@{source} SIP/2.0\r\nVia: SIP/2.0/UDP {address};branch=z9hG4bK-update-{seq}\r\nFrom: {from}\r\nTo: {to}\r\nCall-ID: {call_id}\r\nCSeq: {seq} UPDATE\r\nContact: <sip:target@{address}>\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{body}", body.len());
-            target.send_to(update.as_bytes(), source).await.unwrap();
+            target.send_to(update.as_bytes(), source).await.must();
             loop {
-                let (size, _) = target.recv_from(&mut buffer).await.unwrap();
-                if let SipMessage::Response(response) = SipMessage::try_from(&buffer[..size]).unwrap() {
-                    if response.cseq_header().unwrap().method().unwrap() == Method::Update {
+                let (size, _) = target.recv_from(&mut buffer).await.must();
+                if let SipMessage::Response(response) = SipMessage::try_from(&buffer[..size]).must() {
+                    if response.cseq_header().must().method().must() == Method::Update {
                         assert_eq!(response.status_code, expected, "{response}");
                         assert_eq!(!response.body.is_empty(), seq == 2);
                         break;
@@ -18185,10 +18251,10 @@ async fn early_update_is_answered_while_invite_pending_and_preserves_new_media()
         let mut accepted = ringing;
         accepted.status_code = StatusCode::OK;
         accepted.headers.retain(|h| !matches!(h, Header::Require(_) | Header::Other(_, _)));
-        target.send_to(accepted.to_string().as_bytes(), source).await.unwrap();
+        target.send_to(accepted.to_string().as_bytes(), source).await.must();
     };
     let location = Location {
-        aor: format!("sip:target@{address}").parse().unwrap(),
+        aor: format!("sip:target@{address}").parse().must(),
         headers: Some(vec![Header::Supported("100rel".into())]),
         ..Default::default()
     };
@@ -18197,13 +18263,13 @@ async fn early_update_is_answered_while_invite_pending_and_preserves_new_media()
             session.try_single_target(&location, &mut states, None, None, None, None),
             responder,
         )
-    }).await.expect("UPDATE must be answered before IMS sends INVITE 200");
+    }).await.must();
     serving.abort();
     dispatch.abort();
-    result.0.expect("INVITE should complete after early UPDATE");
+    result.0.must();
     assert!(session.meta.connected_callee_dialog_id.is_some());
-    let peer = session.media_leg(&LegId::from("callee")).unwrap();
-    assert_eq!(peer.pc().remote_description().unwrap().media_sections[0].port, 18532,
+    let peer = session.media_leg(&LegId::from("callee")).must();
+    assert_eq!(peer.pc().remote_description().must().media_sections[0].port, 18532,
         "final INVITE answer must not restore the old media port");
     session.cleanup().await;
 }
@@ -18217,28 +18283,28 @@ async fn trunk_support_prack_advertises_100rel_and_updates_changed_early_sdp() {
     use rsipstack::transport::udp::UdpConnection;
 
     let (server, _) = create_test_server().await;
-    let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = target.local_addr().unwrap();
+    let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+    let address = target.local_addr().must();
     let endpoint = server.endpoint.inner.clone();
     for local in endpoint.transport_layer.get_addrs() {
         endpoint.transport_layer.del_transport(&local);
     }
     endpoint.transport_layer.add_transport(UdpConnection::create_connection(
-        "127.0.0.1:0".parse().unwrap(), None, None,
-    ).await.unwrap().into());
+        "127.0.0.1:0".parse().must(), None, None,
+    ).await.must().into());
     let serving_endpoint = endpoint.clone();
-    let serving = tokio::spawn(async move { serving_endpoint.serve().await.unwrap(); });
+    let serving = tokio::spawn(async move { serving_endpoint.serve().await.must(); });
 
     let request = create_test_request(Method::Invite, "customer", None, "example.test", None);
     let mut plan = Dialplan::new("prack-early-sdp-update".into(), request, DialDirection::Inbound)
-        .with_caller("sip:customer@example.test".parse().unwrap());
+        .with_caller("sip:customer@example.test".parse().must());
     plan.media.proxy_mode = MediaProxyMode::All;
     plan.support_prack = Some(true);
     let (mut session, _handle, _commands) = build_session_with_cmd_rx_on(server.clone(), plan).await;
-    let caller_request = session.caller_dialog.as_ref().unwrap().initial_request();
+    let caller_request = session.caller_dialog.as_ref().must().initial_request();
     let (caller_tx, _caller_endpoint) = crate::proxy::tests::common::create_transaction(caller_request).await;
     let (caller_events, _caller_states) = mpsc::unbounded_channel();
-    let caller_dialog = server.dialog_layer.get_or_create_server_invite(&caller_tx, caller_events, None, None).unwrap();
+    let caller_dialog = server.dialog_layer.get_or_create_server_invite(&caller_tx, caller_events, None, None).must();
     session.legs.set_dialog(LegId::from("caller"), Dialog::Invite(caller_dialog.clone()));
     session.caller_dialog = Some(caller_dialog);
     let _cancel = session.cancel_token.clone().drop_guard();
@@ -18248,8 +18314,8 @@ async fn trunk_support_prack_advertises_100rel_and_updates_changed_early_sdp() {
 
     let responder = async move {
         let mut buffer = [0u8; 65536];
-        let (size, source) = target.recv_from(&mut buffer).await.unwrap();
-        let SipMessage::Request(invite) = SipMessage::try_from(&buffer[..size]).unwrap() else {
+        let (size, source) = target.recv_from(&mut buffer).await.must();
+        let SipMessage::Request(invite) = SipMessage::try_from(&buffer[..size]).must() else {
             panic!("expected INVITE");
         };
         assert!(
@@ -18278,14 +18344,14 @@ async fn trunk_support_prack_advertises_100rel_and_updates_changed_early_sdp() {
             progress.headers.unique_push(Header::ContentType("application/sdp".into()));
             progress.body = sdp.as_bytes().to_vec();
             progress.headers.unique_push(Header::ContentLength(progress.body.len().to_string().into()));
-            target.send_to(progress.to_string().as_bytes(), source).await.unwrap();
+            target.send_to(progress.to_string().as_bytes(), source).await.must();
             loop {
-                let (size, _) = target.recv_from(&mut buffer).await.unwrap();
-                if let SipMessage::Request(prack) = SipMessage::try_from(&buffer[..size]).unwrap() {
+                let (size, _) = target.recv_from(&mut buffer).await.must();
+                if let SipMessage::Request(prack) = SipMessage::try_from(&buffer[..size]).must() {
                     if prack.method == Method::PRack {
                         assert_eq!(prack.rack_value().map(|(r, _, _)| r), Some(rseq));
                         let ok = endpoint.make_response(&prack, StatusCode::OK, None);
-                        target.send_to(ok.to_string().as_bytes(), source).await.unwrap();
+                        target.send_to(ok.to_string().as_bytes(), source).await.must();
                         break;
                     }
                 }
@@ -18297,11 +18363,11 @@ async fn trunk_support_prack_advertises_100rel_and_updates_changed_early_sdp() {
         accepted.headers.unique_push(Header::To(format!("<sip:target@{address}>;tag=ims").into()));
         accepted.headers.unique_push(Header::Contact(format!("<sip:target@{address}>").into()));
         accepted.headers.unique_push(Header::ContentLength("0".into()));
-        target.send_to(accepted.to_string().as_bytes(), source).await.unwrap();
+        target.send_to(accepted.to_string().as_bytes(), source).await.must();
     };
 
     let location = Location {
-        aor: format!("sip:target@{address}").parse().unwrap(),
+        aor: format!("sip:target@{address}").parse().must(),
         ..Default::default()
     };
     let result = tokio::time::timeout(Duration::from_secs(10), async {
@@ -18309,12 +18375,12 @@ async fn trunk_support_prack_advertises_100rel_and_updates_changed_early_sdp() {
             session.try_single_target(&location, &mut states, None, None, None, None),
             responder,
         )
-    }).await.expect("INVITE with support_prack and updated 183 SDP should complete");
+    }).await.must();
     serving.abort();
-    result.0.expect("INVITE should succeed");
-    let peer = session.media_leg(&LegId::from("callee")).unwrap();
+    result.0.must();
+    let peer = session.media_leg(&LegId::from("callee")).must();
     assert_eq!(
-        peer.pc().remote_description().unwrap().media_sections[0].port,
+        peer.pc().remote_description().must().media_sections[0].port,
         18532,
         "second 183 with changed SDP must update the callee media port"
     );
@@ -18348,18 +18414,18 @@ async fn support_prack_global_default_trunk_override_and_single_supported_header
 
         let request = create_test_request(Method::Invite, "customer", None, "example.test", None);
         let mut plan = Dialplan::new("prack-header-matrix".into(), request, DialDirection::Inbound)
-            .with_caller("sip:customer@example.test".parse().unwrap());
+            .with_caller("sip:customer@example.test".parse().must());
         plan.support_prack = trunk_override;
         let (mut session, _handle, _commands) = build_session_with_cmd_rx_on(server.clone(), plan).await;
 
         let target = Location {
-            aor: "sip:carrier@198.51.100.10:5060".parse().unwrap(),
+            aor: "sip:carrier@198.51.100.10:5060".parse().must(),
             ..Default::default()
         };
         let (option, _, _, _) = session
             .build_target_invite_option(&target, None, None)
             .await
-            .expect("build_target_invite_option");
+            .must();
         assert!(
             !option.support_prack,
             "100rel must be merged into headers rather than setting InviteOption.support_prack"
@@ -18400,10 +18466,10 @@ async fn support_prack_global_default_trunk_override_and_single_supported_header
     );
     let request = create_test_request(Method::Invite, "customer", None, "example.test", None);
     let plan = Dialplan::new("prack-outbound-trunk".into(), request, DialDirection::Inbound)
-        .with_caller("sip:customer@example.test".parse().unwrap());
+        .with_caller("sip:customer@example.test".parse().must());
     let (mut session, _handle, _commands) = build_session_with_cmd_rx_on(server.clone(), plan).await;
     let target = Location {
-        aor: "sip:carrier@198.51.100.10:5060".parse().unwrap(),
+        aor: "sip:carrier@198.51.100.10:5060".parse().must(),
         outbound_trunk: Some(crate::call::OutboundTrunkContext {
             id: None,
             name: "ims-trunk".to_string(),
@@ -18415,7 +18481,7 @@ async fn support_prack_global_default_trunk_override_and_single_supported_header
     let (option, _, _, _) = session
         .build_target_invite_option(&target, None, None)
         .await
-        .expect("build_target_invite_option");
+        .must();
     let supported: Vec<&str> = option
         .headers
         .as_deref()
@@ -18449,8 +18515,8 @@ async fn support_prack_multi_trunk_retry_list_isolates_per_attempt_overrides() {
         merge_trunk_media_hints(&mut hints, &trunk);
         DialAttempt::from(RouteTarget::new(
             InviteOption {
-                callee: callee.try_into().unwrap(),
-                caller: "sip:customer@example.test".try_into().unwrap(),
+                callee: callee.try_into().must(),
+                caller: "sip:customer@example.test".try_into().must(),
                 ..Default::default()
             },
             hints,
@@ -18475,7 +18541,7 @@ async fn support_prack_multi_trunk_retry_list_isolates_per_attempt_overrides() {
 
         let request = create_test_request(Method::Invite, "customer", None, "example.test", None);
         let base_plan = Dialplan::new("prack-retry-list".into(), request, DialDirection::Inbound)
-            .with_caller("sip:customer@example.test".parse().unwrap());
+            .with_caller("sip:customer@example.test".parse().must());
         let (mut session, _handle, _commands) =
             build_session_with_cmd_rx_on(server.clone(), base_plan).await;
         let base = session.context.dialplan.clone();
@@ -18486,7 +18552,7 @@ async fn support_prack_multi_trunk_retry_list_isolates_per_attempt_overrides() {
             let (option, _, _, _) = session
                 .build_target_invite_option(&attempt.location, None, None)
                 .await
-                .expect("build_target_invite_option");
+                .must();
             let supported: Vec<&str> = option
                 .headers
                 .as_deref()
@@ -18516,36 +18582,36 @@ async fn sipp_early_update_after_183() {
     use rsipstack::transport::udp::UdpConnection;
 
     let (server, _) = create_test_server().await;
-    let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let address = target.local_addr().unwrap();
+    let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+    let address = target.local_addr().must();
     let endpoint = server.endpoint.inner.clone();
     for local in endpoint.transport_layer.get_addrs() {
         endpoint.transport_layer.del_transport(&local);
     }
     endpoint.transport_layer.add_transport(UdpConnection::create_connection(
-        "127.0.0.1:0".parse().unwrap(), None, None,
-    ).await.unwrap().into());
-    let mut incoming = server.endpoint.incoming_transactions().unwrap();
+        "127.0.0.1:0".parse().must(), None, None,
+    ).await.must().into());
+    let mut incoming = server.endpoint.incoming_transactions().must();
     let layer = server.dialog_layer.clone();
     let dispatch = tokio::spawn(async move {
         while let Some(mut tx) = incoming.recv().await {
-            let mut dialog = layer.match_dialog(&tx).expect("UPDATE must match early dialog");
-            dialog.handle(&mut tx).await.unwrap();
+            let mut dialog = layer.match_dialog(&tx).must();
+            dialog.handle(&mut tx).await.must();
         }
     });
     let serving_endpoint = endpoint.clone();
-    let serving = tokio::spawn(async move { serving_endpoint.serve().await.unwrap(); });
+    let serving = tokio::spawn(async move { serving_endpoint.serve().await.must(); });
     let request = create_test_request(Method::Invite, "customer", None, "example.test", None);
     let mut plan = Dialplan::new("early-update".into(), request, DialDirection::Inbound)
-        .with_caller("sip:customer@example.test".parse().unwrap());
+        .with_caller("sip:customer@example.test".parse().must());
     plan.media.proxy_mode = MediaProxyMode::All;
     let (mut session, _handle, _commands) = build_session_with_cmd_rx_on(server.clone(), plan).await;
     // Keep the caller transaction alive so ringing/accept can enqueue their
     // responses; the generic session fixture drops its transaction at return.
-    let caller_request = session.caller_dialog.as_ref().unwrap().initial_request();
+    let caller_request = session.caller_dialog.as_ref().must().initial_request();
     let (caller_tx, _caller_endpoint) = crate::proxy::tests::common::create_transaction(caller_request).await;
     let (caller_events, _caller_states) = mpsc::unbounded_channel();
-    let caller_dialog = server.dialog_layer.get_or_create_server_invite(&caller_tx, caller_events, None, None).unwrap();
+    let caller_dialog = server.dialog_layer.get_or_create_server_invite(&caller_tx, caller_events, None, None).must();
     session.legs.set_dialog(LegId::from("caller"), Dialog::Invite(caller_dialog.clone()));
     session.caller_dialog = Some(caller_dialog);
     let _cancel = session.cancel_token.clone().drop_guard();
@@ -18554,9 +18620,9 @@ async fn sipp_early_update_after_183() {
     session.callee_event_tx = Some(state_tx);
     drop(target);
     let logs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/sipp-early-update");
-    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::create_dir_all(&logs).must();
     for name in ["messages.log", "errors.log", "actions.log"] {
-        std::fs::File::create(logs.join(name)).unwrap();
+        std::fs::File::create(logs.join(name)).must();
     }
     let mut sipp = tokio::process::Command::new(std::env::var("SIPP_BIN").unwrap_or_else(|_| "sipp".into()))
         .current_dir(&logs)
@@ -18567,12 +18633,12 @@ async fn sipp_early_update_after_183() {
             "-trace_err", "-error_file", "errors.log",
             "-trace_logs", "-log_file", "actions.log"])
         .stdin(std::process::Stdio::null())
-        .stdout(std::fs::File::create(logs.join("stdout.log")).unwrap())
-        .stderr(std::fs::File::create(logs.join("stderr.log")).unwrap())
-        .kill_on_drop(true).spawn().expect("start SIPp");
+        .stdout(std::fs::File::create(logs.join("stdout.log")).must())
+        .stderr(std::fs::File::create(logs.join("stderr.log")).must())
+        .kill_on_drop(true).spawn().must();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            assert!(sipp.try_wait().unwrap().is_none(), "SIPp exited during startup; logs: {}", logs.display());
+            assert!(sipp.try_wait().must().is_none(), "SIPp exited during startup; logs: {}", logs.display());
             match std::net::UdpSocket::bind(address) {
                 Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => break,
                 Err(error) => panic!("checking SIPp listener: {error}"),
@@ -18580,25 +18646,25 @@ async fn sipp_early_update_after_183() {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }).await.expect("SIPp must bind its listener");
+    }).await.must();
     let location = Location {
-        aor: format!("sip:ims@{address}").parse().unwrap(),
+        aor: format!("sip:ims@{address}").parse().must(),
         headers: Some(vec![Header::Supported("100rel".into())]),
         ..Default::default()
     };
     let result = tokio::time::timeout(Duration::from_secs(15),
         session.try_single_target(&location, &mut states, None, None, None, None),
-    ).await.expect("SIPp must receive UPDATE answer before sending INVITE 200");
-    result.expect("INVITE must complete after SIPp's early UPDATE");
-    let id = session.meta.connected_callee_dialog_id.clone().unwrap();
-    let peer = session.media_leg(&LegId::from("callee")).unwrap();
-    assert_eq!(peer.pc().remote_description().unwrap().media_sections[0].port, 18532,
+    ).await.must();
+    result.must();
+    let id = session.meta.connected_callee_dialog_id.clone().must();
+    let peer = session.media_leg(&LegId::from("callee")).must();
+    assert_eq!(peer.pc().remote_description().must().media_sections[0].port, 18532,
         "the final INVITE response must not revert the UPDATE's media port");
-    assert!(std::fs::read_to_string(logs.join("actions.log")).unwrap()
+    assert!(std::fs::read_to_string(logs.join("actions.log")).must()
         .contains("EARLY_UPDATE_ANSWERED_BEFORE_INVITE_200"));
     let Some(Dialog::Invite(dialog)) = server.dialog_layer.get_dialog(&id) else { panic!("missing confirmed dialog"); };
-    tokio::time::timeout(Duration::from_secs(5), dialog.bye()).await.unwrap().unwrap();
-    let status = tokio::time::timeout(Duration::from_secs(5), sipp.wait()).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), dialog.bye()).await.must().must();
+    let status = tokio::time::timeout(Duration::from_secs(5), sipp.wait()).await.must().must();
     assert!(status.success(), "SIPp failed: {status}; logs: {}", logs.display());
     serving.abort();
     dispatch.abort();
@@ -18616,7 +18682,7 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
     use crate::proxy::tests::test_sip_session_regressions::build_session_with_cmd_rx_on;
 
     // Explicit loopback binds intentionally bypass external-IP advertisement in rustrtc.
-    let local_ip = rustrtc::transports::get_local_ip().unwrap();
+    let local_ip = rustrtc::transports::get_local_ip().must();
     for case in ["profiles", "trunk_override", "direct_override", "default_profile", "same_profile"] {
         let mut proxy = ProxyConfig::default();
         proxy.generated_dir = format!("target/test-generated/media-network-{case}-{}", std::process::id());
@@ -18657,7 +18723,7 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
             { "id": "ims", "external_ip": "192.0.2.2", "bind_ip": local_ip.to_string(),
               "rtp_start_port": 25000, "rtp_end_port": 29998 }
         ]))
-        .unwrap();
+        .must();
         proxy
             .realms
             .get_or_insert_with(Vec::new)
@@ -18670,7 +18736,7 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
             .with_network_profiles(profiles, Some("wan".into()))
             .build()
             .await
-            .unwrap();
+            .must();
         let server = built.get_inner();
         let module = CallModule::new(config, server.clone());
         let cookie = TransactionCookie::default();
@@ -18687,11 +18753,11 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
             None,
         );
         let (mut tx, _endpoint) = create_transaction(request).await;
-        let caller = SipUser::try_from(&tx).unwrap();
+        let caller = SipUser::try_from(&tx).must();
         let plan = module
             .build_dialplan(&mut tx, cookie, &caller)
             .await
-            .unwrap();
+            .must();
         assert_eq!(plan.media.external_ip.as_deref(), Some("192.0.2.2"));
         let base = plan.fork_for_target();
         let (mut session, _handle, _commands) =
@@ -18709,8 +18775,8 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
             _ => "192.0.2.1",
         };
         // Generate actual SDP without receiving any RTP from the caller.
-        session.ensure_caller_leg().await.unwrap();
-        let early_answer = session.media.answer.clone().unwrap();
+        session.ensure_caller_leg().await.must();
+        let early_answer = session.media.answer.clone().must();
         assert!(
             early_answer.contains(&format!("c=IN IP4 {expected_a}")),
             "{case}: {early_answer}"
@@ -18732,7 +18798,7 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
         let expected_bind = if case == "same_profile" {
             local_ip
         } else {
-            "0.0.0.0".parse().unwrap()
+            "0.0.0.0".parse().must()
         };
         assert_eq!(caller_cfg.bind_ips, vec![expected_bind]);
         let callee_cfg = session.build_leg_config(
@@ -18746,7 +18812,7 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
         let (peer, offer) = session
             .create_leg_peer(&LegId::from("callee"), crate::media::TransportMode::Rtp)
             .await
-            .unwrap();
+            .must();
         assert!(offer.contains("c=IN IP4 192.0.2.2"), "{case}: {offer}");
         drop(peer);
 
@@ -18762,12 +18828,12 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
         );
         let retry_plan = SipSession::plan_for_attempt(&server, &base, &attempt);
         session.activate_attempt(&attempt, retry_plan).await;
-        session.ensure_caller_leg().await.unwrap();
+        session.ensure_caller_leg().await.must();
         assert_eq!(session.media.answer.as_deref(), Some(early_answer.as_str()));
         let (peer, offer) = session
             .create_leg_peer(&LegId::from("callee"), crate::media::TransportMode::Rtp)
             .await
-            .unwrap();
+            .must();
         assert!(offer.contains("c=IN IP4 192.0.2.4"), "{case}: {offer}");
         drop(peer);
     }
@@ -18811,7 +18877,7 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
                 { "id": "lan", "external_ip": "192.0.2.10", "bind_ip": local_ip.to_string(),
                   "rtp_start_port": 12000, "rtp_end_port": 19998 }
             ]))
-            .unwrap();
+            .must();
             (
                 profiles,
                 Some("lan".to_string()),
@@ -18842,7 +18908,7 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
             .with_network_profiles(profiles, default_profile)
             .build()
             .await
-            .unwrap();
+            .must();
         let server = built.get_inner();
 
         let module = CallModule::new(config, server.clone());
@@ -18855,11 +18921,11 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
             None,
         );
         let (mut tx, _endpoint) = create_transaction(request).await;
-        let caller = SipUser::try_from(&tx).unwrap();
+        let caller = SipUser::try_from(&tx).must();
         let plan = module
             .build_dialplan(&mut tx, cookie, &caller)
             .await
-            .unwrap();
+            .must();
 
         let (mut session, _handle, _commands) =
             build_session_with_cmd_rx_on(server.clone(), plan).await;
@@ -18870,8 +18936,8 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
             )
             .into(),
         );
-        session.ensure_caller_leg().await.unwrap();
-        let answer = session.media.answer.as_deref().unwrap();
+        session.ensure_caller_leg().await.must();
+        let answer = session.media.answer.as_deref().must();
         assert!(
             answer.contains(&format!("c=IN IP4 {expected_a}")),
             "use_profile={use_profile}: {answer}"
@@ -18893,12 +18959,12 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
         );
         assert_eq!(
             callee_cfg.bind_ips,
-            vec!["0.0.0.0".parse::<std::net::IpAddr>().unwrap()]
+            vec!["0.0.0.0".parse::<std::net::IpAddr>().must()]
         );
         let (peer, offer) = session
             .create_leg_peer(&LegId::from("callee"), crate::media::TransportMode::Rtp)
             .await
-            .unwrap();
+            .must();
         assert!(
             offer.contains("c=IN IP4 198.51.100.44"),
             "use_profile={use_profile}: {offer}"
@@ -18941,24 +19007,24 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
                 "alice",
                 Some("rustpbx.com"),
                 crate::call::Location {
-                    aor: "sip:alice@rustpbx.com".try_into().unwrap(),
+                    aor: "sip:alice@rustpbx.com".try_into().must(),
                     destination: Some(rsipstack::transport::SipAddr {
                         r#type: Some(rsipstack::sip::Transport::Udp),
-                        addr: "192.168.174.1:5060".try_into().unwrap(),
+                        addr: "192.168.174.1:5060".try_into().must(),
                     }),
                     ..Default::default()
                 },
             )
             .await
-            .unwrap();
+            .must();
         let profiles: Vec<NetworkProfile> = serde_json::from_value(serde_json::json!([
             { "id": "lan", "external_ip": "192.0.2.10", "bind_ip": local_ip.to_string(),
               "rtp_start_port": 12000, "rtp_end_port": 19998 },
             { "id": "wan", "external_ip": "198.51.100.1", "bind_ip": "0.0.0.0",
               "rtp_start_port": 20000, "rtp_end_port": 24998 }
         ]))
-        .unwrap();
-        let lan = profiles.iter().find(|p| p.id == "lan").unwrap().clone();
+        .must();
+        let lan = profiles.iter().find(|p| p.id == "lan").must().clone();
         server.network_profiles.store(Arc::new(profiles));
         server.default_network_profile.store(Arc::new(lan));
 
@@ -18977,11 +19043,11 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
             None,
         );
         let (mut tx, _endpoint) = create_transaction(request).await;
-        let caller = SipUser::try_from(&tx).unwrap();
+        let caller = SipUser::try_from(&tx).must();
         let plan = module
             .build_dialplan(&mut tx, cookie, &caller)
             .await
-            .unwrap();
+            .must();
 
         let (mut session, _handle, _commands) =
             build_session_with_cmd_rx_on(server.clone(), plan).await;
@@ -18992,8 +19058,8 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
             )
             .into(),
         );
-        session.ensure_caller_leg().await.unwrap();
-        let answer = session.media.answer.as_deref().unwrap();
+        session.ensure_caller_leg().await.must();
+        let answer = session.media.answer.as_deref().must();
         assert!(answer.contains("c=IN IP4 198.51.100.44"), "{answer}");
         let caller_cfg = session.build_leg_config(
             &LegId::from("caller"),
@@ -19014,7 +19080,7 @@ async fn inbound_media_network_survives_outbound_profiles_and_retry() {
         let (peer, offer) = session
             .create_leg_peer(&LegId::from("callee"), crate::media::TransportMode::Rtp)
             .await
-            .unwrap();
+            .must();
         assert!(offer.contains("c=IN IP4 192.0.2.10"), "{offer}");
         drop(peer);
     }
@@ -19074,8 +19140,8 @@ async fn per_leg_network_profile_drives_both_sip_contact_and_rtp() {
             "rtp_end_port": 29998
         }
     ]))
-    .unwrap();
-    let lan = profiles.iter().find(|p| p.id == "lan").unwrap().clone();
+    .must();
+    let lan = profiles.iter().find(|p| p.id == "lan").must().clone();
     server.network_profiles.store(Arc::new(profiles));
     server.default_network_profile.store(Arc::new(lan));
 
@@ -19094,11 +19160,11 @@ async fn per_leg_network_profile_drives_both_sip_contact_and_rtp() {
         None,
     );
     let (mut tx, _endpoint) = create_transaction(request).await;
-    let caller = SipUser::try_from(&tx).unwrap();
+    let caller = SipUser::try_from(&tx).must();
     let plan = module
         .build_dialplan(&mut tx, cookie, &caller)
         .await
-        .unwrap();
+        .must();
 
     // A-leg carries the inbound IMS profile for RTP, and the inbound trunk's
     // profile drives its SIP Contact at dialog creation.
@@ -19116,11 +19182,11 @@ async fn per_leg_network_profile_drives_both_sip_contact_and_rtp() {
     let caller_contact = server
         .contact_uri_for_transport_with_network(
             rsipstack::sip::Transport::Udp,
-            Some("10.213.0.1".parse().unwrap()),
+            Some("10.213.0.1".parse().must()),
             ims_sip_contact.as_ref(),
             plan.caller_media_network.external_ip.as_deref(),
         )
-        .unwrap();
+        .must();
     assert_eq!(caller_contact.host_with_port.to_string(), "10.20.30.10:5656");
 
     // B-leg (unpinned extension) uses default_network_profile ("lan") for BOTH
@@ -19128,10 +19194,10 @@ async fn per_leg_network_profile_drives_both_sip_contact_and_rtp() {
     assert_eq!(plan.media.external_ip, None);
     assert_eq!(plan.media.bind_ip.as_deref(), Some("192.168.10.252"));
     let lan_phone = Location {
-        aor: "sip:1001@192.168.110.65:5060".try_into().unwrap(),
+        aor: "sip:1001@192.168.110.65:5060".try_into().must(),
         destination: Some(rsipstack::transport::SipAddr {
             r#type: Some(rsipstack::sip::Transport::Udp),
-            addr: "192.168.110.65:5060".try_into().unwrap(),
+            addr: "192.168.110.65:5060".try_into().must(),
         }),
         ..Default::default()
     };
@@ -19141,7 +19207,7 @@ async fn per_leg_network_profile_drives_both_sip_contact_and_rtp() {
             plan.media.sip_contact.as_ref(),
             plan.media.external_ip.as_deref(),
         )
-        .unwrap();
+        .must();
     assert_eq!(
         callee_contact.host_with_port.to_string(),
         "192.168.10.252:5656"
@@ -19157,11 +19223,11 @@ async fn per_leg_network_profile_drives_both_sip_contact_and_rtp() {
     );
     assert_eq!(
         caller_cfg.external_ips,
-        vec!["10.20.30.10".parse::<std::net::IpAddr>().unwrap()]
+        vec!["10.20.30.10".parse::<std::net::IpAddr>().must()]
     );
     assert_eq!(
         caller_cfg.bind_ips,
-        vec!["10.20.30.10".parse::<std::net::IpAddr>().unwrap()]
+        vec!["10.20.30.10".parse::<std::net::IpAddr>().must()]
     );
     let callee_cfg = session.build_leg_config(
         &LegId::from("callee"),
@@ -19172,7 +19238,7 @@ async fn per_leg_network_profile_drives_both_sip_contact_and_rtp() {
     assert!(callee_cfg.external_ips.is_empty());
     assert_eq!(
         callee_cfg.bind_ips,
-        vec!["192.168.10.252".parse::<std::net::IpAddr>().unwrap()]
+        vec!["192.168.10.252".parse::<std::net::IpAddr>().must()]
     );
 }
 
@@ -19212,8 +19278,8 @@ async fn four_step_per_leg_rtp_selection_precedence_and_rwi_isolation() {
             "rtp_end_port": 29998
         }
     ]))
-    .unwrap();
-    let lan = profiles.iter().find(|p| p.id == "lan").unwrap().clone();
+    .must();
+    let lan = profiles.iter().find(|p| p.id == "lan").must().clone();
     server.network_profiles.store(Arc::new(profiles));
     server.default_network_profile.store(Arc::new(lan));
 
@@ -19230,7 +19296,7 @@ async fn four_step_per_leg_rtp_selection_precedence_and_rwi_isolation() {
     let mut media = server
         .default_media_config()
         .with_proxy_mode(MediaProxyMode::All);
-    let ims_profile = server.network_profile("ims").unwrap();
+    let ims_profile = server.network_profile("ims").must();
     server.apply_network_profile_to_media(&ims_profile, &mut media);
     let plan = Dialplan::new("rwi-explicit-isolation".into(), req, DialDirection::Inbound)
         .with_media(media);
@@ -19247,7 +19313,7 @@ async fn four_step_per_leg_rtp_selection_precedence_and_rwi_isolation() {
     );
     assert_eq!(
         explicit_callee.external_ips,
-        vec!["10.20.30.10".parse::<IpAddr>().unwrap()]
+        vec!["10.20.30.10".parse::<IpAddr>().must()]
     );
 
     // Independent leg (extension) uses default profile ("lan"),
@@ -19262,7 +19328,7 @@ async fn four_step_per_leg_rtp_selection_precedence_and_rwi_isolation() {
     );
     assert_eq!(
         rwi_ext.external_ips,
-        vec!["192.168.10.252".parse::<IpAddr>().unwrap()]
+        vec!["192.168.10.252".parse::<IpAddr>().must()]
     );
     assert_eq!(rwi_ext.rtp_port_range, Some((40000, 45000)));
 
@@ -19282,7 +19348,7 @@ async fn four_step_per_leg_rtp_selection_precedence_and_rwi_isolation() {
     );
     assert_eq!(
         rwi_explicit_trunk.external_ips,
-        vec!["192.0.2.10".parse::<IpAddr>().unwrap()]
+        vec!["192.0.2.10".parse::<IpAddr>().must()]
     );
     assert_eq!(rwi_explicit_trunk.rtp_port_range, Some((20000, 24998)));
 
@@ -19294,7 +19360,7 @@ async fn four_step_per_leg_rtp_selection_precedence_and_rwi_isolation() {
             Some(&default_net),
         )
         .await
-        .unwrap();
+        .must();
     assert!(
         offer.contains("c=IN IP4 192.168.10.252"),
         "expected default LAN profile IP in RWI SDP offer: {offer}"
@@ -19320,7 +19386,7 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
             "local_networks": ["127.0.0.0/8", "192.168.0.0/16"],
             "contact_lan_use_bind": true
         }))
-        .unwrap();
+        .must();
         server
             .default_network_profile
             .store(Arc::new(default_profile));
@@ -19341,7 +19407,7 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
             "external_ip": null,
             "auto_external_ip": "http://ifconfig.me"
         }))
-        .unwrap();
+        .must();
         server
             .default_network_profile
             .store(Arc::new(default_profile));
@@ -19366,16 +19432,16 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
             "sip_external_ip": null,
             "contact_lan_use_bind": false
         }))
-        .unwrap();
+        .must();
         let sip_contact = rtp_only_profile.sip_contact_config();
         let contact_uri = server
             .contact_uri_for_transport_with_network(
                 rsipstack::sip::Transport::Udp,
-                Some("198.51.100.50".parse().unwrap()),
+                Some("198.51.100.50".parse().must()),
                 Some(&sip_contact),
                 rtp_only_profile.external_ip.as_deref(),
             )
-            .unwrap();
+            .must();
         assert_eq!(contact_uri.host_with_port.to_string(), "203.0.113.5:5656");
     }
 
@@ -19383,8 +19449,8 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
     // extension locations so RWI dynamic-leg INVITEs never emit dual Contact headers.
     {
         let loc = Location {
-            aor: "sip:8001@192.168.110.65:5060".try_into().unwrap(),
-            registered_aor: Some("sip:8001@rustpbx.com".try_into().unwrap()),
+            aor: "sip:8001@192.168.110.65:5060".try_into().must(),
+            registered_aor: Some("sip:8001@rustpbx.com".try_into().must()),
             headers: Some(vec![
                 rsipstack::sip::Header::Contact("<sip:8001@192.168.110.65:5060>".into()),
                 rsipstack::sip::Header::Other("X-Custom".into(), "keep-me".into()),
@@ -19425,8 +19491,8 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
                 "rtp_end_port": 31998
             }
         ]))
-        .unwrap();
-        let lan = profiles.iter().find(|p| p.id == "lan").unwrap().clone();
+        .must();
+        let lan = profiles.iter().find(|p| p.id == "lan").must().clone();
         server.network_profiles.store(Arc::new(profiles));
         server.default_network_profile.store(Arc::new(lan));
 
@@ -19442,7 +19508,7 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
             req,
             crate::call::DialDirection::Inbound,
         )
-        .with_caller("sip:1001@rustpbx.com".try_into().unwrap())
+        .with_caller("sip:1001@rustpbx.com".try_into().must())
         .with_media(
             server
                 .default_media_config()
@@ -19462,29 +19528,29 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
             .into(),
         );
         let lan_ext = Location {
-            aor: "sip:8001@192.168.110.65:5060".try_into().unwrap(),
-            registered_aor: Some("sip:8001@rustpbx.com".try_into().unwrap()),
+            aor: "sip:8001@192.168.110.65:5060".try_into().must(),
+            registered_aor: Some("sip:8001@rustpbx.com".try_into().must()),
             destination: Some(rsipstack::transport::SipAddr {
                 r#type: Some(rsipstack::sip::Transport::Udp),
-                addr: "192.168.110.65:5060".try_into().unwrap(),
+                addr: "192.168.110.65:5060".try_into().must(),
             }),
             ..Default::default()
         };
         let (invite_opt, _, _, _) = session
             .build_target_invite_option(&lan_ext, None, None)
             .await
-            .unwrap();
+            .must();
         assert_eq!(
             invite_opt.contact.host_with_port.to_string(),
             "192.168.10.252:5656"
         );
-        let offer = String::from_utf8(invite_opt.offer.unwrap()).unwrap();
+        let offer = String::from_utf8(invite_opt.offer.must()).must();
         assert!(offer.contains("c=IN IP4 192.168.10.252"), "{offer}");
 
         // Direct SIP URI dial where Location.destination is None (literal IP in AOR):
         // build_target_invite_option must pick the LAN profile for BOTH SDP and Contact.
         let uri_only_lan = Location {
-            aor: "sip:8001@192.168.110.65:5060".try_into().unwrap(),
+            aor: "sip:8001@192.168.110.65:5060".try_into().must(),
             destination: None,
             ..Default::default()
         };
@@ -19492,25 +19558,25 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
         let (uri_invite_opt, _, _, _) = session
             .build_target_invite_option(&uri_only_lan, None, None)
             .await
-            .unwrap();
+            .must();
         assert_eq!(
             uri_invite_opt.contact.host_with_port.to_string(),
             "192.168.10.252:5656"
         );
-        let uri_offer = String::from_utf8(uri_invite_opt.offer.unwrap()).unwrap();
+        let uri_offer = String::from_utf8(uri_invite_opt.offer.must()).must();
         assert!(uri_offer.contains("c=IN IP4 192.168.10.252"), "{uri_offer}");
 
         // Cluster home-proxy hop: when route_via_home_proxy is true, Contact
         // must use home_proxy's IP (LAN) rather than destination's IP (WAN).
         let home_proxy_target = Location {
-            aor: "sip:8001@198.51.100.88:5060".try_into().unwrap(),
+            aor: "sip:8001@198.51.100.88:5060".try_into().must(),
             destination: Some(rsipstack::transport::SipAddr {
                 r#type: Some(rsipstack::sip::Transport::Udp),
-                addr: "198.51.100.88:5060".try_into().unwrap(),
+                addr: "198.51.100.88:5060".try_into().must(),
             }),
             home_proxy: Some(rsipstack::transport::SipAddr {
                 r#type: Some(rsipstack::sip::Transport::Udp),
-                addr: "192.168.110.65:5060".try_into().unwrap(),
+                addr: "192.168.110.65:5060".try_into().must(),
             }),
             ..Default::default()
         };
@@ -19539,7 +19605,7 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
                 Some(&default_lan_contact),
                 Some("198.51.100.77"),
             )
-            .unwrap();
+            .must();
         assert_eq!(hop_contact.host_with_port.to_string(), "192.168.10.252:5656");
     }
 
@@ -19563,11 +19629,11 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
                 "rtp_end_port": 25998
             }
         ]))
-        .unwrap();
+        .must();
         let lan_default = profiles
             .iter()
             .find(|p| p.id == "lan-default")
-            .unwrap()
+            .must()
             .clone();
         server.network_profiles.store(Arc::new(profiles));
         server.default_network_profile.store(Arc::new(lan_default));
@@ -19579,7 +19645,7 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
             None,
         );
         let mut media = server.default_media_config();
-        let ims = server.network_profile("ims").unwrap();
+        let ims = server.network_profile("ims").must();
         server.apply_network_profile_to_media(&ims, &mut media);
         let plan = crate::call::Dialplan::new(
             "rwi-hostname-leg".into(),
@@ -19604,7 +19670,7 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
         assert_eq!(hostname_leg_cfg.rtp_port_range, Some((31000, 31998)));
         assert_eq!(
             hostname_leg_cfg.external_ips,
-            vec!["192.168.10.252".parse::<std::net::IpAddr>().unwrap()]
+            vec!["192.168.10.252".parse::<std::net::IpAddr>().must()]
         );
     }
 
@@ -19629,8 +19695,8 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
                 "rtp_end_port": 25998
             }
         ]))
-        .unwrap();
-        let wan = profiles.iter().find(|p| p.id == "wan").unwrap().clone();
+        .must();
+        let wan = profiles.iter().find(|p| p.id == "wan").must().clone();
         server.network_profiles.store(Arc::new(profiles));
         server.default_network_profile.store(Arc::new(wan));
 
@@ -19644,14 +19710,14 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
         let mut media = server
             .default_media_config()
             .with_proxy_mode(crate::config::MediaProxyMode::All);
-        let ims = server.network_profile("ims").unwrap();
+        let ims = server.network_profile("ims").must();
         server.apply_network_profile_to_media(&ims, &mut media);
         let plan = crate::call::Dialplan::new(
             "blind-transfer-486-rollback".into(),
             req,
             crate::call::DialDirection::Inbound,
         )
-        .with_caller("sip:1001@rustpbx.com".try_into().unwrap())
+        .with_caller("sip:1001@rustpbx.com".try_into().must())
         .with_media(media);
         let (mut session, _h, _c) =
             crate::proxy::tests::test_sip_session_regressions::build_session_with_cmd_rx_on(
@@ -19664,7 +19730,7 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
         let (orig_peer, orig_offer) = session
             .create_leg_peer(&callee_id, crate::media::TransportMode::Rtp)
             .await
-            .unwrap();
+            .must();
         session
             .legs
             .insert(callee_id.clone(), crate::call::domain::Leg::new(callee_id.clone()));
@@ -19673,7 +19739,7 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
 
         // Trigger B2BUA blind transfer without caller_offer so try_single_target
         // fails during dial setup (same rollback path as 486 Busy Here).
-        let refer_to: rsipstack::sip::Uri = "sip:8001@192.168.110.65:5060".try_into().unwrap();
+        let refer_to: rsipstack::sip::Uri = "sip:8001@192.168.110.65:5060".try_into().must();
         let (_callee_tx, mut callee_rx) = tokio::sync::mpsc::unbounded_channel();
         let empty_headers = std::collections::HashMap::new();
         let res = session
@@ -19694,7 +19760,7 @@ async fn p1_regressions_synthetic_default_auto_ip_contact_and_rwi_headers() {
         assert_eq!(session.context.dialplan.media.rtp_end_port, Some(25998));
         let restored_peer = session
             .media_leg(&callee_id)
-            .expect("original callee media leg must be restored");
+            .must();
         assert!(
             Arc::ptr_eq(&orig_peer, &restored_peer),
             "original callee media peer must not be replaced on failed blind transfer"
@@ -19714,7 +19780,7 @@ async fn media_setup_separates_resource_negotiation_and_recording_errors() {
 
     let (server, _) = create_test_server().await;
     let target = Location {
-        aor: "sip:2001@rustpbx.com".try_into().unwrap(),
+        aor: "sip:2001@rustpbx.com".try_into().must(),
         ..Default::default()
     };
 
@@ -19730,7 +19796,7 @@ async fn media_setup_separates_resource_negotiation_and_recording_errors() {
                 None,
             );
             let mut plan = Dialplan::new(sid, request, DialDirection::Inbound)
-                .with_caller("sip:alice@rustpbx.com".parse().unwrap());
+                .with_caller("sip:alice@rustpbx.com".parse().must());
             plan.media.proxy_mode = MediaProxyMode::All;
             let (mut session, _handle, _rx) = build_session_with_cmd_rx_on(server, plan).await;
             session.media_profile.path = MediaPathMode::Anchored;
@@ -19752,13 +19818,13 @@ async fn media_setup_separates_resource_negotiation_and_recording_errors() {
     // 1. Pre-started / failed recording setup does not abort call establishment
     {
         let mut session = new_anchored_session("recording-non-fatal").await;
-        let _ = session.media.recording.setup_recorder_task().unwrap();
+        let _ = session.media.recording.setup_recorder_task().must();
         session.media.caller_offer = Some(valid_offer.to_string());
         session
             .build_target_invite_option(&target, None, None)
             .await
             .ok()
-            .expect("recording setup state must not fail call setup");
+            .must();
     }
 
     // 2. Negotiation / SDP / codec failure -> 488 "Media negotiation failed"
@@ -19785,7 +19851,7 @@ async fn media_setup_separates_resource_negotiation_and_recording_errors() {
             .build_target_invite_option(&target, None, None)
             .await
             .err()
-            .expect("negotiation error must fail");
+            .must();
         assert_eq!(code, 488);
         assert_eq!(
             reason.as_deref(),
@@ -19801,7 +19867,7 @@ async fn media_setup_separates_resource_negotiation_and_recording_errors() {
             .build_target_invite_option(&target, None, None)
             .await
             .ok()
-            .expect("callee INVITE offer setup must succeed");
+            .must();
         let err = session
             .prepare_caller_answer_from_callee_sdp(
                 Some("corrupted callee 200 ok sdp".to_string()),
@@ -19822,12 +19888,12 @@ async fn media_setup_separates_resource_negotiation_and_recording_errors() {
     // 4. True RTP port exhaustion -> 500 "Media resource allocation failed" (sanitized)
     {
         let occupied = loop {
-            let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-            if sock.local_addr().unwrap().port() % 2 == 0 {
+            let sock = std::net::UdpSocket::bind("127.0.0.1:0").must();
+            if sock.local_addr().must().port() % 2 == 0 {
                 break sock;
             }
         };
-        let port = occupied.local_addr().unwrap().port();
+        let port = occupied.local_addr().must().port();
         let request = create_test_request(
             rsipstack::sip::Method::Invite,
             "alice",
@@ -19840,7 +19906,7 @@ async fn media_setup_separates_resource_negotiation_and_recording_errors() {
             request,
             DialDirection::Inbound,
         )
-        .with_caller("sip:alice@rustpbx.com".parse().unwrap());
+        .with_caller("sip:alice@rustpbx.com".parse().must());
         plan.media.proxy_mode = MediaProxyMode::All;
         plan.media.bind_ip = Some("127.0.0.1".to_string());
         plan.media.rtp_start_port = Some(port);
@@ -19854,14 +19920,14 @@ async fn media_setup_separates_resource_negotiation_and_recording_errors() {
             .build_target_invite_option(&target, None, None)
             .await
             .err()
-            .expect("exhausted RTP port range must fail");
+            .must();
         assert_eq!(code, 500);
         assert_eq!(
             reason.as_deref(),
             Some(r#"SIP;cause=500;text="Media resource allocation failed""#)
         );
         assert!(
-            !reason.unwrap().contains(&port.to_string()),
+            !reason.must().contains(&port.to_string()),
             "internal port details must not leak into SIP Reason header"
         );
         drop(occupied);
@@ -19904,7 +19970,7 @@ async fn cleanup_suppressed_cdr_does_not_publish_a_second_record() {
             .await
             .success
     );
-    assert!(completed.await.unwrap());
+    assert!(completed.await.must());
     session.cleanup().await;
     assert!(
         received.try_recv().is_err(),
@@ -19959,7 +20025,7 @@ async fn assert_closed_recording_successor_keeps_the_old_cdr(timed_out: bool) {
         .await;
     if let Some(completed) = completed {
         assert!(
-            !completed.await.unwrap(),
+            !completed.await.must(),
             "a finished successor cannot accept ownership"
         );
     }
@@ -19967,7 +20033,7 @@ async fn assert_closed_recording_successor_keeps_the_old_cdr(timed_out: bool) {
     assert_eq!(
         received
             .try_recv()
-            .expect("the old CDR must survive failed handoff")
+            .must()
             .call_id,
         session.context.session_id
     );
@@ -20007,7 +20073,7 @@ async fn failed_replaced_record_cannot_clear_a_live_successors_gateway_state() {
             &id,
             serde_json::Map::from_iter([("keep".into(), serde_json::json!("successor"))]),
         )
-        .unwrap();
+        .must();
     let (records, mut received) = mpsc::channel(1);
     old.reporter = Some(CallReporter {
         server: server.clone(),
@@ -20018,7 +20084,7 @@ async fn failed_replaced_record_cannot_clear_a_live_successors_gateway_state() {
     drop(
         received
             .try_recv()
-            .expect("failed handoff still reports the old CDR"),
+            .must(),
     );
     assert_eq!(
         gateway.read().get_user_data(&id).get("keep"),
@@ -20096,21 +20162,21 @@ async fn retained_commit_refused_by_the_peer_closes_the_promised_outcome() {
 
         // A real peer dialog for the retained leg so the commit UPDATE goes
         // out on the wire and can be answered.
-        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let peer_addr = peer.local_addr().unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").await.must();
+        let peer_addr = peer.local_addr().must();
         let endpoint = server.endpoint.inner.clone();
         for addr in endpoint.transport_layer.get_addrs() {
             endpoint.transport_layer.del_transport(&addr);
         }
-        let transport = UdpConnection::create_connection("127.0.0.1:0".parse().unwrap(), None, None)
+        let transport = UdpConnection::create_connection("127.0.0.1:0".parse().must(), None, None)
             .await
-            .unwrap();
+            .must();
         let local_addr = transport.get_addr().addr.to_string();
         endpoint.transport_layer.add_transport(transport.into());
         let serving_endpoint = endpoint.clone();
-        let serving = tokio::spawn(async move { serving_endpoint.serve().await.unwrap() });
-        let target: rsipstack::sip::Uri = format!("sip:peer@{peer_addr}").parse().unwrap();
-        let origin: rsipstack::sip::Uri = format!("sip:dispatcher@{local_addr}").parse().unwrap();
+        let serving = tokio::spawn(async move { serving_endpoint.serve().await.must() });
+        let target: rsipstack::sip::Uri = format!("sip:peer@{peer_addr}").parse().must();
+        let origin: rsipstack::sip::Uri = format!("sip:dispatcher@{local_addr}").parse().must();
         let (dialog_tx, mut dialog_rx) = mpsc::unbounded_channel();
         let dial = server.dialog_layer.do_invite(
             InviteOption {
@@ -20124,21 +20190,21 @@ async fn retained_commit_refused_by_the_peer_closes_the_promised_outcome() {
         );
         let mut packet = [0; 8192];
         let answer = async {
-            let (size, source) = peer.recv_from(&mut packet).await.unwrap();
-            let SipMessage::Request(invite) = SipMessage::try_from(&packet[..size]).unwrap() else {
+            let (size, source) = peer.recv_from(&mut packet).await.must();
+            let SipMessage::Request(invite) = SipMessage::try_from(&packet[..size]).must() else {
                 panic!("expected an INVITE on the peer transport");
             };
             let mut response = endpoint.make_response(&invite, StatusCode::OK, None);
             response.headers.retain(|header| !matches!(header, rsipstack::sip::Header::To(_)));
             response.headers.push(rsipstack::sip::Header::To(format!("<{target}>;tag=peer").into()));
             response.headers.push(rsipstack::sip::Header::Contact(format!("<{target}>").into()));
-            peer.send_to(response.to_string().as_bytes(), source).await.unwrap();
+            peer.send_to(response.to_string().as_bytes(), source).await.must();
         };
         let (accepted, ()) = timeout(Duration::from_secs(3), async { tokio::join!(dial, answer) })
             .await
-            .expect("peer SIP dialog must establish");
-        let (dialog, response) = accepted.unwrap();
-        assert_eq!(response.unwrap().status_code, StatusCode::OK);
+            .must();
+        let (dialog, response) = accepted.must();
+        assert_eq!(response.must().status_code, StatusCode::OK);
         while dialog_rx.try_recv().is_ok() {}
 
         let retained = LegId::from("target-agent");
@@ -20171,18 +20237,18 @@ async fn retained_commit_refused_by_the_peer_closes_the_promised_outcome() {
         let mut packet = [0; 8192];
         let update = timeout(Duration::from_secs(3), async {
             loop {
-                let (size, source) = rig.peer.recv_from(&mut packet).await.unwrap();
-                if let SipMessage::Request(request) = SipMessage::try_from(&packet[..size]).unwrap()
+                let (size, source) = rig.peer.recv_from(&mut packet).await.must();
+                if let SipMessage::Request(request) = SipMessage::try_from(&packet[..size]).must()
                     && request.method == rsipstack::sip::Method::Update
                 {
                     let response = endpoint.make_response(&request, status, None);
-                    rig.peer.send_to(response.to_string().as_bytes(), source).await.unwrap();
+                    rig.peer.send_to(response.to_string().as_bytes(), source).await.must();
                     break request;
                 }
             }
         })
         .await
-        .expect("the commit UPDATE must go out");
+        .must();
         // main rides the RFC 7433 UUI header (consult-state=talk), not an
         // X-* commit header (协议红线). The bare presentation marker has no
         // commit facts; an armed commit carries commit-root=<root>.
@@ -20232,8 +20298,8 @@ async fn retained_commit_refused_by_the_peer_closes_the_promised_outcome() {
         // session's own command channel), which closes the promise.
         let command = timeout(Duration::from_secs(3), rig.commands.recv())
             .await
-            .expect("a refusal is reported back to the actor")
-            .expect("command channel open");
+            .must()
+            .must();
         let CallCommand::RetainedCommitRejected { leg } = command else {
             panic!("{status}: unexpected command after a refused commit")
         };
@@ -20329,7 +20395,7 @@ async fn non_trunk_caller_resolves_per_peer_rtp_and_contact_while_trunk_override
     let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
     let event = tokio::select! {
         result = connection.serve_loop(sender) => panic!("UDP receive loop stopped: {result:?}"),
-        event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv()) => event?.unwrap(),
+        event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv()) => event?.must(),
     };
     let TransportEvent::Incoming(rsipstack::sip::SipMessage::Request(inbound_req), conn, _) = event
     else {
@@ -20360,7 +20426,7 @@ async fn non_trunk_caller_resolves_per_peer_rtp_and_contact_while_trunk_override
             "rtp_end_port": 21098
         }
     ]))?;
-    let inner = profiles.iter().find(|p| p.id == "inner").unwrap().clone();
+    let inner = profiles.iter().find(|p| p.id == "inner").must().clone();
     server.network_profiles.store(Arc::new(profiles));
     server.default_network_profile.store(Arc::new(inner));
     server.data_context.trunks.insert(
@@ -20389,7 +20455,7 @@ async fn non_trunk_caller_resolves_per_peer_rtp_and_contact_while_trunk_override
         crate::call::DialDirection::Outbound,
     )
     .with_media(server.default_media_config());
-    let wan_profile = server.network_profile("wan").unwrap();
+    let wan_profile = server.network_profile("wan").must();
     server.apply_network_profile_to_media(&wan_profile, &mut plan.media);
 
     let ctx = crate::proxy::proxy_call::CallContext {
@@ -20415,7 +20481,7 @@ async fn non_trunk_caller_resolves_per_peer_rtp_and_contact_while_trunk_override
             Some(&caller_sip_contact),
             ctx.dialplan.caller_media_network.external_ip.as_deref(),
         )
-        .unwrap();
+        .must();
     assert_eq!(
         contact.host_with_port.to_string(),
         format!("127.0.0.1:{udp_port}")
@@ -20423,7 +20489,7 @@ async fn non_trunk_caller_resolves_per_peer_rtp_and_contact_while_trunk_override
 
     let (session, _h, _c) = build_session_with_cmd_rx_on(
         server.clone(),
-        Arc::try_unwrap(ctx.dialplan).ok().expect("unique dialplan"),
+        Arc::try_unwrap(ctx.dialplan).ok().must(),
     )
     .await;
     let caller_cfg = session.build_leg_config(
@@ -20513,7 +20579,7 @@ async fn non_trunk_caller_resolves_per_peer_rtp_and_contact_while_trunk_override
             Some(&trunk_sip_contact),
             trunk_ctx.dialplan.caller_media_network.external_ip.as_deref(),
         )
-        .unwrap();
+        .must();
     assert_eq!(
         trunk_contact.host_with_port.to_string(),
         format!("192.168.1.222:{udp_port}")
@@ -20581,7 +20647,7 @@ async fn local_proxy_inbound_a_leg_preserves_public_external_ip() -> anyhow::Res
     let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
     let event = tokio::select! {
         result = connection.serve_loop(sender) => panic!("UDP receive loop stopped: {result:?}"),
-        event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv()) => event?.unwrap(),
+        event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv()) => event?.must(),
     };
     let TransportEvent::Incoming(rsipstack::sip::SipMessage::Request(req1), conn1, _) = event
     else {
@@ -20655,7 +20721,7 @@ async fn local_proxy_inbound_a_leg_preserves_public_external_ip() -> anyhow::Res
             Some(&caller_sip_contact),
             ctx1.dialplan.caller_media_network.external_ip.as_deref(),
         )
-        .unwrap();
+        .must();
     assert_eq!(
         contact1.host_with_port.to_string(),
         format!("127.0.0.1:{udp_port}"),
@@ -20664,7 +20730,7 @@ async fn local_proxy_inbound_a_leg_preserves_public_external_ip() -> anyhow::Res
 
     let (session1, _h1, _c1) = build_session_with_cmd_rx_on(
         server.clone(),
-        Arc::try_unwrap(ctx1.dialplan).ok().expect("unique dialplan"),
+        Arc::try_unwrap(ctx1.dialplan).ok().must(),
     )
     .await;
     let (caller_peer, caller_sdp) = session1
@@ -20705,7 +20771,7 @@ async fn local_proxy_inbound_a_leg_preserves_public_external_ip() -> anyhow::Res
     let lan = multi_profiles
         .iter()
         .find(|p| p.id == "lan")
-        .unwrap()
+        .must()
         .clone();
     server.network_profiles.store(Arc::new(multi_profiles));
     server.default_network_profile.store(Arc::new(lan));
@@ -20727,13 +20793,13 @@ async fn local_proxy_inbound_a_leg_preserves_public_external_ip() -> anyhow::Res
             ext_media.sip_contact.as_ref(),
             ext_media.external_ip.as_deref(),
         )
-        .unwrap();
+        .must();
     assert_eq!(
         lan_contact.host_with_port.to_string(),
         format!("192.168.10.252:{udp_port}")
     );
 
-    let carrier_profile = server.network_profile("carrier").unwrap();
+    let carrier_profile = server.network_profile("carrier").must();
     let carrier_contact = server
         .contact_uri_for_transport_with_network(
             rsipstack::sip::Transport::Udp,
@@ -20741,7 +20807,7 @@ async fn local_proxy_inbound_a_leg_preserves_public_external_ip() -> anyhow::Res
             Some(&carrier_profile.sip_contact_config()),
             carrier_profile.external_ip.as_deref(),
         )
-        .unwrap();
+        .must();
     assert_eq!(
         carrier_contact.host_with_port.to_string(),
         format!("10.20.30.10:{udp_port}")

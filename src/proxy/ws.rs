@@ -425,6 +425,28 @@ pub async fn sip_ws_handler(
 
 #[cfg(test)]
 mod channel_cleanup_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use rsipstack::transaction::endpoint::EndpointBuilder;
     use rsipstack::transport::TransportLayer;
@@ -449,7 +471,7 @@ mod channel_cleanup_tests {
             r#type: Some(transport_type_for_test()),
             addr: "203.0.113.7:54321"
                 .parse::<std::net::SocketAddr>()
-                .unwrap()
+                .must()
                 .into(),
         };
         let (_from_ws_tx, from_ws_rx) = mpsc::unbounded_channel();
@@ -461,7 +483,7 @@ mod channel_cleanup_tests {
             None,
         )
         .await
-        .unwrap();
+        .must();
 
         // Register — exactly what ws.rs does on every accepted WS session.
         tl.add_connection(SipConnection::Channel(connection.clone()));
@@ -491,7 +513,7 @@ mod channel_cleanup_tests {
             r#type: Some(transport_type_for_test()),
             addr: "198.51.100.9:5060"
                 .parse::<std::net::SocketAddr>()
-                .unwrap()
+                .must()
                 .into(),
         };
 
@@ -505,7 +527,7 @@ mod channel_cleanup_tests {
             None,
         )
         .await
-        .unwrap();
+        .must();
         tl.add_connection(SipConnection::Channel(old_conn.clone()));
         assert_eq!(tl.connections_count(), 1);
 
@@ -519,7 +541,7 @@ mod channel_cleanup_tests {
             None,
         )
         .await
-        .unwrap();
+        .must();
         tl.add_connection(SipConnection::Channel(new_conn.clone()));
         // Connectionless slot: single handle per peer — the newcomer replaced
         // the old entry (still exactly one slot).
@@ -559,7 +581,7 @@ mod channel_cleanup_tests {
             r#type: Some(transport_type_for_test()),
             addr: "203.0.113.7:54322"
                 .parse::<std::net::SocketAddr>()
-                .unwrap()
+                .must()
                 .into(),
         };
         let (_from_ws_tx, from_ws_rx) = mpsc::unbounded_channel();
@@ -571,7 +593,7 @@ mod channel_cleanup_tests {
             None,
         )
         .await
-        .unwrap();
+        .must();
         let sip_connection = SipConnection::Channel(connection);
         tl.add_connection(sip_connection.clone());
         assert_eq!(tl.connections_count(), 1);
@@ -586,7 +608,7 @@ mod channel_cleanup_tests {
             addr: peer_addr,
             rolling: None,
             conn_kind: "Ws",
-            peer: "203.0.113.7:54323".parse().unwrap(),
+            peer: "203.0.113.7:54323".parse().must(),
         };
         drop(guard);
 
@@ -622,7 +644,7 @@ mod channel_cleanup_tests {
             r#type: Some(transport_type_for_test()),
             addr: "203.0.113.7:54323"
                 .parse::<std::net::SocketAddr>()
-                .unwrap()
+                .must()
                 .into(),
         };
         let (_from_ws_tx, from_ws_rx) = mpsc::unbounded_channel();
@@ -634,7 +656,7 @@ mod channel_cleanup_tests {
             None,
         )
         .await
-        .unwrap();
+        .must();
         let sip_connection = SipConnection::Channel(connection);
         tl.add_connection(sip_connection.clone());
         assert_eq!(tl.connections_count(), 1);
@@ -647,7 +669,7 @@ mod channel_cleanup_tests {
             addr: peer_addr,
             rolling: None,
             conn_kind: "Ws",
-            peer: "203.0.113.7:54323".parse().unwrap(),
+            peer: "203.0.113.7:54323".parse().must(),
         };
         drop(guard);
 

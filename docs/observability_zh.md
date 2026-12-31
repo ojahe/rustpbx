@@ -2,15 +2,9 @@
 
 > 译者注：本文完整翻译自 `observability.md`；代码、配置、指标名、字段名与命令保持原样。
 
-RustPBX 支持两个层级的可观测性，由 Cargo feature flag 控制：
-
-| 层级 | Feature flag | 提供的能力 |
-|---|---|---|
-| 社区版 | `addon-observability`（默认） | Prometheus 抓取端点 + 存活探针 |
-| 商业版 | `addon-telemetry`（取代社区版） | Prometheus + OpenTelemetry 链路追踪（OTLP/gRPC） |
-
-两个层级在编译时互斥。  
-启用 `addon-telemetry` 时，它会安装与社区版相同的 Prometheus recorder 和端点，**另外**提供完整的分布式追踪。
+RustPBX 只有一个可观测性 addon：`addon-observability`（包含在 `default` feature
+集中），提供 Prometheus 抓取端点、存活探针以及可选的 OTLP/HTTP JSON 指标推送。
+不存在单独的 `addon-telemetry` 商业 feature，也不导出 trace/span。
 
 ---
 
@@ -25,32 +19,34 @@ cargo build                          # includes addon-observability
 cargo build --no-default-features    # no observability
 ```
 
-### 配置（`config.toml`）
+### 配置（`observability.toml`）
+
+addon 读取主配置文件同目录下的 `observability.toml`（例如与 `config.toml` 同级的
+`config/observability.toml`）；文件不存在时使用下面展示的默认值。所有键都是顶层键
+（没有 `[metrics]` 表）：
 
 ```toml
-[metrics]
-# Set to false to completely disable both /metrics and /healthz.
+# 设为 false 可同时禁用 /metrics 与 /healthz。
 enabled      = true
 
-# HTTP path served by GET /metrics (Prometheus text format).
+# GET /metrics 的 HTTP 路径（Prometheus 文本格式）。
 path         = "/metrics"
 
-# HTTP path served by GET /healthz (JSON liveness probe).
+# GET /healthz 的 HTTP 路径（JSON 存活探针）。
 healthz_path = "/healthz"
 
-# Optional bearer token.  When set, /metrics requires:
+# 可选 bearer token。配置后 /metrics 要求：
 #   Authorization: Bearer <token>
-# /healthz is always unauthenticated.
+# /healthz 始终无需认证。
 # token = "change-me"
 ```
-
-所有键都是可选的；未提供该配置节时，采用上面展示的默认值。
 
 ### 端点
 
 #### `GET /healthz`
 
-无需认证的存活探针。只要进程仍在运行，就始终返回 HTTP 200。
+无需认证的存活探针。进程运行期间返回 HTTP 200（`"status": "ok"`）；优雅退出排空期间
+返回 HTTP 500 与 `"status": "draining"`，让负载均衡器停止向该节点转发。
 
 ```json
 {
@@ -212,72 +208,32 @@ scrape_configs:
 
 ---
 
-## 商业版层级——OpenTelemetry
+## 可选 OTLP/HTTP 指标推送
 
-> 需要 `addon-telemetry` feature（已包含在 `commerce` feature 集中）。
-
-```sh
-cargo build --features commerce
-```
-
-商业版 addon 会**取代**社区版 addon。它安装同样的 Prometheus 端点，并增加通过 OTLP/gRPC 导出 OpenTelemetry trace 的能力。
-
-### 配置（`config.toml`）
+`addon-observability` addon 还可把每通电话的 RTP 质量指标推送到 OTLP/HTTP **JSON**
+指标采集端（例如 OpenTelemetry Collector 的 `/v1/metrics` 端点）。这里只推送指标，
+不导出分布式追踪 span。相关键同样写在 `observability.toml` 顶层：
 
 ```toml
-[metrics]
-enabled      = true
-path         = "/metrics"
-healthz_path = "/healthz"
-# token = "change-me"
-
-[otel]
-# OTLP gRPC endpoint of your collector (Jaeger / Grafana Tempo / etc.)
-endpoint     = "http://otelcol:4317"
-
-# service.name resource attribute sent with every span.
-service_name = "rustpbx"
-
-# Head-sampling ratio in [0.0, 1.0].  Default: 0.1 (10 %).
-sample_ratio = 0.1
-
-# Also push metrics via OTLP (in addition to Prometheus pull).
-export_metrics = false
-
-# Attach trace IDs to structured log records.
-log_trace_id = true
+# 可选 OTLP/HTTP JSON 指标采集端点（仅接受 http 或 https）。
+# 配置后导出器向该 URL POST application/json；URL 非法时记录告警并禁用 OTLP 导出。
+otlp_endpoint      = "http://127.0.0.1:4318/v1/metrics"
+# 推送间隔（秒，最小 1，默认 15）。
+otlp_interval_secs = 15
+# 单次请求超时（秒，最小 1，默认 5）。
+otlp_timeout_secs  = 5
 ```
 
-### 追踪是如何注入的
+### 导出内容
 
-商业版 addon 使用 `tracing_subscriber::reload`，在 SDK 完成初始化后，将空操作占位层热替换为真正的 OpenTelemetry 层。这样可以避免“必须先有 subscriber，而 OTel SDK 又尚未就绪”的先有鸡还是先有蛋问题。
-
-```
-main()
-  └─ observability::init_reload_layer()   ← placeholder layer registered first
-       └─ tracing_subscriber::registry()
-            .with(reload_layer)
-            .with(env_filter)
-            .with(fmt_layer)
-            .try_init()
-
-TelemetryAddon::initialize()
-  └─ init OTel SDK + OTLP exporter
-  └─ observability::install_otel_layer()  ← hot-swaps placeholder with OTel layer
-```
-
-### 每次通话发出的 Span 事件
-
-每次通话结束时，商业版 hook 都会发出结构化的 `tracing::info!` 事件；OTel 层会拾取该事件并将其转换为 OTLP span 事件：
-
-| 字段 | 说明 |
-|---|---|
-| `call_id` | 唯一通话标识符 |
-| `direction` | `inbound` / `outbound` / `internal` |
-| `result` | `ok` / `redirect` / `rejected` / `failed` |
-| `duration_s` | 通话总时长（秒，浮点数） |
-| `talk_s` | 已接听通话的通话时间 |
-| `status_code` | 最终 SIP 响应码 |
+* 没有保留的通话质量样本的 tick 会跳过（不发空 POST）。
+* 请求体为 JSON 编码的 OTLP `ExportMetricsServiceRequest`，资源属性为
+  `service.name = "rustpbx"` 与 `service.version`，scope 为 `rustpbx.telemetry`。
+* 每个样本导出为 gauge 数据点（时间范围从导出器启动到当前 tick），数据点属性为
+  `call.id`（字符串）、`tenant.id`（整数）、`trunk`（字符串），指标为：
+  `rustpbx_call_rtp_packets_sent`、`rustpbx_call_rtp_packets_received`、
+  `rustpbx_call_rtp_jitter_ms`、`rustpbx_call_rtp_loss_percent`、`rustpbx_call_mos`。
+* 投递失败（非 2xx 或网络错误）仅记录不带端点 URL 的告警日志；导出不会阻塞或影响通话处理。
 
 ---
 
@@ -314,6 +270,86 @@ histogram_quantile(0.95, rate(rustpbx_call_duration_seconds_bucket[5m]))
 # P95 talk time for answered calls
 histogram_quantile(0.95, rate(rustpbx_call_talk_time_seconds_bucket[5m]))
 ```
+
+## 告警规则示例与运行手册
+
+指标由 `addon-observability` 暴露；未启用该 addon 或 Prometheus 未抓取时，下列规则不会触发。仓库不内置告警引擎或默认阈值，下面的 Prometheus 规则是起点，阈值需按业务基线调整。所有规则都以抓取目标 `up == 0` 作为最基础的“抓不到指标”告警。
+
+```yaml
+groups:
+  - name: rustpbx
+    rules:
+      - alert: RustPbxTargetDown
+        expr: up{job="rustpbx"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "rustpbx 指标端点不可抓取"
+          description: "Prometheus 连续 1 分钟无法抓取 {{ $labels.instance }}，先确认进程存活与指标端口/鉴权。"
+
+      - alert: RustPbxProcessRestarted
+        expr: rustpbx_process_uptime_seconds < 300
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "rustpbx 最近发生过重启"
+          description: "进程运行时长低于 5 分钟，检查崩溃日志、OOM 与部署记录。"
+
+      - alert: RustPbxTrunkOffline
+        expr: rustpbx_trunk_status == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "中继 {{ $labels.trunk_id }} 离线"
+          description: "中继在线状态为 0 持续 2 分钟；检查对端 REGISTER/OPTIONS、网络与凭据。"
+
+      - alert: RustPbxCallFailureRateHigh
+        expr: |
+          sum(rate(rustpbx_calls_total{result="failed"}[5m]))
+            / clamp_min(sum(rate(rustpbx_calls_total[5m])), 1e-9) > 0.1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "通话失败率超过 10%"
+          description: "按 direction 拆分排查 5xx 响应、路由与中继。"
+
+      - alert: RustPbxAuthFailuresSpike
+        expr: sum by (method, reason) (rate(rustpbx_auth_failure_total[5m])) > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "认证失败速率异常（method={{ $labels.method }}, reason={{ $labels.reason }}）"
+          description: "可能存在凭据错误、扫描或攻击；核对来源与封禁策略。"
+
+      - alert: RustPbxQueueBacklog
+        expr: rustpbx_queue_size > 20
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "队列 {{ $labels.queue }} 积压"
+          description: "检查坐席在线数与队列路由/溢出配置。"
+
+      - alert: RustPbxResourcePressure
+        expr: |
+          rustpbx_process_open_fds > 4096
+            or rustpbx_process_resident_memory_bytes > 4 * 1024 * 1024 * 1024
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "rustpbx 文件描述符或常驻内存偏高"
+          description: "结合调用量判断是否泄漏；检查连接/媒体资源清理。"
+```
+
+运行手册（处置顺序）：
+
+1. 先看 `up` 与 `/metrics` 是否可达、`rustpbx_info` 的 `version` 是否为预期发布版本。
+2. 中继离线优先核对 `rustpbx_trunk_status{trunk_id}` 与对应 SIP 日志/对端状态；不要只看失败计数。
+3. 失败率/认证异常用 `direction`、`result`、`method`、`reason` 标签下钻；指标只提供聚合计数，单通定位仍需 SIP 日志/CDR。
+4. 队列积压检查坐席状态、`rustpbx_queue_abandoned_total` 与溢出配置。
+5. 资源类告警结合 `rustpbx_process_uptime_seconds` 排除重启造成的假下降。
+6. 告警恢复后记录时间窗与标签，便于复盘；阈值调整需基于至少一个业务周期的历史数据。
+
+注意：`rustpbx_calls_total` 的 `result` 标签只有 `ok`/`redirect`/`rejected`/`failed`；`rustpbx_trunk_status` 依赖中继探测更新；直方图类指标告警应使用 `histogram_quantile` 配合 `_bucket`。本地测试只能验证指标渲染，不能证明线上告警规则已部署或阈值合理。
 
 ## 持续保存媒体处理阶段证据
 

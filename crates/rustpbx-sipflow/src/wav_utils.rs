@@ -654,6 +654,29 @@ fn compose_leg_chunk_owned(
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use bytes::Bytes;
 
@@ -707,7 +730,7 @@ mod tests {
         let map = build_payload_type_map(&[item]);
         let descriptor = map
             .get(&101)
-            .expect("telephone-event payload should be parsed");
+            .must();
         assert_eq!(descriptor.codec, CodecType::TelephoneEvent);
         assert_eq!(descriptor.clock_rate, 8000);
     }
@@ -771,7 +794,7 @@ mod tests {
         )];
 
         let wav = generate_wav_from_packets_with_map_ex(&packets, &payload_map, true)
-            .expect("wav generation should succeed");
+            .must();
 
         assert!(
             wav.len() < 100_000,
@@ -814,7 +837,7 @@ mod tests {
         ];
 
         let wav = generate_wav_from_packets_with_map_ex(&packets, &payload_map, true)
-            .expect("wav generation should succeed");
+            .must();
         let left = left_channel_pcm_samples(&wav);
 
         for (index, window) in left.chunks(320).take(4).enumerate() {
@@ -848,7 +871,7 @@ mod tests {
         ];
 
         let wav = generate_wav_from_packets_with_map_ex(&packets, &payload_map, true)
-            .expect("wav generation should succeed");
+            .must();
         let right = right_channel_pcm_samples(&wav);
         let audible_windows = right
             .chunks(320)
@@ -1045,7 +1068,7 @@ mod tests {
 
         // 2c. force_pcm = true, exactly like the real export path.
         let wav = generate_wav_from_packets_with_map_ex(&packets, &payload_map, true)
-            .expect("sipflow wav export should succeed");
+            .must();
 
         // ---- Verify: digit '5' => 770 / 1336 Hz on leg 0 (left channel) ----
         let left = left_channel_pcm_samples(&wav);
@@ -1082,7 +1105,7 @@ mod tests {
                 .map(|i| (i.leg.unwrap_or(0), i.timestamp, i.payload.to_vec()))
                 .collect();
             let wav = generate_wav_from_packets_with_map_ex(&packets, &payload_map, true)
-                .expect("export should succeed");
+                .must();
             let left = left_channel_pcm_samples(&wav);
             assert_dtmf_present(&left, row, col, &format!("digit {name}"));
         }
@@ -1114,7 +1137,7 @@ mod tests {
             .collect();
 
         let wav = generate_wav_from_packets_with_map_ex(&packets, &payload_map, true)
-            .expect("wav generation should succeed");
+            .must();
         let left = left_channel_pcm_samples(&wav);
         let audible_windows = left
             .chunks(320)
@@ -1205,7 +1228,7 @@ mod tests {
         }));
 
         let wav = generate_wav_from_packets_with_map_ex(&packets, &payload_map, true)
-            .expect("wav generation should succeed with SSRC change");
+            .must();
 
         let duration_secs = (wav.len() - 44) as f64 / (16000.0 * 2.0 * 2.0); // 16kHz stereo 16-bit
 
@@ -1264,7 +1287,7 @@ mod tests {
         }));
 
         let wav = generate_wav_from_packets_with_map_ex(&packets, &payload_map, true)
-            .expect("wav generation should succeed");
+            .must();
 
         let duration_secs = (wav.len() - 44) as f64 / (16000.0 * 2.0 * 2.0);
 
@@ -1301,7 +1324,7 @@ mod tests {
         ];
 
         let wav = generate_wav_from_packets_ex(&packets, true)
-            .expect("wav generation should succeed despite mismatched timestamps");
+            .must();
 
         // Output is tiny because wall-clock span is only 20ms.
         assert!(

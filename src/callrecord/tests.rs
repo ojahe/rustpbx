@@ -1,3 +1,25 @@
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use super::*;
 use crate::callrecord::CallRecordRow;
 use crate::callrecord::{
@@ -43,7 +65,7 @@ fn make_record() -> CallRecord {
 async fn in_memory_db() -> DatabaseConnection {
     crate::models::connect_db("sqlite::memory:", None)
         .await
-        .unwrap()
+        .must()
 }
 
 async fn count_rows(db: &DatabaseConnection, table: &str) -> i64 {
@@ -77,8 +99,8 @@ fn test_call_record_row_from_record() {
     assert_eq!(row.from_number.as_deref(), Some("+1234567890"));
     assert_eq!(row.caller_name.as_deref(), Some("Alice"));
     assert!(row.ended_at.is_some());
-    let ring_time = record.ring_time.unwrap().to_rfc3339();
-    let answer_time = record.answer_time.unwrap().to_rfc3339();
+    let ring_time = record.ring_time.must().to_rfc3339();
+    let answer_time = record.answer_time.must().to_rfc3339();
     assert_eq!(
         row.metadata
             .as_ref()
@@ -145,7 +167,7 @@ fn test_derive_daily_url_non_sqlite() {
 #[tokio::test]
 async fn test_create_call_record_table() {
     let db = in_memory_db().await;
-    create_call_record_table(&db, "test_cdrs").await.unwrap();
+    create_call_record_table(&db, "test_cdrs").await.must();
     // Verify table exists by querying it
     let rows = db
         .execute_raw(sea_orm::Statement::from_string(
@@ -162,21 +184,21 @@ async fn assert_call_record_indexes_created_once(db: &DatabaseConnection, table:
     use sea_orm::ConnectionTrait;
     let names = ["call_id", "session_id", "started_at", "status"].map(|c| format!("idx_{table}_{c}"));
     let manager = sea_orm_migration::SchemaManager::new(db);
-    create_call_record_table(db, table).await.unwrap();
+    create_call_record_table(db, table).await.must();
     for name in &names {
-        assert!(manager.has_index(table, name).await.unwrap(), "{name}");
+        assert!(manager.has_index(table, name).await.must(), "{name}");
     }
-    create_call_record_table(db, table).await.unwrap();
+    create_call_record_table(db, table).await.must();
 
     let drop = sea_orm::sea_query::Index::drop()
         .name(names[3].as_str())
         .table(sea_orm::sea_query::Alias::new(table))
         .to_owned();
-    db.execute_raw(db.get_database_backend().build(&drop)).await.unwrap();
-    assert!(!manager.has_index(table, &names[3]).await.unwrap());
-    create_call_record_table(db, table).await.unwrap();
+    db.execute_raw(db.get_database_backend().build(&drop)).await.must();
+    assert!(!manager.has_index(table, &names[3]).await.must());
+    create_call_record_table(db, table).await.must();
     for name in &names {
-        assert!(manager.has_index(table, name).await.unwrap(), "{name}");
+        assert!(manager.has_index(table, name).await.must(), "{name}");
     }
 }
 
@@ -189,52 +211,52 @@ async fn test_call_record_indexes_created_once_sqlite() {
 #[ignore = "requires RUSTPBX_POSTGRES_TEST_URL pointing to a PostgreSQL test database"]
 async fn test_call_record_indexes_created_once_postgres() {
     use sea_orm::{ConnectOptions, ConnectionTrait, Database};
-    let mut options = ConnectOptions::new(std::env::var("RUSTPBX_POSTGRES_TEST_URL").unwrap());
+    let mut options = ConnectOptions::new(std::env::var("RUSTPBX_POSTGRES_TEST_URL").must());
     options.max_connections(1);
-    let db = Database::connect(options).await.unwrap();
+    let db = Database::connect(options).await.must();
     db.execute_unprepared(
         "DROP SCHEMA IF EXISTS cdr_index_test CASCADE; CREATE SCHEMA cdr_index_test; \
          SET search_path TO cdr_index_test",
     )
     .await
-    .unwrap();
+    .must();
     assert_call_record_indexes_created_once(&db, "test_cdrs").await;
-    db.execute_unprepared("DROP SCHEMA cdr_index_test CASCADE").await.unwrap();
+    db.execute_unprepared("DROP SCHEMA cdr_index_test CASCADE").await.must();
 }
 
 #[tokio::test]
 #[ignore = "requires RUSTPBX_MYSQL_TEST_URL pointing to a MySQL test server"]
 async fn test_call_record_indexes_created_once_mysql() {
     use sea_orm::{ConnectOptions, ConnectionTrait, Database};
-    let mut options = ConnectOptions::new(std::env::var("RUSTPBX_MYSQL_TEST_URL").unwrap());
+    let mut options = ConnectOptions::new(std::env::var("RUSTPBX_MYSQL_TEST_URL").must());
     options.max_connections(1);
-    let db = Database::connect(options).await.unwrap();
+    let db = Database::connect(options).await.must();
     for sql in [
         "DROP DATABASE IF EXISTS rustpbx_cdr_index_test",
         "CREATE DATABASE rustpbx_cdr_index_test",
         "USE rustpbx_cdr_index_test",
     ] {
-        db.execute_unprepared(sql).await.unwrap();
+        db.execute_unprepared(sql).await.must();
     }
     assert_call_record_indexes_created_once(&db, "test_cdrs").await;
-    db.execute_unprepared("DROP DATABASE rustpbx_cdr_index_test").await.unwrap();
+    db.execute_unprepared("DROP DATABASE rustpbx_cdr_index_test").await.must();
 }
 
 #[tokio::test]
 #[ignore = "requires RUSTPBX_POSTGRES_TEST_URL pointing to a PostgreSQL test database"]
 async fn test_custom_cdr_postgres_timestamptz_upgrade() {
     use sea_orm::{ConnectOptions, ConnectionTrait, Database, DbBackend, Statement};
-    let mut options = ConnectOptions::new(std::env::var("RUSTPBX_POSTGRES_TEST_URL").unwrap());
+    let mut options = ConnectOptions::new(std::env::var("RUSTPBX_POSTGRES_TEST_URL").must());
     options.max_connections(1);
-    let db = Database::connect(options).await.unwrap();
-    db.execute_unprepared("CREATE SCHEMA custom_cdr_tz_test").await.unwrap();
-    db.execute_unprepared("SET search_path TO custom_cdr_tz_test").await.unwrap();
+    let db = Database::connect(options).await.must();
+    db.execute_unprepared("CREATE SCHEMA custom_cdr_tz_test").await.must();
+    db.execute_unprepared("SET search_path TO custom_cdr_tz_test").await.must();
     db.execute_unprepared("CREATE TABLE test_cdrs (id BIGSERIAL PRIMARY KEY, call_id TEXT, \
          started_at TIMESTAMP NOT NULL, ended_at TIMESTAMP, created_at TIMESTAMPTZ NOT NULL)")
         .await
-        .unwrap();
+        .must();
     // Creating over an old table fixes the naive columns and keeps the rest.
-    create_call_record_table(&db, "test_cdrs").await.unwrap();
+    create_call_record_table(&db, "test_cdrs").await.must();
     let rows = db
         .query_all_raw(Statement::from_string(
             DbBackend::Postgres,
@@ -243,25 +265,25 @@ async fn test_custom_cdr_postgres_timestamptz_upgrade() {
              AND column_name IN ('started_at', 'ended_at', 'created_at')",
         ))
         .await
-        .unwrap();
+        .must();
     assert_eq!(rows.len(), 3);
     for row in rows {
-        assert_eq!(row.try_get::<String>("", "t").unwrap(), "timestamp with time zone");
+        assert_eq!(row.try_get::<String>("", "t").must(), "timestamp with time zone");
     }
-    db.execute_unprepared("DROP SCHEMA custom_cdr_tz_test CASCADE").await.unwrap();
+    db.execute_unprepared("DROP SCHEMA custom_cdr_tz_test CASCADE").await.must();
 }
 
 #[tokio::test]
 async fn test_custom_saver_sqlite_keeps_text_format() {
     use sea_orm::{ConnectionTrait, Statement};
     let db = in_memory_db().await;
-    create_call_record_table(&db, "my_cdrs").await.unwrap();
+    create_call_record_table(&db, "my_cdrs").await.must();
     let saver = crate::callrecord::CustomDatabaseSaver {
         db: db.clone(),
         table_name: "my_cdrs".to_string(),
     };
     let record = make_record();
-    saver.save(std::slice::from_ref(&record)).await.unwrap();
+    saver.save(std::slice::from_ref(&record)).await.must();
     // Typed binds must store the same RFC 3339 text the old string binds did.
     let row = db
         .query_one_raw(Statement::from_string(
@@ -269,43 +291,43 @@ async fn test_custom_saver_sqlite_keeps_text_format() {
             "SELECT CAST(started_at AS TEXT) AS s, CAST(ended_at AS TEXT) AS e FROM my_cdrs",
         ))
         .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.try_get::<String>("", "s").unwrap(), record.start_time.to_rfc3339());
-    assert_eq!(row.try_get::<String>("", "e").unwrap(), record.end_time.to_rfc3339());
+        .must()
+        .must();
+    assert_eq!(row.try_get::<String>("", "s").must(), record.start_time.to_rfc3339());
+    assert_eq!(row.try_get::<String>("", "e").must(), record.end_time.to_rfc3339());
 }
 
 #[tokio::test]
 #[ignore = "requires RUSTPBX_POSTGRES_TEST_URL pointing to a PostgreSQL test database"]
 async fn test_custom_saver_writes_on_postgres() {
     use sea_orm::{ConnectOptions, ConnectionTrait, Database, DbBackend, Statement};
-    let mut options = ConnectOptions::new(std::env::var("RUSTPBX_POSTGRES_TEST_URL").unwrap());
+    let mut options = ConnectOptions::new(std::env::var("RUSTPBX_POSTGRES_TEST_URL").must());
     options.max_connections(1);
-    let db = Database::connect(options).await.unwrap();
-    db.execute_unprepared("CREATE SCHEMA custom_saver_pg_test").await.unwrap();
-    db.execute_unprepared("SET search_path TO custom_saver_pg_test").await.unwrap();
-    create_call_record_table(&db, "my_cdrs").await.unwrap();
+    let db = Database::connect(options).await.must();
+    db.execute_unprepared("CREATE SCHEMA custom_saver_pg_test").await.must();
+    db.execute_unprepared("SET search_path TO custom_saver_pg_test").await.must();
+    create_call_record_table(&db, "my_cdrs").await.must();
     let saver = crate::callrecord::CustomDatabaseSaver {
         db: db.clone(),
         table_name: "my_cdrs".to_string(),
     };
     let mut record = make_record();
-    record.start_time = "2026-10-19T05:55:49.123456Z".parse().unwrap();
+    record.start_time = "2026-10-19T05:55:49.123456Z".parse().must();
     record.end_time = record.start_time + chrono::Duration::seconds(30);
     record.details.metadata = Some(HashMap::from([("k".to_string(), "v".into())]));
-    saver.save(std::slice::from_ref(&record)).await.unwrap();
+    saver.save(std::slice::from_ref(&record)).await.must();
     let row = db
         .query_one_raw(Statement::from_string(
             DbBackend::Postgres,
             "SELECT started_at, ended_at, metadata::text AS metadata FROM my_cdrs",
         ))
         .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.try_get::<chrono::DateTime<Utc>>("", "started_at").unwrap(), record.start_time);
-    assert_eq!(row.try_get::<chrono::DateTime<Utc>>("", "ended_at").unwrap(), record.end_time);
-    assert!(row.try_get::<String>("", "metadata").unwrap().contains("\"k\""));
-    db.execute_unprepared("DROP SCHEMA custom_saver_pg_test CASCADE").await.unwrap();
+        .must()
+        .must();
+    assert_eq!(row.try_get::<chrono::DateTime<Utc>>("", "started_at").must(), record.start_time);
+    assert_eq!(row.try_get::<chrono::DateTime<Utc>>("", "ended_at").must(), record.end_time);
+    assert!(row.try_get::<String>("", "metadata").must().contains("\"k\""));
+    db.execute_unprepared("DROP SCHEMA custom_saver_pg_test CASCADE").await.must();
 }
 
 // ── BuiltinDatabaseSaver ──────────────────────────────────────────────────────
@@ -315,7 +337,7 @@ async fn test_builtin_saver_writes_to_rustpbx_call_records() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let saver = crate::callrecord::BuiltinDatabaseSaver { db: db.clone(), cipher: std::sync::Arc::new(rustpbx_crypto::IdentityCipher) };
     let record = make_record();
     let result = saver.save(std::slice::from_ref(&record)).await;
@@ -331,7 +353,7 @@ async fn test_builtin_saver_inserts_a_batch() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let saver = crate::callrecord::BuiltinDatabaseSaver { db: db.clone(), cipher: std::sync::Arc::new(rustpbx_crypto::IdentityCipher) };
     let records: Vec<_> = (0..DEFAULT_CALL_RECORD_BATCH_SIZE)
         .map(|index| {
@@ -341,7 +363,7 @@ async fn test_builtin_saver_inserts_a_batch() {
         })
         .collect();
 
-    let paths = saver.save(&records).await.unwrap();
+    let paths = saver.save(&records).await.must();
 
     assert_eq!(paths.len(), DEFAULT_CALL_RECORD_BATCH_SIZE);
     assert_eq!(
@@ -403,7 +425,7 @@ async fn exercise_mysql_peer_cdr_writes(
             .filter(Column::CallId.eq(&root))
             .one(db)
             .await?
-            .unwrap();
+            .must();
         if write_batch {
             assert_eq!(owner.database_writeback_id(), Some(root.as_str()));
         }
@@ -419,7 +441,7 @@ async fn exercise_mysql_peer_cdr_writes(
             .filter(Column::CallId.eq(call_id))
             .one(db)
             .await?
-            .unwrap()
+            .must()
             .id;
         peer_tx
             .execute_unprepared(&format!(
@@ -444,7 +466,7 @@ async fn exercise_mysql_peer_cdr_writes(
                          JOIN performance_schema.data_locks l ON l.engine_lock_id=w.requesting_engine_lock_id \
                          WHERE l.object_schema=? AND l.object_name='rustpbx_call_records'",
                         [name.into()],
-                    )).await?.unwrap().try_get::<i64>("", "n")?;
+                    )).await?.must().try_get::<i64>("", "n")?;
                     if waiting > 0 { break; }
                     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                 }
@@ -466,12 +488,12 @@ async fn exercise_mysql_peer_cdr_writes(
             .filter(Column::CallId.eq(root))
             .one(db)
             .await?
-            .unwrap();
+            .must();
         assert_eq!(stored.recording_url.as_deref(), Some("later.wav"));
         return Ok(());
     }
 
-    let stored_id = later.database_writeback_id().unwrap();
+    let stored_id = later.database_writeback_id().must();
     assert_ne!(stored_id, root);
     let episodes = Entity::find()
         .filter(Column::SessionId.eq(root))
@@ -501,7 +523,7 @@ async fn test_persist_call_record_nulls_stale_fk_ids() {
     // extension / sip_trunk / routing) but contain no rows for our ids.
     let db = rustpbx_models::create_db("sqlite::memory:", None)
         .await
-        .expect("migrated in-memory db");
+        .must();
 
     let mut record = make_record();
     record.details.department_id = Some(424242);
@@ -519,14 +541,14 @@ async fn test_persist_call_record_nulls_stale_fk_ids() {
         .filter(Column::CallId.eq(&record.call_id))
         .one(&db)
         .await
-        .unwrap()
-        .expect("row exists");
+        .must()
+        .must();
     assert_eq!(row.department_id, None);
     assert_eq!(row.extension_id, None);
     assert_eq!(row.sip_trunk_id, None);
     assert_eq!(row.route_id, None);
-    let ring_time = record.ring_time.unwrap().to_rfc3339();
-    let answer_time = record.answer_time.unwrap().to_rfc3339();
+    let ring_time = record.ring_time.must().to_rfc3339();
+    let answer_time = record.answer_time.must().to_rfc3339();
     assert_eq!(
         row.metadata
             .as_ref()
@@ -551,7 +573,7 @@ async fn test_persist_call_record_keeps_existing_fk_ids() {
 
     let db = rustpbx_models::create_db("sqlite::memory:", None)
         .await
-        .expect("migrated in-memory db");
+        .must();
 
     // Insert a real extension row so the FK referent exists.
     use sea_orm::{ActiveModelTrait, ActiveValue::Set};
@@ -560,7 +582,7 @@ async fn test_persist_call_record_keeps_existing_fk_ids() {
         display_name: Set(Some("Test".to_string())),
         ..Default::default()
     };
-    let ext = ext.insert(&db).await.expect("extension insert");
+    let ext = ext.insert(&db).await.must();
     assert!(ext.id > 0);
 
     let mut record = make_record();
@@ -574,8 +596,8 @@ async fn test_persist_call_record_keeps_existing_fk_ids() {
         .filter(Column::CallId.eq(&record.call_id))
         .one(&db)
         .await
-        .unwrap()
-        .expect("row exists");
+        .must()
+        .must();
     assert_eq!(row.extension_id, Some(ext.id));
 }
 
@@ -586,7 +608,7 @@ async fn test_persist_call_records_batch_resolves_mixed_fk_ids() {
 
     let db = rustpbx_models::create_db("sqlite::memory:", None)
         .await
-        .expect("migrated in-memory db");
+        .must();
 
     let ext = rustpbx_models::extension::ActiveModel {
         extension: Set("9002".to_string()),
@@ -595,7 +617,7 @@ async fn test_persist_call_records_batch_resolves_mixed_fk_ids() {
     }
     .insert(&db)
     .await
-    .expect("extension insert");
+    .must();
 
     // Record 1: valid extension_id + stale department_id
     let mut r1 = make_record();
@@ -617,7 +639,7 @@ async fn test_persist_call_records_batch_resolves_mixed_fk_ids() {
 
     crate::callrecord::database::persist_call_records(&db, &[r1, r2, r3])
         .await
-        .expect("batch persist should succeed");
+        .must();
 
     for (call_id, expected_ext) in [
         ("batch-fk-1", Some(ext.id)),
@@ -628,8 +650,8 @@ async fn test_persist_call_records_batch_resolves_mixed_fk_ids() {
             .filter(Column::CallId.eq(call_id))
             .one(&db)
             .await
-            .unwrap()
-            .expect("row exists");
+            .must()
+            .must();
         assert_eq!(row.extension_id, expected_ext, "call_id={call_id}");
         assert_eq!(row.department_id, None, "call_id={call_id}");
         assert_eq!(row.sip_trunk_id, None, "call_id={call_id}");
@@ -643,7 +665,7 @@ async fn test_persist_call_records_batch_resolves_mixed_fk_ids() {
 async fn test_custom_saver_writes_full_schema() {
     let db = in_memory_db().await;
     let table = "my_cdrs";
-    create_call_record_table(&db, table).await.unwrap();
+    create_call_record_table(&db, table).await.must();
     let saver = crate::callrecord::CustomDatabaseSaver {
         db: db.clone(),
         table_name: table.to_string(),
@@ -671,14 +693,14 @@ async fn test_custom_saver_writes_full_schema() {
 
 #[tokio::test]
 async fn test_rotating_sqlite_saver_creates_daily_file() {
-    let dir = TempDir::new().unwrap();
+    let dir = TempDir::new().must();
     let base = format!("sqlite://{}/cdr.db", dir.path().display());
     let today = today_string();
     let daily_url = derive_daily_url(&base, &today);
-    let db = crate::models::connect_db(&daily_url, None).await.unwrap();
+    let db = crate::models::connect_db(&daily_url, None).await.must();
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let saver = crate::callrecord::RotatingSqliteSaver {
         base_url: base.clone(),
         table_name: "rustpbx_call_records".to_string(),
@@ -709,7 +731,7 @@ async fn test_rotating_sqlite_saver_creates_daily_file() {
 /// re-locks to publish. Verifies the daily file is created and the row lands.
 #[tokio::test]
 async fn test_rotating_saver_rotates_from_stale_date() {
-    let dir = TempDir::new().unwrap();
+    let dir = TempDir::new().must();
     let base = format!("sqlite://{}/cdr.db", dir.path().display());
     let today = today_string();
     let saver = crate::callrecord::RotatingSqliteSaver {
@@ -739,7 +761,7 @@ async fn test_rotating_saver_rotates_from_stale_date() {
         None,
     )
     .await
-    .unwrap();
+    .must();
     assert_eq!(count_rows(&db, "rustpbx_call_records").await, 1);
 }
 
@@ -748,7 +770,7 @@ async fn test_rotating_saver_rotates_from_stale_date() {
 /// every row must persist (losers reuse the winner's published connection).
 #[tokio::test]
 async fn test_rotating_saver_concurrent_saves_all_persist() {
-    let dir = TempDir::new().unwrap();
+    let dir = TempDir::new().must();
     let base = format!("sqlite://{}/cdr.db", dir.path().display());
     let table = "rustpbx_call_records";
     let saver = Arc::new(crate::callrecord::RotatingSqliteSaver {
@@ -777,8 +799,8 @@ async fn test_rotating_saver_concurrent_saves_all_persist() {
     for h in handles {
         tokio::time::timeout(std::time::Duration::from_secs(30), h)
             .await
-            .expect("save finished within timeout")
-            .expect("task did not panic");
+            .must()
+            .must();
     }
 
     let today = today_string();
@@ -788,7 +810,7 @@ async fn test_rotating_saver_concurrent_saves_all_persist() {
         None,
     )
     .await
-    .unwrap();
+    .must();
     assert_eq!(
         count_rows(&db, table).await,
         TASKS as i64,
@@ -803,12 +825,12 @@ async fn test_builder_without_callrecord_config_uses_builtin_saver() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let manager = CallRecordManagerBuilder::new()
         .with_main_db(db)
         .build()
         .await
-        .unwrap();
+        .must();
     let record = make_record();
     let result = manager.saver.save(std::slice::from_ref(&record)).await;
     assert!(
@@ -816,7 +838,7 @@ async fn test_builder_without_callrecord_config_uses_builtin_saver() {
         "default saver should succeed: {:?}",
         result.err()
     );
-    assert!(result.unwrap()[0].starts_with("rustpbx_call_records/"));
+    assert!(result.must()[0].starts_with("rustpbx_call_records/"));
 }
 
 // ── Builder with custom database requires main_db or database_url ─────────────
@@ -839,7 +861,7 @@ async fn test_database_saver_without_url_needs_main_db() {
         .build()
         .await
         .err()
-        .unwrap();
+        .must();
 
     assert!(
         err.to_string().contains("database_url") || err.to_string().contains("main_db"),
@@ -856,7 +878,7 @@ async fn test_none_config_without_main_db_errors() {
         .build()
         .await
         .err()
-        .expect("should error when no config and no main_db");
+        .must();
 
     assert!(
         err.to_string().contains("main_db"),
@@ -869,7 +891,7 @@ async fn test_none_config_without_main_db_errors() {
 
 #[tokio::test]
 async fn test_local_config_without_main_db_ok() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = TempDir::new().must();
     let root = tmp.path().to_string_lossy().to_string();
 
     let manager = CallRecordManagerBuilder::new()
@@ -882,14 +904,14 @@ async fn test_local_config_without_main_db_ok() {
         })
         .build()
         .await
-        .expect("Local config should not require main_db");
+        .must();
 
     let record = make_record();
     let result = manager.saver.save(std::slice::from_ref(&record)).await;
     assert!(result.is_ok(), "save should succeed: {:?}", result.err());
 
     // File should exist on disk
-    let saved_path = result.unwrap().remove(0);
+    let saved_path = result.must().remove(0);
     assert!(
         std::path::Path::new(&saved_path).exists(),
         "local file should exist: {}",
@@ -899,7 +921,7 @@ async fn test_local_config_without_main_db_ok() {
 
 #[tokio::test]
 async fn test_builder_uses_configured_channel_and_batch_settings() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = TempDir::new().must();
     let manager = CallRecordManagerBuilder::new()
         .with_config(CallRecordConfig {
             channel_capacity: 17,
@@ -912,7 +934,7 @@ async fn test_builder_uses_configured_channel_and_batch_settings() {
         })
         .build()
         .await
-        .unwrap();
+        .must();
 
     assert_eq!(manager.sender.max_capacity(), 17);
     assert_eq!(manager.batch_size, 3);
@@ -947,7 +969,7 @@ async fn test_http_config_without_main_db_ok() {
         })
         .build()
         .await
-        .expect("HTTP config should not require main_db");
+        .must();
 
     // Saver is built; actual POST will fail (no server) but build() itself succeeds.
     let record = make_record();
@@ -978,7 +1000,7 @@ async fn test_s3_config_without_main_db_ok() {
         })
         .build()
         .await
-        .expect("S3 config should not require main_db");
+        .must();
 
     // Saver is built; actual upload will fail (no server) but build() succeeds.
     let record = make_record();
@@ -1004,7 +1026,7 @@ async fn test_database_with_url_without_main_db_ok() {
         })
         .build()
         .await
-        .expect("Database config with database_url should not require main_db");
+        .must();
 
     let record = make_record();
     let result = manager.saver.save(std::slice::from_ref(&record)).await;
@@ -1018,9 +1040,9 @@ async fn test_local_saver_does_not_write_to_db() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
 
-    let tmp = TempDir::new().unwrap();
+    let tmp = TempDir::new().must();
     let root = tmp.path().to_string_lossy().to_string();
 
     let manager = CallRecordManagerBuilder::new()
@@ -1034,14 +1056,14 @@ async fn test_local_saver_does_not_write_to_db() {
         })
         .build()
         .await
-        .unwrap();
+        .must();
 
     let record = make_record();
     manager
         .saver
         .save(std::slice::from_ref(&record))
         .await
-        .unwrap();
+        .must();
 
     // Verify the DB table is empty — Local saver must not have written to it.
     let count = count_rows(&db, "rustpbx_call_records").await;
@@ -1058,20 +1080,20 @@ async fn test_default_db_saver_writes_to_db() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
 
     let manager = CallRecordManagerBuilder::new()
         .with_main_db(db.clone())
         .build()
         .await
-        .unwrap();
+        .must();
 
     let record = make_record();
     manager
         .saver
         .save(std::slice::from_ref(&record))
         .await
-        .unwrap();
+        .must();
 
     let count = count_rows(&db, "rustpbx_call_records").await;
     assert_eq!(count, 1, "default DB saver should write exactly one row");
@@ -1085,13 +1107,13 @@ async fn test_db_saver_persists_cdr_path_in_metadata() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
 
     let manager = CallRecordManagerBuilder::new()
         .with_main_db(db.clone())
         .build()
         .await
-        .unwrap();
+        .must();
 
     let mut record = make_record();
     record.details.cdr_file_path = Some("/old/root/20260728/test-call-id.json".to_string());
@@ -1099,7 +1121,7 @@ async fn test_db_saver_persists_cdr_path_in_metadata() {
         .saver
         .save(std::slice::from_ref(&record))
         .await
-        .unwrap();
+        .must();
 
     use crate::models::call_record::Entity as CallRecordEntity;
     use sea_orm::ColumnTrait;
@@ -1109,12 +1131,12 @@ async fn test_db_saver_persists_cdr_path_in_metadata() {
         .filter(crate::models::call_record::Column::CallId.eq("test-call-id"))
         .one(&db)
         .await
-        .unwrap()
-        .expect("row must exist");
+        .must()
+        .must();
 
     let metadata = saved
         .metadata
-        .expect("metadata must be populated")
+        .must()
         .get("cdr_path")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
@@ -1150,7 +1172,7 @@ async fn test_save_with_http_without_media() {
             body_field: Some("calllog.json".to_string()),
             ..Default::default()
         })
-        .unwrap(),
+        .must(),
         cipher: std::sync::Arc::new(rustpbx_crypto::IdentityCipher),
     }
     .save(std::slice::from_ref(&record))
@@ -1158,7 +1180,7 @@ async fn test_save_with_http_without_media() {
 
     // We expect this to succeed for the JSON upload
     if result.is_ok() {
-        println!("HTTP upload test passed: {:?}", result.unwrap());
+        println!("HTTP upload test passed: {:?}", result.must());
     } else {
         println!(
             "HTTP upload test failed (expected if no internet): {:?}",
@@ -1170,10 +1192,10 @@ async fn test_save_with_http_without_media() {
 #[tokio::test]
 async fn test_save_with_http_with_media() {
     // Create a temporary media file
-    let mut temp_file = NamedTempFile::new().unwrap();
+    let mut temp_file = NamedTempFile::new().must();
     let test_content = b"fake audio content";
-    temp_file.write_all(test_content).unwrap();
-    temp_file.flush().unwrap();
+    temp_file.write_all(test_content).must();
+    temp_file.flush().must();
 
     let media = CallRecordMedia {
         unique_id: None,
@@ -1204,14 +1226,14 @@ async fn test_save_with_http_with_media() {
             body_field: Some("calllog.json".to_string()),
             ..Default::default()
         })
-        .unwrap(),
+        .must(),
         cipher: std::sync::Arc::new(rustpbx_crypto::IdentityCipher),
     }
     .save(std::slice::from_ref(&record))
     .await;
 
     if result.is_ok() {
-        println!("HTTP upload with media test passed: {:?}", result.unwrap());
+        println!("HTTP upload with media test passed: {:?}", result.must());
     } else {
         println!(
             "HTTP upload with media test failed (expected if no internet): {:?}",
@@ -1246,7 +1268,7 @@ async fn test_save_with_http_with_custom_headers() {
             body_field: Some("calllog.json".to_string()),
             ..Default::default()
         })
-        .unwrap(),
+        .must(),
         cipher: std::sync::Arc::new(rustpbx_crypto::IdentityCipher),
     }
     .save(std::slice::from_ref(&record))
@@ -1255,7 +1277,7 @@ async fn test_save_with_http_with_custom_headers() {
     if result.is_ok() {
         println!(
             "HTTP upload with headers test passed: {:?}",
-            result.unwrap()
+            result.must()
         );
     } else {
         println!(
@@ -1291,7 +1313,7 @@ async fn test_save_with_s3_like_with_custom_headers() {
             body_field: Some("calllog.json".to_string()),
             ..Default::default()
         })
-        .unwrap(),
+        .must(),
         cipher: std::sync::Arc::new(rustpbx_crypto::IdentityCipher),
     }
     .save(std::slice::from_ref(&record))
@@ -1300,7 +1322,7 @@ async fn test_save_with_s3_like_with_custom_headers() {
     if result.is_ok() {
         println!(
             "HTTP upload with headers test passed: {:?}",
-            result.unwrap()
+            result.must()
         );
     } else {
         println!(
@@ -1313,10 +1335,10 @@ async fn test_save_with_s3_like_with_custom_headers() {
 #[tokio::test]
 async fn test_save_with_s3_like_with_media() {
     // Create a temporary media file
-    let mut temp_file = NamedTempFile::new().unwrap();
+    let mut temp_file = NamedTempFile::new().must();
     let test_content = b"fake audio content for S3 test";
-    temp_file.write_all(test_content).unwrap();
-    temp_file.flush().unwrap();
+    temp_file.write_all(test_content).must();
+    temp_file.flush().must();
 
     let media = CallRecordMedia {
         unique_id: None,
@@ -1418,7 +1440,7 @@ fn test_hangup_reason_abandoned_display() {
 #[test]
 fn test_hangup_reason_abandoned_from_str() {
     use std::str::FromStr;
-    let reason = CallRecordHangupReason::from_str("abandoned").unwrap();
+    let reason = CallRecordHangupReason::from_str("abandoned").must();
     assert_eq!(reason, CallRecordHangupReason::Abandoned);
 }
 
@@ -1440,7 +1462,7 @@ fn test_hangup_reason_abandoned_roundtrip() {
     use std::str::FromStr;
     let original = CallRecordHangupReason::Abandoned;
     let s = original.to_string();
-    let parsed = CallRecordHangupReason::from_str(&s).unwrap();
+    let parsed = CallRecordHangupReason::from_str(&s).must();
     assert_eq!(original, parsed);
 }
 
@@ -1494,7 +1516,7 @@ impl CallRecordHook for CompletedProbe {
                 "enrich must run before completed"
             );
         }
-        self.log.lock().unwrap().push(self.tag);
+        self.log.lock().must().push(self.tag);
         Ok(())
     }
 }
@@ -1517,7 +1539,7 @@ struct BatchSizeProbe {
 #[async_trait::async_trait]
 impl CallRecordHook for BatchSizeProbe {
     async fn on_record_completed(&self, records: &mut [CallRecord]) -> anyhow::Result<()> {
-        self.sizes.lock().unwrap().push(records.len());
+        self.sizes.lock().must().push(records.len());
         Ok(())
     }
 }
@@ -1528,7 +1550,7 @@ async fn test_manager_flushes_when_batch_size_is_reached() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let manager = CallRecordManagerBuilder::new()
         .with_main_db(db)
         .with_batch_size(2)
@@ -1537,14 +1559,14 @@ async fn test_manager_flushes_when_batch_size_is_reached() {
         }))
         .build()
         .await
-        .unwrap();
+        .must();
     let sender = manager.sender.clone();
     let cancel = manager.cancel_token.clone();
     let first = make_record();
     let mut second = make_record();
     second.call_id = "batch-size-2".to_string();
-    sender.send(first).await.unwrap();
-    sender.send(second).await.unwrap();
+    sender.send(first).await.must();
+    sender.send(second).await.must();
     cancel.cancel();
 
     let serve_handle = tokio::spawn(async move {
@@ -1554,15 +1576,15 @@ async fn test_manager_flushes_when_batch_size_is_reached() {
 
     tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            if sizes.lock().unwrap().as_slice() == [2] {
+            if sizes.lock().must().as_slice() == [2] {
                 break;
             }
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("full batch should flush without waiting for its duration");
-    serve_handle.await.unwrap();
+    .must();
+    serve_handle.await.must();
 }
 
 #[tokio::test]
@@ -1571,7 +1593,7 @@ async fn test_manager_processes_non_empty_recv_many_batch() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let manager = CallRecordManagerBuilder::new()
         .with_main_db(db)
         .with_batch_size(3)
@@ -1580,7 +1602,7 @@ async fn test_manager_processes_non_empty_recv_many_batch() {
         }))
         .build()
         .await
-        .unwrap();
+        .must();
     let sender = manager.sender.clone();
     let cancel = manager.cancel_token.clone();
     let serve_handle = tokio::spawn(async move {
@@ -1588,20 +1610,20 @@ async fn test_manager_processes_non_empty_recv_many_batch() {
         manager.serve().await;
     });
 
-    sender.send(make_record()).await.unwrap();
+    sender.send(make_record()).await.must();
 
     tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            if sizes.lock().unwrap().as_slice() == [1] {
+            if sizes.lock().must().as_slice() == [1] {
                 break;
             }
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("a non-empty recv_many batch should be processed immediately");
+    .must();
     cancel.cancel();
-    serve_handle.await.unwrap();
+    serve_handle.await.must();
 }
 
 #[tokio::test]
@@ -1610,7 +1632,7 @@ async fn test_manager_cancellation_accepts_records_until_shutdown_timeout() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let manager = CallRecordManagerBuilder::new()
         .with_main_db(db)
         .with_hook(Box::new(BatchSizeProbe {
@@ -1618,7 +1640,7 @@ async fn test_manager_cancellation_accepts_records_until_shutdown_timeout() {
         }))
         .build()
         .await
-        .unwrap();
+        .must();
     let sender = manager.sender.clone();
     let cancel = manager.cancel_token.clone();
     let serve_handle = tokio::spawn(async move {
@@ -1630,23 +1652,23 @@ async fn test_manager_cancellation_accepts_records_until_shutdown_timeout() {
     cancel.cancel();
     tokio::time::sleep(Duration::from_millis(10)).await;
 
-    sender.send(make_record()).await.unwrap();
+    sender.send(make_record()).await.must();
 
     tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            if sizes.lock().unwrap().as_slice() == [1] {
+            if sizes.lock().must().as_slice() == [1] {
                 break;
             }
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("a record sent during shutdown should still be processed");
+    .must();
 
     tokio::time::timeout(Duration::from_secs(6), serve_handle)
         .await
-        .expect("the manager should exit when the shutdown timeout is reached")
-        .unwrap();
+        .must()
+        .must();
 }
 
 #[tokio::test]
@@ -1656,7 +1678,7 @@ async fn test_enrich_phase_runs_before_completed_and_can_mutate() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
 
     let manager = CallRecordManagerBuilder::new()
         .with_main_db(db)
@@ -1668,7 +1690,7 @@ async fn test_enrich_phase_runs_before_completed_and_can_mutate() {
         }))
         .build()
         .await
-        .unwrap();
+        .must();
 
     let sender = manager.sender.clone();
     let cancel = manager.cancel_token.clone();
@@ -1687,18 +1709,18 @@ async fn test_enrich_phase_runs_before_completed_and_can_mutate() {
         ..Default::default()
     };
     record.details.queue = None;
-    sender.send(record).await.unwrap();
+    sender.send(record).await.must();
 
     // Wait for the completed probe to record its tag.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
-        if log.lock().unwrap().contains(&"completed") {
+        if log.lock().must().contains(&"completed") {
             break;
         }
         if std::time::Instant::now() > deadline {
             cancel.cancel();
             serve_handle.await.ok();
-            panic!("completed hook never ran; log={:?}", log.lock().unwrap());
+            panic!("completed hook never ran; log={:?}", log.lock().must());
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
@@ -1733,7 +1755,7 @@ async fn test_recording_upload_uses_sipflow_stashed_url() {
         ..Default::default()
     };
     let (hook, _upload_manager, _) =
-        RecordingUploadHook::new(policy).expect("failed to create RecordingUploadHook");
+        RecordingUploadHook::new(policy).must();
     let hook = hook.with_rwi_gateway(gateway.clone());
 
     // Simulate a record where sipflow captured media:
@@ -1776,7 +1798,7 @@ async fn test_recording_upload_uses_sipflow_stashed_url() {
     // Execute — this should read the stashed URL and emit events.
     hook.on_record_completed(std::slice::from_mut(&mut record))
         .await
-        .expect("on_record_completed failed");
+        .must();
 
     // Verify record state: recording_url must stay as the real stashed URL.
     assert_eq!(
@@ -1876,7 +1898,7 @@ async fn test_recording_metadata_filename_falls_back_to_call_id_wav() {
         recording_type: Some(RecordingType::Local),
         ..Default::default()
     };
-    let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).unwrap();
+    let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).must();
     let hook = hook.with_rwi_gateway(gateway.clone());
 
     let now = Utc::now();
@@ -1899,7 +1921,7 @@ async fn test_recording_metadata_filename_falls_back_to_call_id_wav() {
 
     hook.on_record_completed(std::slice::from_mut(&mut record))
         .await
-        .expect("on_record_completed failed");
+        .must();
 
     let mut saw_metadata = false;
     loop {
@@ -1945,7 +1967,7 @@ async fn test_recording_metadata_file_size_uses_stashed_sipflow_size() {
         recording_type: Some(RecordingType::Local),
         ..Default::default()
     };
-    let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).unwrap();
+    let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).must();
     let hook = hook.with_rwi_gateway(gateway.clone());
 
     let now = Utc::now();
@@ -1970,7 +1992,7 @@ async fn test_recording_metadata_file_size_uses_stashed_sipflow_size() {
 
     hook.on_record_completed(std::slice::from_mut(&mut record))
         .await
-        .expect("on_record_completed failed");
+        .must();
 
     let mut saw_metadata = false;
     loop {
@@ -2044,24 +2066,24 @@ async fn test_persist_call_records_writes_session_id_column() {
         .unwrap_or_else(|_| "sqlite::memory:".to_string());
     let db = rustpbx_models::create_db(&url, None)
         .await
-        .expect("migrated test db");
+        .must();
 
     let mut record = make_record();
     record.session_id = Some("initial-root".to_string());
     crate::callrecord::database::persist_call_records(&db, std::slice::from_ref(&record))
         .await
-        .expect("initial persist");
+        .must();
     record.session_id = Some("root-of-call".to_string());
     crate::callrecord::database::persist_call_records(&db, std::slice::from_ref(&record))
         .await
-        .expect("persist");
+        .must();
 
     let row = <rustpbx_models::call_record::Entity as sea_orm::EntityTrait>::find()
         .filter(Column::CallId.eq(&record.call_id))
         .one(&db)
         .await
-        .unwrap()
-        .expect("row exists");
+        .must()
+        .must();
     assert_eq!(
         row.session_id.as_deref(),
         Some("root-of-call"),
@@ -2082,7 +2104,7 @@ async fn test_cluster_sipflow_fragments_survive_cdr_upsert() {
 
     let url = std::env::var("RUSTPBX_CDR_TEST_DATABASE_URL")
         .unwrap_or_else(|_| "sqlite::memory:".to_string());
-    let db = rustpbx_models::create_db(&url, None).await.unwrap();
+    let db = rustpbx_models::create_db(&url, None).await.must();
     for order in ["owner-first", "peer-first", "concurrent"] {
         let mut owner = make_record();
         owner.call_id = format!("fragment-merge-{order}");
@@ -2105,8 +2127,8 @@ async fn test_cluster_sipflow_fragments_survive_cdr_upsert() {
                 database::persist_call_records(&db, std::slice::from_ref(&owner)),
                 database::persist_call_records(&db, std::slice::from_ref(&peer)),
             );
-            owner_result.unwrap();
-            peer_result.unwrap();
+            owner_result.must();
+            peer_result.must();
         } else {
             let records = if order == "owner-first" {
                 [&owner, &peer]
@@ -2116,20 +2138,20 @@ async fn test_cluster_sipflow_fragments_survive_cdr_upsert() {
             for record in records {
                 database::persist_call_records(&db, std::slice::from_ref(record))
                     .await
-                    .unwrap();
+                    .must();
             }
         }
         let row = Entity::find()
             .filter(Column::CallId.eq(&owner.call_id))
             .one(&db)
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         assert_eq!(
             row.recording_url.as_deref(),
             Some("https://example.com/recording.wav")
         );
-        let metadata = row.metadata.unwrap();
+        let metadata = row.metadata.must();
         assert_eq!(metadata["hostname"], "owner");
         assert_eq!(
             metadata["sipflow_fragments"]["owner"],
@@ -2151,7 +2173,7 @@ async fn test_cluster_postcall_metadata_updates_are_atomic() {
 
     let url = std::env::var("RUSTPBX_CDR_TEST_DATABASE_URL")
         .unwrap_or_else(|_| "sqlite::memory:".to_string());
-    let db = rustpbx_models::create_db(&url, None).await.unwrap();
+    let db = rustpbx_models::create_db(&url, None).await.must();
     let mut record = make_record();
     record.call_id = "cluster-postcall-metadata".into();
     record.details.metadata = Some(HashMap::from([(
@@ -2160,7 +2182,7 @@ async fn test_cluster_postcall_metadata_updates_are_atomic() {
     )]));
     database::persist_call_records(&db, std::slice::from_ref(&record))
         .await
-        .unwrap();
+        .must();
     let (trace_a, trace_b, upload) = tokio::join!(
         append_call_trace(
             &db,
@@ -2174,16 +2196,16 @@ async fn test_cluster_postcall_metadata_updates_are_atomic() {
         ),
         update_sipflow_jsonl(&db, &record.call_id, "https://example.com/latest.jsonl"),
     );
-    trace_a.unwrap();
-    trace_b.unwrap();
-    upload.unwrap();
+    trace_a.must();
+    trace_b.must();
+    upload.must();
     let row = Entity::find()
         .filter(Column::CallId.eq(&record.call_id))
         .one(&db)
         .await
-        .unwrap()
-        .unwrap();
-    let metadata = row.metadata.unwrap();
+        .must()
+        .must();
+    let metadata = row.metadata.must();
     assert_eq!(
         metadata["sipflow_fragments"]["owner"],
         "https://example.com/owner.jsonl"
@@ -2192,7 +2214,7 @@ async fn test_cluster_postcall_metadata_updates_are_atomic() {
         metadata["sipflow_jsonl"],
         "https://example.com/latest.jsonl"
     );
-    let trace = metadata["trace"].as_array().unwrap();
+    let trace = metadata["trace"].as_array().must();
     assert!(trace.contains(&serde_json::json!({"event": "upload-a"})));
     assert!(trace.contains(&serde_json::json!({"event": "upload-b"})));
 
@@ -2215,16 +2237,16 @@ async fn test_cluster_postcall_metadata_updates_are_atomic() {
             vec![serde_json::json!({"event": "late-upload"})]
         ),
     );
-    upload_a.unwrap();
-    upload_b.unwrap();
-    late_trace.unwrap();
+    upload_a.must();
+    upload_b.must();
+    late_trace.must();
     let row = Entity::find()
         .filter(Column::CallId.eq(&record.call_id))
         .one(&db)
         .await
-        .unwrap()
-        .unwrap();
-    let metadata = row.metadata.unwrap();
+        .must()
+        .must();
+    let metadata = row.metadata.must();
     assert_eq!(
         metadata["sipflow_fragments"],
         serde_json::json!({
@@ -2235,9 +2257,9 @@ async fn test_cluster_postcall_metadata_updates_are_atomic() {
     );
     assert!(
         ["https://example.com/a.jsonl", "https://example.com/b.jsonl"]
-            .contains(&metadata["sipflow_jsonl"].as_str().unwrap())
+            .contains(&metadata["sipflow_jsonl"].as_str().must())
     );
-    let trace = metadata["trace"].as_array().unwrap();
+    let trace = metadata["trace"].as_array().must();
     assert!(trace.contains(&serde_json::json!({"event": "upload-a"})));
     assert!(trace.contains(&serde_json::json!({"event": "upload-b"})));
     assert!(trace.contains(&serde_json::json!({"event": "late-upload"})));
@@ -2249,13 +2271,13 @@ async fn test_cluster_postcall_metadata_updates_are_atomic() {
         "https://example.com/missing.jsonl",
     )
     .await
-    .unwrap();
+    .must();
     assert!(
         Entity::find()
             .filter(Column::CallId.eq("missing-fragment-row"))
             .one(&db)
             .await
-            .unwrap()
+            .must()
             .is_none()
     );
 }
@@ -2268,7 +2290,7 @@ async fn test_persist_call_records_preserves_recorded_snapshot() {
     // An explicitly supplied database must be a disposable, independently migrated test DB.
     let url = std::env::var("RUSTPBX_CDR_TEST_DATABASE_URL")
         .unwrap_or_else(|_| "sqlite::memory:".to_string());
-    let db = rustpbx_models::create_db(&url, None).await.unwrap();
+    let db = rustpbx_models::create_db(&url, None).await.must();
     let uploaded_url = "https://recordings.example.com/agent.wav";
     for (case, steps) in [
         (
@@ -2295,7 +2317,7 @@ async fn test_persist_call_records_preserves_recorded_snapshot() {
         let mut owner = make_record();
         owner.call_id = format!("recorded-snapshot-{case}");
         owner.session_id = Some(owner.call_id.clone());
-        owner.start_time = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        owner.start_time = chrono::DateTime::from_timestamp(1_800_000_000, 0).must();
         owner.ring_time = Some(owner.start_time + chrono::Duration::seconds(10));
         owner.answer_time = Some(owner.start_time + chrono::Duration::seconds(17));
         owner.end_time = owner.start_time + chrono::Duration::seconds(30);
@@ -2328,7 +2350,7 @@ async fn test_persist_call_records_preserves_recorded_snapshot() {
                     let record = &records[usize::from(step == "delivery")];
                     database::persist_call_records(&db, std::slice::from_ref(record))
                         .await
-                        .unwrap();
+                        .must();
                 }
                 "upload" => {
                     rustpbx_models::call_record::update_recording_url(
@@ -2338,14 +2360,14 @@ async fn test_persist_call_records_preserves_recorded_snapshot() {
                         13,
                     )
                     .await
-                    .unwrap();
+                    .must();
                 }
                 "batch_owner_first" => {
-                    database::persist_call_records(&db, &records).await.unwrap();
+                    database::persist_call_records(&db, &records).await.must();
                 }
                 "batch_delivery_first" => {
                     records.swap(0, 1);
-                    database::persist_call_records(&db, &records).await.unwrap();
+                    database::persist_call_records(&db, &records).await.must();
                     records.swap(0, 1);
                 }
                 _ => unreachable!(),
@@ -2355,14 +2377,14 @@ async fn test_persist_call_records_preserves_recorded_snapshot() {
             .filter(Column::CallId.eq(&records[0].call_id))
             .one(&db)
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         assert_eq!(row.recording_url.as_deref(), Some(uploaded_url), "{case}");
         assert_eq!(row.recording_duration_secs, Some(13), "{case}");
         assert_eq!(row.callee_uri.as_deref(), Some("queue"), "{case}");
         assert_eq!(row.started_at, records[0].start_time, "{case}");
         assert_eq!(row.ended_at, Some(records[0].end_time), "{case}");
-        let metadata = row.metadata.unwrap();
+        let metadata = row.metadata.must();
         assert_eq!(metadata["hostname"], "origin.example.com", "{case}");
         assert!(metadata.get("sipflow_fragments").is_none(), "{case}");
         assert_eq!(
@@ -2378,16 +2400,16 @@ async fn test_persist_call_records_preserves_recorded_snapshot() {
                 .filter(Column::CallId.eq(&records[0].call_id))
                 .exec(&db)
                 .await
-                .unwrap();
+                .must();
             database::persist_call_records(&db, std::slice::from_ref(&records[1]))
                 .await
-                .unwrap();
+                .must();
             let row = Entity::find()
                 .filter(Column::CallId.eq(&records[0].call_id))
                 .one(&db)
                 .await
-                .unwrap()
-                .unwrap();
+                .must()
+                .must();
             assert!(
                 row.metadata.is_none(),
                 "an owner without metadata must keep SQL NULL"
@@ -2407,7 +2429,7 @@ async fn test_three_leg_logical_call_shares_session_id() {
 
     let db = rustpbx_models::create_db("sqlite::memory:", None)
         .await
-        .expect("migrated in-memory db");
+        .must();
 
     let root = {
         let mut r = make_record();
@@ -2429,14 +2451,14 @@ async fn test_three_leg_logical_call_shares_session_id() {
     };
     crate::callrecord::database::persist_call_records(&db, &[root, agent_leg, transfer_leg])
         .await
-        .expect("persist 3 legs");
+        .must();
 
     // Aggregation: every leg of the logical call resolves by session_id.
     let legs = CallRecordEntity::find()
         .filter(Column::SessionId.eq("root-s1"))
         .all(&db)
         .await
-        .unwrap();
+        .must();
     assert_eq!(legs.len(), 3, "all three legs share the root session_id");
 
     // Primary/child derivation: session_id == call_id marks the root row.
@@ -2464,7 +2486,7 @@ async fn test_persist_call_records_writes_leg_timeline() {
 
     let db = rustpbx_models::create_db("sqlite::memory:", None)
         .await
-        .expect("migrated in-memory db");
+        .must();
 
     let mut record = make_record();
     record.leg_timeline.add_event(
@@ -2488,19 +2510,19 @@ async fn test_persist_call_records_writes_leg_timeline() {
 
     crate::callrecord::database::persist_call_records(&db, std::slice::from_ref(&record))
         .await
-        .expect("persist");
+        .must();
 
     let row = CallRecordEntity::find()
         .filter(Column::CallId.eq(&record.call_id))
         .one(&db)
         .await
-        .unwrap()
-        .expect("row exists");
-    let timeline = row.leg_timeline.expect("leg_timeline persisted");
+        .must()
+        .must();
+    let timeline = row.leg_timeline.must();
     let events = timeline
         .get("events")
         .and_then(|v| v.as_array())
-        .expect("events array");
+        .must();
     assert_eq!(events.len(), 3);
     assert_eq!(events[0]["eventType"], "added");
     assert_eq!(events[0]["details"]["target"], "sip:1001@example.com");
@@ -2533,7 +2555,7 @@ fn test_leg_timeline_is_bounded() {
 async fn test_custom_saver_writes_session_id() {
     let db = in_memory_db().await;
     let table = "session_cdrs";
-    create_call_record_table(&db, table).await.unwrap();
+    create_call_record_table(&db, table).await.must();
     let saver = crate::callrecord::CustomDatabaseSaver {
         db: db.clone(),
         table_name: table.to_string(),
@@ -2541,7 +2563,7 @@ async fn test_custom_saver_writes_session_id() {
 
     let mut record = make_record();
     record.session_id = Some("root-x".to_string());
-    saver.save(std::slice::from_ref(&record)).await.unwrap();
+    saver.save(std::slice::from_ref(&record)).await.must();
 
     use sea_orm::{ConnectionTrait, Statement};
     let rows = db
@@ -2551,7 +2573,7 @@ async fn test_custom_saver_writes_session_id() {
             Vec::new(),
         ))
         .await
-        .unwrap();
+        .must();
     let session_id = rows
         .first()
         .and_then(|r| r.try_get::<Option<String>>("", "session_id").ok())
@@ -2613,7 +2635,7 @@ async fn test_ensure_session_id_column_patches_legacy_table() {
         ),
     ))
     .await
-    .unwrap();
+    .must();
 
     crate::callrecord::ensure_session_id_column(&db, table).await;
 
@@ -2645,7 +2667,7 @@ async fn call_count_hook_counts_all_and_failed() {
 
     // An empty batch must not bump anything.
     let mut empty: Vec<CallRecord> = Vec::new();
-    hook.on_record_completed(&mut empty).await.unwrap();
+    hook.on_record_completed(&mut empty).await.must();
     assert_eq!(total.load(Ordering::Relaxed), 0);
     assert_eq!(failed.load(Ordering::Relaxed), 0);
 
@@ -2658,7 +2680,7 @@ async fn call_count_hook_counts_all_and_failed() {
 
     hook.on_record_completed(&mut [ok, rejected, server_err])
         .await
-        .unwrap();
+        .must();
 
     assert_eq!(total.load(Ordering::Relaxed), 3, "every completed leg counts");
     assert_eq!(failed.load(Ordering::Relaxed), 2, ">=400 counts as failed");
@@ -2680,7 +2702,7 @@ async fn test_persist_call_records_skips_rows_owned_by_another_node() {
         let mut ids: Vec<String> = Entity::find()
             .all(db)
             .await
-            .unwrap()
+            .must()
             .into_iter()
             .map(|row| row.call_id)
             .collect();
@@ -2691,7 +2713,7 @@ async fn test_persist_call_records_skips_rows_owned_by_another_node() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let mut minted = make_record();
     minted.call_id = "minted-node".to_string();
     let mut carried = make_record();
@@ -2702,7 +2724,7 @@ async fn test_persist_call_records_skips_rows_owned_by_another_node() {
     // the test fast and leaves the skipping observable.
     database::persist_call_records_waiting(&db, &[minted, carried.clone()], Duration::ZERO)
         .await
-        .unwrap();
+        .must();
     assert_eq!(
         call_ids(&db).await,
         ["minted-node"],
@@ -2713,7 +2735,7 @@ async fn test_persist_call_records_skips_rows_owned_by_another_node() {
     // row belongs to another node, which is not a failure of this one.
     database::persist_call_records_waiting(&db, std::slice::from_ref(&carried), Duration::ZERO)
         .await
-        .unwrap();
+        .must();
     assert_eq!(call_ids(&db).await, ["minted-node"]);
 
     // No marker = write: records built outside the session pipeline (console
@@ -2722,7 +2744,7 @@ async fn test_persist_call_records_skips_rows_owned_by_another_node() {
     assert!(carried.owns_cdr_row());
     database::persist_call_records(&db, std::slice::from_ref(&carried))
         .await
-        .unwrap();
+        .must();
     assert_eq!(call_ids(&db).await, ["adopted-leg", "minted-node"]);
 }
 
@@ -2734,7 +2756,7 @@ async fn test_builtin_save_batch_splits_only_owner_episodes() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let saver = BuiltinDatabaseSaver { db: db.clone(), cipher: std::sync::Arc::new(rustpbx_crypto::IdentityCipher) };
     let mut first = make_record();
     first.session_id = Some(first.call_id.clone());
@@ -2746,22 +2768,22 @@ async fn test_builtin_save_batch_splits_only_owner_episodes() {
 
     save_with_retry(&saver, std::slice::from_mut(&mut first))
         .await
-        .unwrap();
+        .must();
     save_with_retry(&saver, std::slice::from_mut(&mut carried))
         .await
-        .unwrap();
+        .must();
     assert_eq!(
-        Entity::find().all(&db).await.unwrap().len(),
+        Entity::find().all(&db).await.must().len(),
         1,
         "the carrying node must not manufacture a new episode"
     );
 
     save_with_retry(&saver, std::slice::from_mut(&mut later))
         .await
-        .unwrap();
-    let episode = later.database_writeback_id().unwrap();
+        .must();
+    let episode = later.database_writeback_id().must();
     assert_ne!(episode, first.call_id);
-    let rows = Entity::find().all(&db).await.unwrap();
+    let rows = Entity::find().all(&db).await.must();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().any(|row| row.call_id == episode));
 }
@@ -2775,13 +2797,13 @@ async fn test_persist_call_records_waits_for_the_owner_row() {
 
     // File-backed: the owner's write below arrives on another connection,
     // which an in-memory database would not share with this one.
-    let dir = TempDir::new().unwrap();
+    let dir = TempDir::new().must();
     let db = crate::models::connect_db(&format!("sqlite://{}/cdr.db", dir.path().display()), None)
         .await
-        .unwrap();
+        .must();
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let mut carried = make_record();
     carried.call_id = "minted-elsewhere".to_string();
     carried.extensions.insert(CdrRowOwner(false));
@@ -2794,7 +2816,7 @@ async fn test_persist_call_records_waits_for_the_owner_row() {
         tokio::time::sleep(Duration::from_millis(60)).await;
         database::persist_call_records(&owner_db, std::slice::from_ref(&minted))
             .await
-            .unwrap();
+            .must();
     });
     let started = Instant::now();
     database::persist_call_records_waiting(
@@ -2803,13 +2825,13 @@ async fn test_persist_call_records_waits_for_the_owner_row() {
         Duration::from_secs(5),
     )
     .await
-    .unwrap();
-    owner.await.unwrap();
+    .must();
+    owner.await.must();
     assert!(
         started.elapsed() >= Duration::from_millis(60),
         "the save must not return before the owner's row exists"
     );
-    let rows = Entity::find().all(&db).await.unwrap();
+    let rows = Entity::find().all(&db).await.must();
     assert_eq!(rows.len(), 1, "this node added no row of its own");
 }
 
@@ -2818,7 +2840,7 @@ async fn test_persist_call_records_gives_up_when_the_owner_never_writes() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let mut carried = make_record();
     carried.extensions.insert(CdrRowOwner(false));
 
@@ -2829,7 +2851,7 @@ async fn test_persist_call_records_gives_up_when_the_owner_never_writes() {
         Duration::from_millis(80),
     )
     .await
-    .unwrap();
+    .must();
     assert!(started.elapsed() >= Duration::from_millis(80));
     assert!(
         started.elapsed() < Duration::from_secs(2),
@@ -2870,13 +2892,13 @@ struct SeenCallIds {
 #[async_trait::async_trait]
 impl CallRecordHook for SeenCallIds {
     async fn on_record_enrich(&self, records: &mut [CallRecord]) -> anyhow::Result<()> {
-        let mut seen = self.enrich.lock().unwrap();
+        let mut seen = self.enrich.lock().must();
         seen.extend(records.iter().map(|record| record.call_id.clone()));
         Ok(())
     }
 
     async fn on_record_completed(&self, records: &mut [CallRecord]) -> anyhow::Result<()> {
-        let mut seen = self.completed.lock().unwrap();
+        let mut seen = self.completed.lock().must();
         seen.extend(records.iter().map(|record| record.call_id.clone()));
         Ok(())
     }
@@ -2890,7 +2912,7 @@ async fn test_manager_runs_both_hook_phases_for_a_record_it_does_not_persist() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     // The owner's row for the carried leg already exists, as it does when
     // the same hangup is being processed on the minting node at this moment.
     let mut owner_view = make_record();
@@ -2898,7 +2920,7 @@ async fn test_manager_runs_both_hook_phases_for_a_record_it_does_not_persist() {
     owner_view.details.to_number = Some("+owner-view".to_string());
     database::persist_call_records(&db, std::slice::from_ref(&owner_view))
         .await
-        .unwrap();
+        .must();
 
     let enrich = Arc::new(Mutex::new(Vec::new()));
     let completed = Arc::new(Mutex::new(Vec::new()));
@@ -2911,7 +2933,7 @@ async fn test_manager_runs_both_hook_phases_for_a_record_it_does_not_persist() {
         }))
         .build()
         .await
-        .unwrap();
+        .must();
     let sender = manager.sender.clone();
     let serve_handle = tokio::spawn(async move {
         let manager = manager;
@@ -2924,23 +2946,23 @@ async fn test_manager_runs_both_hook_phases_for_a_record_it_does_not_persist() {
     carried.call_id = "adopted-leg".to_string();
     carried.details.to_number = Some("+leg-view".to_string());
     carried.extensions.insert(CdrRowOwner(false));
-    sender.send(minted).await.unwrap();
-    sender.send(carried).await.unwrap();
+    sender.send(minted).await.must();
+    sender.send(carried).await.must();
 
     tokio::time::timeout(Duration::from_secs(2), async {
-        while completed.lock().unwrap().len() < 2 {
+        while completed.lock().must().len() < 2 {
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("both records should reach the completed hook");
+    .must();
     // The batch is fully processed; the manager's drain wait is not under test.
     serve_handle.abort();
 
-    let mut enrich_seen = enrich.lock().unwrap().clone();
+    let mut enrich_seen = enrich.lock().must().clone();
     enrich_seen.sort();
     assert_eq!(enrich_seen, ["adopted-leg", "minted-node"]);
-    let mut completed_seen = completed.lock().unwrap().clone();
+    let mut completed_seen = completed.lock().must().clone();
     completed_seen.sort();
     assert_eq!(
         completed_seen,
@@ -2952,7 +2974,7 @@ async fn test_manager_runs_both_hook_phases_for_a_record_it_does_not_persist() {
         .filter(Column::CallId.is_in(["minted-node", "adopted-leg"]))
         .all(&db)
         .await
-        .unwrap();
+        .must();
     assert_eq!(
         rows.iter()
             .map(|row| row.call_id.as_str())
@@ -3072,7 +3094,7 @@ async fn test_save_retries_a_deadlock_until_it_succeeds() {
     use std::sync::atomic::Ordering;
     let saver = flaky(1, deadlock_error);
     let mut records = [make_record()];
-    let paths = save_with_retry(&saver, &mut records).await.unwrap();
+    let paths = save_with_retry(&saver, &mut records).await.must();
     assert_eq!(paths, ["fake/test-call-id"]);
     assert_eq!(saver.attempts.load(Ordering::SeqCst), 2, "one retry");
 }
@@ -3241,7 +3263,7 @@ async fn cipher_persist_enciphers_row_fields_and_decipher_recovers() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let mut record = make_record();
     record.call_id = "cipher-row-1".into();
     record.details.rewrite.caller_original = "+1234567890".into();
@@ -3253,9 +3275,9 @@ async fn cipher_persist_enciphers_row_fields_and_decipher_recovers() {
         &RoundTripCipher,
     )
     .await
-    .unwrap();
+    .must();
 
-    let rows = CallRecordEntity::find().all(&db).await.unwrap();
+    let rows = CallRecordEntity::find().all(&db).await.must();
     assert_eq!(rows.len(), 1);
     // Raw row: sensitive columns carry envelopes...
     assert_eq!(rows[0].from_number.as_deref(), Some("e1.cdr.+1234567890"));
@@ -3286,7 +3308,7 @@ async fn cipher_persist_survives_an_outage_as_plaintext() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let mut record = make_record();
     record.call_id = "cipher-outage-1".into();
 
@@ -3296,11 +3318,11 @@ async fn cipher_persist_survives_an_outage_as_plaintext() {
         &FailingCipher,
     )
     .await
-    .unwrap();
+    .must();
 
     // Availability policy: the CDR is never lost to a crypto outage — the
     // row lands as plaintext.
-    let rows = CallRecordEntity::find().all(&db).await.unwrap();
+    let rows = CallRecordEntity::find().all(&db).await.must();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].from_number.as_deref(), Some("+1234567890"));
 }
@@ -3310,7 +3332,7 @@ async fn cipher_capacity_guard_keeps_oversized_values_plaintext() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let mut record = make_record();
     record.call_id = "cipher-wide-1".into();
 
@@ -3320,9 +3342,9 @@ async fn cipher_capacity_guard_keeps_oversized_values_plaintext() {
         &WideCipher,
     )
     .await
-    .unwrap();
+    .must();
 
-    let rows = CallRecordEntity::find().all(&db).await.unwrap();
+    let rows = CallRecordEntity::find().all(&db).await.must();
     // from_number ciphertext would not fit VARCHAR(64): plaintext fallback.
     assert_eq!(rows[0].from_number.as_deref(), Some("+1234567890"));
     // TEXT columns have no width cap: the envelope is stored.
@@ -3337,14 +3359,14 @@ async fn cipher_decipher_passes_legacy_plaintext_rows_through() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let mut legacy = make_record();
     legacy.call_id = "cipher-legacy-1".into();
     crate::callrecord::database::persist_call_records(&db, std::slice::from_ref(&legacy))
         .await
-        .unwrap();
+        .must();
 
-    let mut rows = CallRecordEntity::find().all(&db).await.unwrap();
+    let mut rows = CallRecordEntity::find().all(&db).await.must();
     crate::callrecord::decipher_call_record_models(&mut rows, &RoundTripCipher).await;
     assert_eq!(rows[0].from_number.as_deref(), Some("+1234567890"));
 }
@@ -3360,7 +3382,7 @@ async fn cdr_json_file_roundtrips_through_field_walk() {
 
     let content = crate::callrecord::format_call_record_ciphered(&record, &RoundTripCipher)
         .await
-        .unwrap();
+        .must();
     // Sensitive fields are enveloped in the stored file.
     assert!(content.contains("e1.cdr.+1234567890"));
     assert!(!content.contains("\"caller\":\"+1234567890\""));
@@ -3369,16 +3391,16 @@ async fn cdr_json_file_roundtrips_through_field_walk() {
 
     let parsed = crate::callrecord::parse_call_record_ciphered(&content, &RoundTripCipher)
         .await
-        .unwrap();
+        .must();
     assert_eq!(parsed.caller, "+1234567890");
     assert_eq!(parsed.details.from_number.as_deref(), Some("+1234567890"));
-    assert_eq!(parsed.details.metadata.unwrap().get("agent_id").and_then(|v| v.as_str()), Some("agent-1001"));
+    assert_eq!(parsed.details.metadata.must().get("agent_id").and_then(|v| v.as_str()), Some("agent-1001"));
 
     // Legacy plaintext files parse unchanged through the same entry point.
-    let plain = crate::callrecord::format_call_record(&record).unwrap();
+    let plain = crate::callrecord::format_call_record(&record).must();
     let parsed_plain = crate::callrecord::parse_call_record_ciphered(&plain, &RoundTripCipher)
         .await
-        .unwrap();
+        .must();
     assert_eq!(parsed_plain.caller, record.caller);
 }
 
@@ -3387,7 +3409,7 @@ async fn builtin_saver_save_batch_enciphers_through_the_wiring() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let saver = crate::callrecord::BuiltinDatabaseSaver {
         db: db.clone(),
         cipher: Arc::new(RoundTripCipher),
@@ -3396,11 +3418,11 @@ async fn builtin_saver_save_batch_enciphers_through_the_wiring() {
     record.call_id = "saver-cipher-1".into();
     let mut records = [record];
 
-    saver.save_batch(&mut records).await.expect("save_batch");
+    saver.save_batch(&mut records).await.must();
 
     // The full saver wiring (manager → saver → batch persist) enciphers the
     // row, and the stored-id extension still lands for writeback.
-    let rows = CallRecordEntity::find().all(&db).await.unwrap();
+    let rows = CallRecordEntity::find().all(&db).await.must();
     assert_eq!(rows[0].from_number.as_deref(), Some("e1.cdr.+1234567890"));
     assert!(records[0].database_writeback_id().is_some());
 }
@@ -3413,7 +3435,7 @@ async fn disabled_cipher_pipeline_is_byte_identical_passthrough() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     // Default builder: no with_cipher call at all (the production default).
     let saver = crate::callrecord::BuiltinDatabaseSaver {
         db: db.clone(),
@@ -3422,15 +3444,15 @@ async fn disabled_cipher_pipeline_is_byte_identical_passthrough() {
     let mut record = make_record();
     record.call_id = "disabled-flow-1".into();
     let mut records = [record];
-    saver.save_batch(&mut records).await.expect("save_batch");
+    saver.save_batch(&mut records).await.must();
 
     // Raw row: plaintext, byte-identical to the pre-feature format.
-    let rows = CallRecordEntity::find().all(&db).await.unwrap();
+    let rows = CallRecordEntity::find().all(&db).await.must();
     assert_eq!(rows[0].from_number.as_deref(), Some("+1234567890"));
     assert_eq!(rows[0].caller_uri.as_deref(), Some("+1234567890"));
 
     // The stored CDR file path serialization is untouched.
-    let file_content = crate::callrecord::format_call_record(&records[0]).unwrap();
+    let file_content = crate::callrecord::format_call_record(&records[0]).must();
     assert!(!file_content.contains("e1.cdr."));
     assert!(file_content.contains("\"caller\":\"+1234567890\""));
 
@@ -3449,7 +3471,7 @@ async fn enabled_cipher_end_to_end_normal_flow() {
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let cipher = Arc::new(RoundTripCipher);
 
     // 1) Normal call flow: records persist through the saver, encrypted.
@@ -3465,14 +3487,14 @@ async fn enabled_cipher_end_to_end_normal_flow() {
     child.session_id = Some("flow-root".into());
     child.details.from_number = Some("2002".into());
     let mut records = [root, child];
-    saver.save_batch(&mut records).await.expect("save_batch");
+    saver.save_batch(&mut records).await.must();
 
     // 2) Console view: plaintext out of encrypted rows.
     let mut rows = CallRecordEntity::find()
         .order_by_asc(crate::models::call_record::Column::Id)
         .all(&db)
         .await
-        .unwrap();
+        .must();
     assert_eq!(rows.len(), 2);
     crate::callrecord::decipher_call_record_models(&mut rows, cipher.as_ref()).await;
     assert_eq!(rows[0].from_number.as_deref(), Some("+1234567890"));
@@ -3481,10 +3503,10 @@ async fn enabled_cipher_end_to_end_normal_flow() {
     // 3) CDR file: enveloped on write, parsed back to plaintext.
     let content = crate::callrecord::format_call_record_ciphered(&records[0], cipher.as_ref())
         .await
-        .unwrap();
+        .must();
     let parsed = crate::callrecord::parse_call_record_ciphered(&content, cipher.as_ref())
         .await
-        .unwrap();
+        .must();
     assert_eq!(parsed.caller, "+1234567890");
 
     // 4) Config document: write encrypts sensitive keys, read recovers them.
@@ -3527,7 +3549,7 @@ async fn test_save_failure_routes_batch_to_overflow_and_skips_completed_hooks() 
     struct CapturingOverflow(Mutex<Vec<CallRecord>>);
     impl CallRecordOverflowHandler for CapturingOverflow {
         fn on_overflow(&self, record: CallRecord) {
-            self.0.lock().unwrap().push(record);
+            self.0.lock().must().push(record);
         }
     }
 
@@ -3559,8 +3581,8 @@ async fn test_save_failure_routes_batch_to_overflow_and_skips_completed_hooks() 
     r2.call_id = "save-fail-2".to_string();
     r2.details.metadata = None;
 
-    sender.send(r1).await.unwrap();
-    sender.send(r2).await.unwrap();
+    sender.send(r1).await.must();
+    sender.send(r2).await.must();
     drop(sender);
     drop(manager.sender.clone());
 
@@ -3572,7 +3594,7 @@ async fn test_save_failure_routes_batch_to_overflow_and_skips_completed_hooks() 
 
     // Wait briefly for the batch to be processed, then trigger shutdown.
     for _ in 0..50 {
-        if overflow.0.lock().unwrap().len() == 2 {
+        if overflow.0.lock().must().len() == 2 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -3589,7 +3611,7 @@ async fn test_save_failure_routes_batch_to_overflow_and_skips_completed_hooks() 
         "on_record_completed must not run for records that failed to save"
     );
 
-    let captured = overflow.0.lock().unwrap();
+    let captured = overflow.0.lock().must();
     assert_eq!(captured.len(), 2);
     let ids: Vec<&str> = captured.iter().map(|r| r.call_id.as_str()).collect();
     assert_eq!(ids, vec!["save-fail-1", "save-fail-2"]);
@@ -3598,7 +3620,7 @@ async fn test_save_failure_routes_batch_to_overflow_and_skips_completed_hooks() 
             .details
             .metadata
             .as_ref()
-            .expect("overflowed record should have metadata");
+            .must();
         assert!(
             meta.get("self_ip")
                 .and_then(|v| v.as_str())
@@ -3645,12 +3667,12 @@ async fn test_manager_shutdown_exits_immediately_when_external_senders_dropped()
     let db = in_memory_db().await;
     create_call_record_table(&db, "rustpbx_call_records")
         .await
-        .unwrap();
+        .must();
     let manager = CallRecordManagerBuilder::new()
         .with_main_db(db)
         .build()
         .await
-        .unwrap();
+        .must();
     let sender = manager.sender.clone();
     let cancel = manager.cancel_token.clone();
     let serve_handle = tokio::spawn(async move {
@@ -3663,8 +3685,8 @@ async fn test_manager_shutdown_exits_immediately_when_external_senders_dropped()
     drop(sender);
     tokio::time::timeout(Duration::from_millis(250), serve_handle)
         .await
-        .expect("CallRecordManager::serve must exit immediately once external senders drop")
-        .unwrap();
+        .must()
+        .must();
     assert!(
         started.elapsed() < Duration::from_millis(250),
         "shutdown drain should exit immediately instead of waiting 5s"

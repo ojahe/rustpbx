@@ -1,4 +1,26 @@
 //! Two real SIPp endpoints exercise inbound routing and both media SDP legs.
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use crate::config::{MediaProxyMode, NetworkProfile, ProxyConfig, RtpConfig};
 use crate::proxy::acl::AclModule;
 use crate::proxy::call::CallModule;
@@ -18,7 +40,7 @@ async fn sipp_two_legs_media_network() {
         let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
             .with_test_writer().try_init();
     }
-    let local = rustrtc::transports::get_local_ip().unwrap().to_string();
+    let local = rustrtc::transports::get_local_ip().must().to_string();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     for (case, has_inbound_trunk, a_bind, a_ip, b_bind, b_ip) in [
         ("localhost", true, "127.0.0.1", "127.0.0.1", "127.0.0.1", "127.0.0.1"),
@@ -27,9 +49,9 @@ async fn sipp_two_legs_media_network() {
         ("extension_to_trunk", false, local.as_str(), "203.0.113.10", local.as_str(), "198.51.100.20"),
     ] {
         let logs = root.join("target/sipp-media-network").join(case);
-        std::fs::create_dir_all(&logs).unwrap();
-        let reservations: Vec<_> = (0..3).map(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap()).collect();
-        let ports: Vec<_> = reservations.iter().map(|s| s.local_addr().unwrap().port()).collect();
+        std::fs::create_dir_all(&logs).must();
+        let reservations: Vec<_> = (0..3).map(|_| std::net::UdpSocket::bind("127.0.0.1:0").must()).collect();
+        let ports: Vec<_> = reservations.iter().map(|s| s.local_addr().must().port()).collect();
         let (pbx_port, uac_port, uas_port) = (ports[0], ports[1], ports[2]);
         let profiles: Vec<NetworkProfile> = serde_json::from_value(serde_json::json!([
             { "id": "wan", "bind_ip": a_bind, "external_ip": a_ip,
@@ -38,8 +60,8 @@ async fn sipp_two_legs_media_network() {
             { "id": "ims", "bind_ip": b_bind, "external_ip": b_ip,
               "sip_external_ip": "127.0.0.1", "sip_contact_always_bind": true,
               "rtp_start_port": 25000, "rtp_end_port": 29998 }
-        ])).unwrap();
-        std::fs::write(logs.join("network-profiles.json"), serde_json::to_string_pretty(&profiles).unwrap()).unwrap();
+        ])).must();
+        std::fs::write(logs.join("network-profiles.json"), serde_json::to_string_pretty(&profiles).must()).must();
         let mut config = ProxyConfig {
             addr: "127.0.0.1".into(), udp_port: Some(pbx_port), tcp_port: None,
             modules: Some(vec!["acl".into(), "call".into()]),
@@ -77,13 +99,13 @@ async fn sipp_two_legs_media_network() {
             .with_network_profiles(profiles, Some("wan".into()))
             .register_module("acl", AclModule::create)
             .register_module("call", CallModule::create)
-            .build().await.unwrap();
+            .build().await.must();
         let serving = tokio::spawn(async move { server.serve().await });
         let mut children = Vec::new();
         for (role, port, expected) in [("uas", uas_port, b_ip), ("uac", uac_port, a_ip)] {
-            let template = std::fs::read_to_string(root.join(format!("tests/sipp/media_network_{role}.xml"))).unwrap();
+            let template = std::fs::read_to_string(root.join(format!("tests/sipp/media_network_{role}.xml"))).must();
             let scenario = logs.join(format!("{role}.xml"));
-            std::fs::write(&scenario, template.replace("@EXPECTED_IP@", &expected.replace('.', "[.]"))).unwrap();
+            std::fs::write(&scenario, template.replace("@EXPECTED_IP@", &expected.replace('.', "[.]"))).must();
             let mut command = tokio::process::Command::new(std::env::var("SIPP_BIN").unwrap_or_else(|_| "sipp".into()));
             if role == "uac" { command.arg(format!("127.0.0.1:{pbx_port}")); }
             let mut child = command.current_dir(&logs).arg("-sf").arg(&scenario)
@@ -93,13 +115,13 @@ async fn sipp_two_legs_media_network() {
                     "-trace_err", "-error_file", &format!("{role}-errors.log"),
                     "-trace_logs", "-log_file", &format!("{role}-actions.log")])
                 .stdin(std::process::Stdio::null())
-                .stdout(std::fs::File::create(logs.join(format!("{role}-stdout.log"))).unwrap())
-                .stderr(std::fs::File::create(logs.join(format!("{role}-stderr.log"))).unwrap())
-                .kill_on_drop(true).spawn().expect("start SIPp");
+                .stdout(std::fs::File::create(logs.join(format!("{role}-stdout.log"))).must())
+                .stderr(std::fs::File::create(logs.join(format!("{role}-stderr.log"))).must())
+                .kill_on_drop(true).spawn().must();
             if role == "uas" {
                 tokio::time::timeout(Duration::from_secs(5), async {
                     loop {
-                        assert!(child.try_wait().unwrap().is_none(), "SIPp startup failed: {}", logs.display());
+                        assert!(child.try_wait().must().is_none(), "SIPp startup failed: {}", logs.display());
                         match std::net::UdpSocket::bind(("127.0.0.1", port)) {
                             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => break,
                             Err(e) => panic!("check SIPp listener: {e}"),
@@ -107,7 +129,7 @@ async fn sipp_two_legs_media_network() {
                         }
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
-                }).await.unwrap();
+                }).await.must();
             }
             children.push(child);
         }
@@ -117,15 +139,15 @@ async fn sipp_two_legs_media_network() {
         }).await;
         token.cancel();
         serving.abort();
-        let (uas, uac) = statuses.expect("SIPp must finish before deadline");
-        let (uas, uac) = (uas.unwrap(), uac.unwrap());
+        let (uas, uac) = statuses.must();
+        let (uas, uac) = (uas.must(), uac.must());
         assert!(uas.success() && uac.success(), "{case}: UAS={uas}, UAC={uac}; logs: {}", logs.display());
-        let a_actions = std::fs::read_to_string(logs.join("uac-actions.log")).unwrap();
-        let b_actions = std::fs::read_to_string(logs.join("uas-actions.log")).unwrap();
+        let a_actions = std::fs::read_to_string(logs.join("uac-actions.log")).must();
+        let b_actions = std::fs::read_to_string(logs.join("uas-actions.log")).must();
         assert!(a_actions.contains("A_183_NETWORK_OK") && a_actions.contains("A_200_NETWORK_OK"));
         assert!(b_actions.contains("B_INVITE_NETWORK_OK"));
-        let a_messages = std::fs::read_to_string(logs.join("uac-messages.log")).unwrap();
-        let ports: Vec<_> = regex::Regex::new(r"m=audio (2[0-4][0-9]{3}) RTP/AVP").unwrap()
+        let a_messages = std::fs::read_to_string(logs.join("uac-messages.log")).must();
+        let ports: Vec<_> = regex::Regex::new(r"m=audio (2[0-4][0-9]{3}) RTP/AVP").must()
             .captures_iter(&a_messages).map(|c| c[1].to_string()).collect();
         assert!(ports.len() >= 2 && ports.iter().all(|p| p == &ports[0]), "A-leg 183/200 must retain the same RTP socket");
         println!("{case}: PASS A={a_ip}:{} (183 + 200), B={b_ip} (INVITE), no caller RTP; {}", ports[0], logs.display());

@@ -136,20 +136,42 @@ pub async fn handle_locator_webhook(config: LocatorWebhookConfig, mut rx: Locato
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
     fn location_dto_includes_home_proxy() {
         let home_proxy_uri: rsipstack::sip::Uri = "sip:pbx.example.com:5060"
             .try_into()
-            .expect("valid home proxy URI");
+            .must();
         let location = Location {
             aor: "sip:device@192.0.2.10"
                 .try_into()
-                .expect("valid contact URI"),
+                .must(),
             home_proxy: Some(
                 rsipstack::transport::SipAddr::try_from(home_proxy_uri)
-                    .expect("valid home proxy address"),
+                    .must(),
             ),
             ..Default::default()
         };
@@ -157,10 +179,10 @@ mod tests {
             .home_proxy
             .as_ref()
             .map(ToString::to_string)
-            .expect("home proxy");
+            .must();
 
         let payload = serde_json::to_value(LocationDto::from(&location))
-            .expect("serialize locator webhook location");
+            .must();
 
         assert_eq!(payload["home_proxy"], expected_home_proxy);
     }
@@ -176,10 +198,10 @@ mod tests {
             reason: None,
             timestamp: crate::utils::rfc3339_local(chrono::Utc::now()),
         };
-        let payload = serde_json::to_value(&dto).expect("serialize locator event");
+        let payload = serde_json::to_value(&dto).must();
         let ts = payload["timestamp"]
             .as_str()
-            .expect("timestamp must serialize as a string");
+            .must();
         chrono::DateTime::parse_from_rfc3339(ts)
             .unwrap_or_else(|e| panic!("timestamp {ts:?} is not RFC3339: {e}"));
     }

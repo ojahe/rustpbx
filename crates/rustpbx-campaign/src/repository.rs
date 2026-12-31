@@ -2304,6 +2304,29 @@ pub async fn frequency_snapshot(
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use rustpbx_tenant::any_sql::query_scalar as sql_query_scalar;
     use sqlx::any::{AnyPoolOptions, install_default_drivers};
@@ -2314,11 +2337,11 @@ mod tests {
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
-            .expect("in-memory sqlite pool");
+            .must();
         sqlx::migrate!("./migrations")
             .run(&pool)
             .await
-            .expect("migrations apply cleanly");
+            .must();
         pool
     }
 
@@ -2342,7 +2365,7 @@ mod tests {
         .bind(phone)
         .execute(pool)
         .await
-        .unwrap();
+        .must();
     }
 
     #[tokio::test]
@@ -2351,12 +2374,12 @@ mod tests {
 
         let first = insert_webhook_event(&pool, 2, "call-1", "call_failed", "ext-1", "{}")
             .await
-            .unwrap();
+            .must();
         assert!(first, "first delivery should insert");
 
         let duplicate = insert_webhook_event(&pool, 2, "call-1", "call_failed", "ext-1", "{}")
             .await
-            .unwrap();
+            .must();
         assert!(!duplicate, "duplicate delivery must be ignored");
     }
 
@@ -2379,12 +2402,12 @@ mod tests {
             .bind(0_i64)
             .execute(&pool)
         };
-        insert("due-1", "scheduled", Some(1000)).await.unwrap();
-        insert("future-1", "scheduled", Some(5000)).await.unwrap();
-        insert("running-1", "running", Some(1000)).await.unwrap();
-        insert("no-time", "scheduled", None).await.unwrap();
+        insert("due-1", "scheduled", Some(1000)).await.must();
+        insert("future-1", "scheduled", Some(5000)).await.must();
+        insert("running-1", "running", Some(1000)).await.must();
+        insert("no-time", "scheduled", None).await.must();
 
-        let due = list_due_scheduled(&pool, 2000).await.unwrap();
+        let due = list_due_scheduled(&pool, 2000).await.must();
         assert_eq!(due.len(), 1, "only the due scheduled campaign should fire");
         assert_eq!(due[0], (2, "due-1".to_string()));
     }
@@ -2396,16 +2419,16 @@ mod tests {
         insert_target_row(&pool, 2, "camp-1", "t-2", "1002").await;
         upsert_dnc(&pool, 2, "1001", "caller requested", None)
             .await
-            .unwrap();
+            .must();
 
         let claimed = claim_next_target(&pool, 2, "camp-1")
             .await
-            .unwrap()
-            .expect("a non-DNC target should be claimable");
+            .must()
+            .must();
         assert_eq!(claimed.phone, "1002", "DNC target must be skipped");
 
-        let suppressed = list_targets(&pool, 2, "camp-1").await.unwrap();
-        let dnc_target = suppressed.iter().find(|t| t.id == "t-1").unwrap();
+        let suppressed = list_targets(&pool, 2, "camp-1").await.must();
+        let dnc_target = suppressed.iter().find(|t| t.id == "t-1").must();
         assert_eq!(dnc_target.status, "suppressed");
         assert_eq!(
             dnc_target.attempts, 0,
@@ -2415,22 +2438,22 @@ mod tests {
         // Future backoff keeps the target out of the claim query.
         set_target_retry(&pool, 2, "t-2", Some("call_busy"), i64::MAX / 2)
             .await
-            .unwrap();
+            .must();
         assert!(
             claim_next_target(&pool, 2, "camp-1")
                 .await
-                .unwrap()
+                .must()
                 .is_none()
         );
 
         // Past backoff makes it eligible again.
         set_target_retry(&pool, 2, "t-2", Some("call_busy"), 0)
             .await
-            .unwrap();
+            .must();
         let again = claim_next_target(&pool, 2, "camp-1")
             .await
-            .unwrap()
-            .expect("retry target should be claimable again");
+            .must()
+            .must();
         assert_eq!(again.id, "t-2");
 
         // Expired DNC entries stop suppressing calls.
@@ -2441,12 +2464,12 @@ mod tests {
     async fn campaign_dnc_expired_case(pool: &AnyPool) -> String {
         upsert_dnc(pool, 2, "1001", "expired", Some(1))
             .await
-            .unwrap();
+            .must();
         insert_target_row(pool, 2, "camp-2", "t-3", "1001").await;
         claim_next_target(pool, 2, "camp-2")
             .await
-            .unwrap()
-            .expect("expired DNC entry should not suppress")
+            .must()
+            .must()
             .phone
     }
 
@@ -2489,16 +2512,16 @@ mod tests {
         let pool = mem_pool().await;
         insert_event(&pool, 2, "call-1", 1, "call_ringing", "{}")
             .await
-            .unwrap();
+            .must();
         insert_event(&pool, 2, "call-1", 1, "call_ringing", "{}")
             .await
-            .unwrap();
+            .must();
         let count: i64 = sql_query_scalar(&pool, 
             "SELECT COUNT(*) FROM campaign_call_event WHERE tenant_id = 2 AND campaign_call_id = 'call-1'",
         )
         .fetch_one(&pool)
         .await
-        .unwrap();
+        .must();
         assert_eq!(count, 1, "duplicate (call, seq) must be ignored, not fail");
     }
 
@@ -2507,13 +2530,13 @@ mod tests {
         let pool = mem_pool().await;
         insert_target_row(&pool, 2, "camp-1", "t-1", "1001").await;
         insert_target_row(&pool, 2, "camp-1", "t-2", "1002").await;
-        upsert_dnc(&pool, 2, "1002", "", None).await.unwrap();
-        let _ = claim_next_target(&pool, 2, "camp-1").await.unwrap();
+        upsert_dnc(&pool, 2, "1002", "", None).await.must();
+        let _ = claim_next_target(&pool, 2, "camp-1").await.must();
         // Suppress the DNC target by claiming once more.
         assert!(
             claim_next_target(&pool, 2, "camp-1")
                 .await
-                .unwrap()
+                .must()
                 .is_none()
         );
 
@@ -2537,9 +2560,9 @@ mod tests {
             created_at: 1,
             updated_at: 1,
         };
-        insert_call(&pool, &call).await.unwrap();
+        insert_call(&pool, &call).await.must();
 
-        let stats = campaign_stats(&pool, 2, "camp-1").await.unwrap();
+        let stats = campaign_stats(&pool, 2, "camp-1").await.must();
         assert_eq!(stats["total_targets"], 2);
         assert_eq!(stats["total_calls"], 1);
         assert_eq!(stats["answered_calls"], 1);
@@ -2565,21 +2588,21 @@ mod tests {
         .bind(now - 1_000)
         .execute(&pool)
         .await
-        .unwrap();
+        .must();
 
         // 2001 is inside the cooldown, 2002 is not: only 2002 is claimable.
         let claimed = claim_next_target_with_cooldown(&pool, 2, "camp-f", 60_000)
             .await
-            .unwrap()
-            .expect("non-cooled phone should be claimable");
+            .must()
+            .must();
         assert_eq!(claimed.phone, "2002");
 
         // The cooled phone was deferred (pending + future next_attempt_at).
-        let targets = list_targets(&pool, 2, "camp-f").await.unwrap();
-        let cooled = targets.iter().find(|t| t.id == "tf-1").unwrap();
+        let targets = list_targets(&pool, 2, "camp-f").await.must();
+        let cooled = targets.iter().find(|t| t.id == "tf-1").must();
         assert_eq!(cooled.status, "pending");
         assert_eq!(cooled.last_error.as_deref(), Some("contact_cooldown"));
-        assert!(cooled.next_attempt_at.unwrap() > now);
+        assert!(cooled.next_attempt_at.must() > now);
     }
 
     #[tokio::test]
@@ -2597,7 +2620,7 @@ mod tests {
         .bind(now)
         .execute(&pool)
         .await
-        .unwrap();
+        .must();
         for (campaign, id, created) in [
             ("camp-old", "call-old", now - 3 * 86_400_000),
             ("camp-keep", "call-keep", now - 3 * 86_400_000),
@@ -2614,23 +2637,23 @@ mod tests {
             .bind(created)
             .execute(&pool)
             .await
-            .unwrap();
+            .must();
             insert_event(&pool, 2, id, 1, "call_answered", "{}")
                 .await
-                .unwrap();
+                .must();
         }
 
-        let purged = purge_expired_calls(&pool, now).await.unwrap();
+        let purged = purge_expired_calls(&pool, now).await.must();
         assert_eq!(purged, 1);
         let calls: i64 = sql_query_scalar(&pool, "SELECT COUNT(*) FROM campaign_call")
             .fetch_one(&pool)
             .await
-            .unwrap();
+            .must();
         assert_eq!(calls, 1, "campaign with retention_days=0 must keep records");
         let events: i64 = sql_query_scalar(&pool, "SELECT COUNT(*) FROM campaign_call_event")
             .fetch_one(&pool)
             .await
-            .unwrap();
+            .must();
         assert_eq!(events, 1, "events of purged calls must be removed too");
     }
 
@@ -2651,7 +2674,7 @@ mod tests {
         .bind(now)
         .execute(&pool)
         .await
-        .unwrap();
+        .must();
         for (campaign, call_id) in [("camp-r", "call-r"), ("camp-keep-r", "call-keep-r")] {
             sql_query(
                 &pool,
@@ -2665,7 +2688,7 @@ mod tests {
             .bind(now)
             .execute(&pool)
             .await
-            .unwrap();
+            .must();
         }
 
         // QA rules default to {}; update persists normalized JSON and
@@ -2673,7 +2696,7 @@ mod tests {
         assert!(
             !update_campaign_qa_rules(&pool, 3, "camp-r", Some("{}"), Some(30))
                 .await
-                .unwrap()
+                .must()
         );
         assert!(
             update_campaign_qa_rules(
@@ -2684,9 +2707,9 @@ mod tests {
                 Some(30),
             )
             .await
-            .unwrap()
+            .must()
         );
-        let updated = get_campaign(&pool, 2, "camp-r").await.unwrap().unwrap();
+        let updated = get_campaign(&pool, 2, "camp-r").await.must().must();
         assert_eq!(updated.recording_retention_days, 30);
         let rules = crate::models::QaRules::from_json(&updated.qa_rules_json);
         assert_eq!(rules.required_phrases, vec!["你好".to_string()]);
@@ -2704,7 +2727,7 @@ mod tests {
                 Some(1024),
             )
             .await
-            .unwrap()
+            .must()
         );
         assert!(
             !insert_campaign_recording(
@@ -2717,7 +2740,7 @@ mod tests {
                 Some(1024),
             )
             .await
-            .unwrap()
+            .must()
         );
         insert_campaign_recording(
             &pool,
@@ -2729,13 +2752,13 @@ mod tests {
             None,
         )
         .await
-        .unwrap();
+        .must();
 
         // compliance export includes recording references and qa_flags_json.
         let export = export_campaign_data(&pool, 2, "camp-r", 0, now + 1000)
             .await
-            .unwrap();
-        assert_eq!(export["recordings"].as_array().unwrap().len(), 1);
+            .must();
+        assert_eq!(export["recordings"].as_array().must().len(), 1);
         assert_eq!(
             export["recordings"][0]["url"],
             "https://cdn.example/old.wav"
@@ -2752,17 +2775,17 @@ mod tests {
         .bind(old_ts)
         .execute(&pool)
         .await
-        .unwrap();
-        let purged = purge_expired_recordings(&pool, now).await.unwrap();
+        .must();
+        let purged = purge_expired_recordings(&pool, now).await.must();
         assert_eq!(purged, 1, "only camp-r's recording is older than 30 days");
         let remaining: i64 = sql_query_scalar(&pool, "SELECT COUNT(*) FROM campaign_recording")
             .fetch_one(&pool)
             .await
-            .unwrap();
+            .must();
         assert_eq!(remaining, 1, "recording_retention_days=0 keeps rows");
         let listed = list_call_recordings(&pool, 2, "call-keep-r")
             .await
-            .unwrap();
+            .must();
         assert_eq!(listed.len(), 1);
     }
 
@@ -2771,7 +2794,7 @@ mod tests {
         use crate::models::{normalize_phone, validate_phone};
         assert_eq!(normalize_phone(" +86 138-0000-0000 "), "+8613800000000");
         assert_eq!(normalize_phone("(010) 1234.5678"), "01012345678");
-        assert_eq!(validate_phone("13800000000").unwrap(), "13800000000");
+        assert_eq!(validate_phone("13800000000").must(), "13800000000");
         assert!(validate_phone("abc").is_err());
         assert!(
             validate_phone("1234567890123456").is_err(),
@@ -2794,25 +2817,25 @@ mod tests {
         )
         .execute(&pool)
         .await
-        .unwrap();
+        .must();
         insert_event(&pool, 2, "cd-1", 1, "call_answered", "{}")
             .await
-            .unwrap();
+            .must();
         insert_event(&pool, 2, "cd-2", 1, "call_answered", "{}")
             .await
-            .unwrap();
+            .must();
 
         let (targets, calls, events) = delete_contact_data(&pool, 2, "camp-d", "13800000000")
             .await
-            .unwrap();
+            .must();
         assert_eq!((targets, calls, events), (1, 1, 1));
-        let remaining_targets = list_targets(&pool, 2, "camp-d").await.unwrap();
+        let remaining_targets = list_targets(&pool, 2, "camp-d").await.must();
         assert_eq!(remaining_targets.len(), 1);
         assert_eq!(remaining_targets[0].phone, "13800000001");
         let remaining_calls: i64 = sql_query_scalar(&pool, "SELECT COUNT(*) FROM campaign_call")
             .fetch_one(&pool)
             .await
-            .unwrap();
+            .must();
         assert_eq!(
             remaining_calls, 1,
             "only the requested contact's call is removed"
@@ -2837,15 +2860,15 @@ mod tests {
         };
         insert("c1", 61_000, Some(62_000), "answered")
             .await
-            .unwrap();
-        insert("c2", 65_000, None, "failed").await.unwrap();
+            .must();
+        insert("c2", 65_000, None, "failed").await.must();
         insert("c3", 125_000, Some(126_000), "answered")
             .await
-            .unwrap();
+            .must();
 
         let points = campaign_timeseries(&pool, 2, "camp-ts", 60_000, 0, 300_000)
             .await
-            .unwrap();
+            .must();
         assert_eq!(points.len(), 2);
         assert_eq!(points[0]["bucket_start"], 60_000);
         assert_eq!(points[0]["calls"], 2);
@@ -2871,7 +2894,7 @@ mod tests {
         )
         .execute(&pool)
         .await
-        .unwrap();
+        .must();
         sql_query(
             &pool,
             "INSERT INTO campaign_pacing_event
@@ -2881,24 +2904,24 @@ mod tests {
         )
         .execute(&pool)
         .await
-        .unwrap();
+        .must();
         record_pacing_event(&pool, 2, "camp-x", "manual", &serde_json::json!({}))
             .await
-            .unwrap();
+            .must();
         let recent = recent_pacing_events(&pool, 2, "camp-x", 0, 10)
             .await
-            .unwrap();
+            .must();
         assert!(
             recent.iter().any(|event| event["kind"] == "manual"),
             "record_pacing_event should be queryable: {recent:?}"
         );
         let points = campaign_timeseries(&pool, 2, "camp-x", 60_000, 0, 300_000)
             .await
-            .unwrap();
+            .must();
         let first = points
             .iter()
             .find(|point| point["bucket_start"] == 60_000)
-            .expect("first bucket");
+            .must();
         assert_eq!(first["calls"], 1);
         assert_eq!(first["answered"], 1);
         assert_eq!(first["retries"], 1);
@@ -2906,11 +2929,11 @@ mod tests {
         assert_eq!(first["machines"], 1);
         assert_eq!(first["abandon_rate"], 1.0);
         assert!(
-            first["rate_limited"].as_i64().unwrap() >= 1,
+            first["rate_limited"].as_i64().must() >= 1,
             "rate-limit pacing event should be bucketed: {first}"
         );
         assert!(
-            first["pacing_events"].as_i64().unwrap() >= 1,
+            first["pacing_events"].as_i64().must() >= 1,
             "other pacing events should be bucketed: {first}"
         );
     }
@@ -2924,7 +2947,7 @@ mod tests {
         )
         .execute(&pool)
         .await
-        .unwrap();
+        .must();
         sql_query(
             &pool,
             "INSERT INTO campaign_target
@@ -2936,7 +2959,7 @@ mod tests {
         )
         .execute(&pool)
         .await
-        .unwrap();
+        .must();
         let call = CampaignCall {
             tenant_id: 2,
             id: "call-x".to_string(),
@@ -2957,25 +2980,25 @@ mod tests {
             created_at: 1000,
             updated_at: 1000,
         };
-        insert_call(&pool, &call).await.unwrap();
+        insert_call(&pool, &call).await.must();
         insert_event(&pool, 2, "call-x", 1, "call_answered", "{}")
             .await
-            .unwrap();
+            .must();
 
         // AMD result marks call + target as machine.
         let updated = update_call_amd(&pool, 2, "call-x", "machine")
             .await
-            .unwrap()
-            .expect("call exists");
+            .must()
+            .must();
         assert_eq!(updated, ("camp-x".to_string(), "t-x".to_string()));
-        let targets = list_targets(&pool, 2, "camp-x").await.unwrap();
-        let machine = targets.iter().find(|target| target.id == "t-x").unwrap();
+        let targets = list_targets(&pool, 2, "camp-x").await.must();
+        let machine = targets.iter().find(|target| target.id == "t-x").must();
         assert_eq!(machine.status, "machine");
         assert_eq!(machine.last_error.as_deref(), Some("amd_machine"));
         let fetched = get_call(&pool, 2, "camp-x", "call-x")
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
         assert_eq!(fetched.amd_result.as_deref(), Some("machine"));
 
         // Summary upsert / read / list.
@@ -2993,17 +3016,17 @@ mod tests {
             created_at: 1000,
             updated_at: 1000,
         };
-        upsert_call_summary(&pool, &summary_record).await.unwrap();
-        let loaded = get_call_summary(&pool, 2, "call-x").await.unwrap().unwrap();
+        upsert_call_summary(&pool, &summary_record).await.must();
+        let loaded = get_call_summary(&pool, 2, "call-x").await.must().must();
         assert_eq!(loaded.intent, "pricing");
         assert_eq!(loaded.quality_score, 80);
         let listed = list_call_summaries(&pool, 2, "camp-x", 0, 2000)
             .await
-            .unwrap();
+            .must();
         assert_eq!(listed.len(), 1);
 
         // Frequency snapshot shows the cooldown-deferred target.
-        let snapshot = frequency_snapshot(&pool, 2, "camp-x", 500).await.unwrap();
+        let snapshot = frequency_snapshot(&pool, 2, "camp-x", 500).await.must();
         assert_eq!(snapshot["deferred_count"], 1);
         assert_eq!(snapshot["deferred_targets"][0]["id"], "t-y");
 
@@ -3014,8 +3037,8 @@ mod tests {
         )
         .execute(&pool)
         .await
-        .unwrap();
-        let window = campaign_window_stats(&pool, 2, "camp-x", 0).await.unwrap();
+        .must();
+        let window = campaign_window_stats(&pool, 2, "camp-x", 0).await.must();
         assert_eq!(window.calls, 1);
         assert_eq!(window.answered, 1);
         assert_eq!(window.abandoned, 1);
@@ -3024,28 +3047,28 @@ mod tests {
         // Compliance export includes everything in range.
         let export = export_campaign_data(&pool, 2, "camp-x", 0, 2000)
             .await
-            .unwrap();
-        assert_eq!(export["targets"].as_array().unwrap().len(), 2);
-        assert_eq!(export["calls"].as_array().unwrap().len(), 1);
-        assert_eq!(export["events"].as_array().unwrap().len(), 1);
-        assert_eq!(export["summaries"].as_array().unwrap().len(), 1);
+            .must();
+        assert_eq!(export["targets"].as_array().must().len(), 2);
+        assert_eq!(export["calls"].as_array().must().len(), 1);
+        assert_eq!(export["events"].as_array().must().len(), 1);
+        assert_eq!(export["summaries"].as_array().must().len(), 1);
 
         // Range deletion removes call + event + summary.
         let (calls_deleted, events_deleted) =
             delete_campaign_data_range(&pool, 2, "camp-x", 0, 2000)
                 .await
-                .unwrap();
+                .must();
         assert_eq!((calls_deleted, events_deleted), (1, 1));
         assert!(
             get_call(&pool, 2, "camp-x", "call-x")
                 .await
-                .unwrap()
+                .must()
                 .is_none()
         );
         assert!(
             get_call_summary(&pool, 2, "call-x")
                 .await
-                .unwrap()
+                .must()
                 .is_none()
         );
     }

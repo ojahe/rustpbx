@@ -16,7 +16,7 @@ pub async fn metrics_page(
     headers: HeaderMap,
     AuthRequired(user): AuthRequired,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "read").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     // Runtime counters (dialog/transaction/voicemail totals) are process-wide
@@ -83,7 +83,7 @@ pub async fn metrics_data(
     State(state): State<Arc<ConsoleState>>,
     AuthRequired(user): AuthRequired,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "read").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     if user_tenant_id(&user) != rustpbx_tenant::PLATFORM_TENANT_ID {
@@ -357,6 +357,28 @@ pub fn api_urls() -> axum::Router<Arc<ConsoleState>> {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::report::domain_report::tests::{
         fixture_day, mysql_db, postgres_db, seed_voicemail, sqlite_db,
@@ -389,7 +411,7 @@ mod tests {
         assert_voicemail_metrics(&db).await;
         db.execute_unprepared("DROP SCHEMA voicemail_metrics_test CASCADE")
             .await
-            .unwrap();
+            .must();
     }
 
     #[tokio::test]
@@ -399,6 +421,6 @@ mod tests {
         assert_voicemail_metrics(&db).await;
         db.execute_unprepared("DROP DATABASE rustpbx_voicemail_metrics_test")
             .await
-            .unwrap();
+            .must();
     }
 }

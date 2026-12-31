@@ -26,7 +26,7 @@ CSV 列顺序固定为：
 tenant_id,campaign_id,campaign_call_id,rustpbx_call_id,trunk,called_number,started_at_ms,answered_at_ms,ended_at_ms,duration_secs,billable_secs,rate_rule_id,rate_per_minute_micros,connection_fee_micros,amount_micros,currency,status,source,created_at
 ```
 
-`source` 标识 CDR 来源：`campaign` 为 campaign 外呼终态结算，`pbx` 为主 PBX 通话记录 hook 汇入（`campaign_id = 'pbx'`、`campaign_call_id = 'pbx:<call_key>'`，未接通呼叫也记录但 `duration_secs/billable_secs/amount_micros` 为 0）。主 PBX CDR 的租户优先取通话元数据 `tenant_id`，缺失时回落配置 `campaign.pbx_billing_tenant_id`（默认平台租户 1）；属于 campaign 的呼叫由 campaign 自行结算，PBX hook 通过 `campaign_call_owner` 跳过避免重复计费。
+`source` 标识 CDR 来源：`campaign` 为 campaign 外呼终态结算，`pbx` 为主 PBX 通话记录 hook 汇入（`campaign_id = 'pbx'`、`campaign_call_id = 'pbx:<call_key>'`，未接通呼叫也记录但 `duration_secs/billable_secs/amount_micros` 为 0）。主 PBX CDR 的租户优先取通话元数据 `tenant_id`，缺失时回落配置 `billing.tenant_id`/`campaign.pbx_billing_tenant_id`（默认平台租户 1）；属于 campaign 的呼叫由 campaign 自行结算，PBX hook 通过 `campaign_call_owner` 跳过避免重复计费。`PbxBillingHook` 由独立 `[billing].enabled` 挂载（不要求 `[campaign].enabled`；`billing.database_url` 省略时回退 `[campaign].database_url`；`[campaign].enabled` 且无 `[billing]` 时保持原挂载）。
 
 ## 2. webhook 投递与接收端幂等契约
 
@@ -56,4 +56,5 @@ tenant_id,campaign_id,campaign_call_id,rustpbx_call_id,trunk,called_number,start
 - `crates/rustpbx-campaign/tests/billing.rs::webhook_subscriptions_fanout_sign_retry_and_dead_letter`：多订阅扇出（非 active 不投递）、逐订阅密钥验签、失败退避/dead_letter 与手动重试交付。
 - `crates/rustpbx-campaign/tests/billing.rs::disabling_or_deleting_subscription_cancels_pending_deliveries`：停用/删除订阅将未投递 pending 行置为 `dead_letter`。
 - `crates/rustpbx-campaign/tests/billing.rs::pbx_cdr_settles_with_source_idempotency_and_owner_lookup`：主 PBX CDR 结算 `source=pbx`、幂等重放不重复扣费、未接通零收费与 campaign 归属查询。
+- `src/callrecord/billing_hook.rs::tests::{billing_section_settles_without_campaign,billing_section_validation_and_parse}`：`[billing]` 独立挂载（campaign 缺失/关闭、`database_url` 回退 campaign）、缺 URL/非法租户/非法 webhook 校验与 TOML 默认值解析；`config::tests::tests::billing_and_ocsp_sections_parse_and_validate` 校验启动配置解析与 `validate_proxy_security_sections` 拒绝非法 `[billing]`。
 - 迁移 `0005`–`0009` 在 SQLite 与 PostgreSQL 重建测试通过。

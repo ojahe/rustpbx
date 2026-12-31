@@ -1,3 +1,25 @@
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use crate::call::SipUser;
 use crate::config::{MediaProxyMode, ProxyConfig, RtpConfig, SipContactConfig};
 use std::collections::HashMap;
@@ -87,7 +109,7 @@ async fn create_test_server_with_dependencies(
     config
         .realms
         .as_mut()
-        .unwrap()
+        .must()
         .push("rustpbx.com".to_string());
 
     let user_backend = Box::new(MemoryUserBackend::new(None));
@@ -99,13 +121,13 @@ async fn create_test_server_with_dependencies(
     let mock_addr = SipAddr {
         r#type: Some(rsipstack::sip::Transport::Udp),
         addr: rsipstack::sip::HostWithPort {
-            host: "127.0.0.1".parse().unwrap(),
+            host: "127.0.0.1".parse().must(),
             port: Some(5060.into()),
         },
     };
     let connection = ChannelConnection::create_connection(_rx_chan, tx_chan, mock_addr, None)
         .await
-        .expect("failed to create channel connection");
+        .must();
     endpoint
         .inner
         .transport_layer
@@ -116,7 +138,7 @@ async fn create_test_server_with_dependencies(
     let data_context = Arc::new(
         ProxyDataContext::new(config.clone(), None, None)
             .await
-            .expect("failed to init proxy data context for tests"),
+            .must(),
     );
 
     let (locator_events_tx, _) = tokio::sync::broadcast::channel(100);
@@ -237,12 +259,12 @@ async fn create_test_server_with_dependencies(
         .user_backend
         .create_user(enabled_user)
         .await
-        .unwrap();
+        .must();
     server_inner
         .user_backend
         .create_user(disabled_user)
         .await
-        .unwrap();
+        .must();
 
     (server_inner, config)
 }
@@ -254,14 +276,14 @@ pub async fn create_transaction(
     let mock_addr = SipAddr {
         r#type: Some(rsipstack::sip::Transport::Udp),
         addr: HostWithPort {
-            host: "127.0.0.1".parse().unwrap(),
+            host: "127.0.0.1".parse().must(),
             port: Some(5060.into()),
         },
     };
     let (tx, rx) = mpsc::unbounded_channel();
     let connection = ChannelConnection::create_connection(rx, tx, mock_addr, None)
         .await
-        .expect("failed to create channel connection");
+        .must();
     let transport_layer = rsipstack::transport::TransportLayer::new(CancellationToken::new());
     let sip_conn: rsipstack::transport::SipConnection = connection.into();
     transport_layer.add_transport(sip_conn.clone());
@@ -281,7 +303,7 @@ pub async fn create_transaction(
         None,
     );
 
-    let key = TransactionKey::from_request(&request, TransactionRole::Server).unwrap();
+    let key = TransactionKey::from_request(&request, TransactionRole::Server).must();
     let tx = Transaction::new_server(key, request, endpoint_inner.clone(), Some(sip_conn));
 
     (tx, endpoint_inner)
@@ -295,7 +317,7 @@ pub fn create_test_request(
     expires: Option<u32>,
 ) -> rsipstack::sip::Request {
     let host_with_port = rsipstack::sip::HostWithPort {
-        host: realm.parse().unwrap(),
+        host: realm.parse().must(),
         port: Some(5060.into()),
     };
 
@@ -439,7 +461,7 @@ pub fn create_proxy_auth_request_with_nonce(
     nonce: &str,
 ) -> rsipstack::sip::Request {
     let host_with_port = rsipstack::sip::HostWithPort {
-        host: realm.parse().unwrap(),
+        host: realm.parse().must(),
         port: Some(5060.into()),
     };
 
@@ -548,7 +570,7 @@ pub fn extract_nonce_from_proxy_authenticate(
             for part in auth_str.split(',') {
                 let part = part.trim();
                 if part.starts_with("nonce=") {
-                    let nonce = part.strip_prefix("nonce=").unwrap().trim_matches('"');
+                    let nonce = part.strip_prefix("nonce=").must().trim_matches('"');
                     return Some(nonce.to_string());
                 }
             }
@@ -589,40 +611,40 @@ pub async fn outbound_failure_with(
                 1,
             )
             .await
-            .unwrap();
+            .must();
     }
-    Arc::get_mut(&mut server).unwrap().agent_registry = Some(registry);
+    Arc::get_mut(&mut server).must().agent_registry = Some(registry);
     configure(&mut server);
     let endpoint = server.endpoint.inner.clone();
     for addr in endpoint.transport_layer.get_addrs() {
         endpoint.transport_layer.del_transport(&addr);
     }
-    let transport = UdpConnection::create_connection("127.0.0.1:0".parse().unwrap(), None, None)
+    let transport = UdpConnection::create_connection("127.0.0.1:0".parse().must(), None, None)
         .await
-        .unwrap();
+        .must();
     let pbx = transport.get_addr().addr.to_string();
     endpoint.transport_layer.add_transport(transport.into());
-    let mut incoming = server.endpoint.incoming_transactions().unwrap();
+    let mut incoming = server.endpoint.incoming_transactions().must();
     let serving_endpoint = endpoint.clone();
-    let serving = tokio::spawn(async move { serving_endpoint.serve().await.unwrap() });
+    let serving = tokio::spawn(async move { serving_endpoint.serve().await.must() });
 
-    let caller = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let caller_addr = caller.local_addr().unwrap();
-    let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let target_addr = target.local_addr().unwrap();
+    let caller = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+    let caller_addr = caller.local_addr().must();
+    let target = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+    let target_addr = target.local_addr().must();
     let call_id = uuid::Uuid::new_v4().to_string();
     let session_id = call_id.clone();
     let auth_user = auth_user.map(str::to_owned);
     let (records, mut received) = mpsc::channel(1);
     let processing = tokio::spawn(async move {
-        let mut tx = incoming.recv().await.unwrap();
+        let mut tx = incoming.recv().await.must();
         assert_eq!(tx.original.method, Method::Invite);
         let original = tx.original.clone();
-        let original_caller = original.from_header().unwrap().uri().unwrap().to_string();
+        let original_caller = original.from_header().must().uri().must().to_string();
         let mut dialplan = Dialplan::new(session_id.clone(), original, DialDirection::Outbound)
-            .with_caller(original_caller.parse().unwrap())
+            .with_caller(original_caller.parse().must())
             .with_targets(DialStrategy::Sequential(vec![Location {
-                aor: format!("sip:customer@{target_addr}").parse().unwrap(),
+                aor: format!("sip:customer@{target_addr}").parse().must(),
                 ..Default::default()
             }
             .into()]))
@@ -663,7 +685,7 @@ pub async fn outbound_failure_with(
             Some(records),
         )
         .await
-        .unwrap();
+        .must();
     });
     let pbx = endpoint.transport_layer.get_addrs()[0].addr.to_string();
     let to = format!("<sip:customer@{pbx}>");
@@ -675,15 +697,15 @@ pub async fn outbound_failure_with(
     caller
         .send_to(request("INVITE", &to).as_bytes(), &pbx)
         .await
-        .unwrap();
+        .must();
     let mut buffer = [0u8; 65536];
     let (size, source) =
         tokio::time::timeout(Duration::from_secs(3), target.recv_from(&mut buffer))
             .await
-            .unwrap()
-            .unwrap();
+            .must()
+            .must();
     let SipMessage::Request(invite) =
-        SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+        SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
     else {
         panic!("expected downstream INVITE")
     };
@@ -698,14 +720,14 @@ pub async fn outbound_failure_with(
         target
             .send_to(response.to_string().as_bytes(), source)
             .await
-            .unwrap();
+            .must();
         // Observe progress at the caller before sending the final response;
         // otherwise the dialog may coalesce an immediately rejected ring.
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                let (size, _) = caller.recv_from(&mut buffer).await.unwrap();
+                let (size, _) = caller.recv_from(&mut buffer).await.must();
                 if let SipMessage::Response(response) =
-                    SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+                    SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
                     && response.status_code == StatusCode::Ringing
                 {
                     break;
@@ -713,49 +735,49 @@ pub async fn outbound_failure_with(
             }
         })
         .await
-        .expect("caller must observe ringing before the final response");
+        .must();
     }
     if status == 487 {
         caller
             .send_to(request("CANCEL", &to).as_bytes(), &pbx)
             .await
-            .unwrap();
+            .must();
     } else if status != 408 {
         response.status_code = StatusCode::Other(status, "Rejected".into());
         target
             .send_to(response.to_string().as_bytes(), source)
             .await
-            .unwrap();
+            .must();
     }
     // ACK the actual final INVITE response so the real UAS can finish.
     let final_code = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let (size, _) = caller.recv_from(&mut buffer).await.unwrap();
+            let (size, _) = caller.recv_from(&mut buffer).await.must();
             if let SipMessage::Response(response) =
-                SipMessage::try_from(std::str::from_utf8(&buffer[..size]).unwrap()).unwrap()
+                SipMessage::try_from(std::str::from_utf8(&buffer[..size]).must()).must()
             {
                 if response.status_code.code() >= 300
-                    && response.cseq_header().unwrap().typed().unwrap().method == Method::Invite
+                    && response.cseq_header().must().typed().must().method == Method::Invite
                 {
                     caller
                         .send_to(
-                            request("ACK", response.to_header().unwrap().value()).as_bytes(),
+                            request("ACK", response.to_header().must().value()).as_bytes(),
                             &pbx,
                         )
                         .await
-                        .unwrap();
+                        .must();
                     break response.status_code.code();
                 }
             }
         }
     })
     .await
-    .expect("caller must receive a final failure response");
+    .must();
     assert_eq!(final_code, status);
     let mut observed = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let event = events.recv().await.unwrap();
+            let event = events.recv().await.must();
             let finished =
                 event.event.event_type == "call_hangup" && event.event.payload["scope"] == "call";
             observed.push(event);
@@ -765,11 +787,11 @@ pub async fn outbound_failure_with(
         }
     })
     .await
-    .expect("terminal cleanup must emit the session hangup");
+    .must();
     let record = tokio::time::timeout(Duration::from_secs(3), received.recv())
         .await
-        .unwrap()
-        .unwrap();
+        .must()
+        .must();
     assert_eq!(record.call_id, call_id);
     assert!(
         record.answer_time.is_none(),
@@ -791,8 +813,8 @@ pub async fn outbound_failure_with(
     );
     tokio::time::timeout(Duration::from_secs(5), processing)
         .await
-        .unwrap()
-        .unwrap();
+        .must()
+        .must();
     serving.abort();
     observed
 }

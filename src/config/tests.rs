@@ -2,6 +2,30 @@ use super::*;
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
 
     #[test]
@@ -9,23 +33,23 @@ mod tests {
         // Default: on (load balancers that probe with OPTIONS rely on it).
         assert!(RollingConfig::default().drain_reply_5xx);
         // (`[rolling]` is deserialized as this struct.)
-        let cfg = toml::from_str::<RollingConfig>("enabled = true\n").expect("parse");
+        let cfg = toml::from_str::<RollingConfig>("enabled = true\n").must();
         assert!(cfg.drain_reply_5xx);
         // Explicit opt-out for nodes that nothing probes this way.
         let cfg = toml::from_str::<RollingConfig>("enabled = true\ndrain_reply_5xx = false\n")
-            .expect("parse");
+            .must();
         assert!(!cfg.drain_reply_5xx);
     }
 
     #[test]
     fn console_acl_bootstrap_defaults_to_loopback_only() {
         let acl = ConsoleAclConfig::default();
-        assert!(acl.bootstrap_allows("127.0.0.1".parse().unwrap()));
-        assert!(acl.bootstrap_allows("::1".parse().unwrap()));
-        assert!(!acl.bootstrap_allows("192.168.1.10".parse().unwrap()));
+        assert!(acl.bootstrap_allows("127.0.0.1".parse().must()));
+        assert!(acl.bootstrap_allows("::1".parse().must()));
+        assert!(!acl.bootstrap_allows("192.168.1.10".parse().must()));
         // Missing ConnectInfo leaves the 0.0.0.0 placeholder, which must not
         // pass the loopback default (fail-closed).
-        assert!(!acl.bootstrap_allows("0.0.0.0".parse().unwrap()));
+        assert!(!acl.bootstrap_allows("0.0.0.0".parse().must()));
     }
 
     #[test]
@@ -34,30 +58,30 @@ mod tests {
             bootstrap: Some(vec!["192.168.1.0/24".into(), "10.0.0.5".into()]),
             registration: None,
         };
-        assert!(acl.bootstrap_allows("192.168.1.10".parse().unwrap()));
-        assert!(acl.bootstrap_allows("10.0.0.5".parse().unwrap()));
+        assert!(acl.bootstrap_allows("192.168.1.10".parse().must()));
+        assert!(acl.bootstrap_allows("10.0.0.5".parse().must()));
         // An explicit list replaces the implicit loopback allowance.
-        assert!(!acl.bootstrap_allows("127.0.0.1".parse().unwrap()));
-        assert!(!acl.bootstrap_allows("192.168.2.10".parse().unwrap()));
+        assert!(!acl.bootstrap_allows("127.0.0.1".parse().must()));
+        assert!(!acl.bootstrap_allows("192.168.2.10".parse().must()));
 
         let any = ConsoleAclConfig {
             bootstrap: Some(vec!["*".into()]),
             registration: None,
         };
-        assert!(any.bootstrap_allows("203.0.113.9".parse().unwrap()));
+        assert!(any.bootstrap_allows("203.0.113.9".parse().must()));
     }
 
     #[test]
     fn console_acl_registration_unset_adds_no_restriction() {
         let acl = ConsoleAclConfig::default();
-        assert!(acl.registration_allows("203.0.113.9".parse().unwrap()));
+        assert!(acl.registration_allows("203.0.113.9".parse().must()));
 
         let gated = ConsoleAclConfig {
             bootstrap: None,
             registration: Some(vec!["10.0.0.0/8".into()]),
         };
-        assert!(gated.registration_allows("10.1.2.3".parse().unwrap()));
-        assert!(!gated.registration_allows("192.168.1.10".parse().unwrap()));
+        assert!(gated.registration_allows("10.1.2.3".parse().must()));
+        assert!(!gated.registration_allows("192.168.1.10".parse().must()));
     }
 
     #[test]
@@ -80,8 +104,8 @@ name = "org-bootstrap"
 scopes = ["sipflow:read"]
 tenant_name = "Acme"
 "#;
-        let doc: toml::Value = toml::from_str(raw).expect("parse config");
-        let console: ConsoleConfig = doc["console"].clone().try_into().expect("console section");
+        let doc: toml::Value = toml::from_str(raw).must();
+        let console: ConsoleConfig = doc["console"].clone().try_into().must();
         assert_eq!(console.control_bootstrap_tokens.len(), 2);
         let first = &console.control_bootstrap_tokens[0];
         assert_eq!(first.token, "boot-secret");
@@ -95,7 +119,7 @@ tenant_name = "Acme"
         assert_eq!(second.tenant_name.as_deref(), Some("Acme"));
         assert!(second.expires_at.is_none());
 
-        let bare: ConsoleConfig = toml::from_str("").expect("parse empty console");
+        let bare: ConsoleConfig = toml::from_str("").must();
         assert!(bare.control_bootstrap_tokens.is_empty());
     }
 
@@ -109,22 +133,22 @@ base_path = "/console"
 bootstrap = ["192.168.1.0/24", "::1"]
 registration = ["10.0.0.0/8"]
 "#;
-        let doc: toml::Value = toml::from_str(raw).expect("parse config");
-        let console: ConsoleConfig = doc["console"].clone().try_into().expect("console section");
+        let doc: toml::Value = toml::from_str(raw).must();
+        let console: ConsoleConfig = doc["console"].clone().try_into().must();
         let acl = console.acl;
-        assert!(acl.bootstrap_allows("192.168.1.10".parse().unwrap()));
-        assert!(acl.bootstrap_allows("::1".parse().unwrap()));
-        assert!(!acl.bootstrap_allows("127.0.0.1".parse().unwrap()));
-        assert!(!acl.bootstrap_allows("10.9.9.9".parse().unwrap()));
-        assert!(acl.registration_allows("10.9.9.9".parse().unwrap()));
-        assert!(!acl.registration_allows("192.168.1.10".parse().unwrap()));
+        assert!(acl.bootstrap_allows("192.168.1.10".parse().must()));
+        assert!(acl.bootstrap_allows("::1".parse().must()));
+        assert!(!acl.bootstrap_allows("127.0.0.1".parse().must()));
+        assert!(!acl.bootstrap_allows("10.9.9.9".parse().must()));
+        assert!(acl.registration_allows("10.9.9.9".parse().must()));
+        assert!(!acl.registration_allows("192.168.1.10".parse().must()));
 
         // Without an [console.acl] section the bootstrap default stays
         // loopback-only and registration is unrestricted.
-        let bare: ConsoleConfig = toml::from_str("").expect("parse empty console");
-        assert!(bare.acl.bootstrap_allows("127.0.0.1".parse().unwrap()));
-        assert!(!bare.acl.bootstrap_allows("192.168.1.10".parse().unwrap()));
-        assert!(bare.acl.registration_allows("192.168.1.10".parse().unwrap()));
+        let bare: ConsoleConfig = toml::from_str("").must();
+        assert!(bare.acl.bootstrap_allows("127.0.0.1".parse().must()));
+        assert!(!bare.acl.bootstrap_allows("192.168.1.10".parse().must()));
+        assert!(bare.acl.registration_allows("192.168.1.10".parse().must()));
     }
 
     #[test]
@@ -149,10 +173,10 @@ bucket = "test1"
 [recording.sources.ringing]
 bucket = "test2"
 "#;
-        let doc: toml::Value = toml::from_str(raw).expect("parse recording config");
-        let policy: RecordingPolicy = doc["recording"].clone().try_into().expect("policy");
+        let doc: toml::Value = toml::from_str(raw).must();
+        let policy: RecordingPolicy = doc["recording"].clone().try_into().must();
         assert!(policy.record_ringing_enabled());
-        let sources = policy.sources.expect("sources");
+        let sources = policy.sources.must();
         assert_eq!(sources.len(), 3);
         assert_eq!(sources["agent"].bucket, "isc_sr");
         assert_eq!(
@@ -181,8 +205,8 @@ daily_cap_usd = 500
 [addons."with.dots"]
 nested = { key = "value" }
 "#;
-        let config: Config = toml::from_str(raw).expect("parse config with addon sections");
-        let section = config.addons.get("fraud_guard").expect("fraud_guard section");
+        let config: Config = toml::from_str(raw).must();
+        let section = config.addons.get("fraud_guard").must();
         assert_eq!(section.get("enabled"), Some(&toml::Value::Boolean(true)));
         assert_eq!(section.get("daily_cap_usd"), Some(&toml::Value::Integer(500)));
         assert!(config.addons.contains_key("with.dots"));
@@ -194,7 +218,7 @@ nested = { key = "value" }
         let config: Config = toml::from_str(
             "http_addr = \"127.0.0.1:8088\"\n[proxy]\naddr = \"127.0.0.1\"\nudp_port = 15060",
         )
-        .unwrap();
+        .must();
         assert!(config.addons.is_empty());
         assert!(Config::default().addons.is_empty());
     }
@@ -207,8 +231,8 @@ enabled = true
 type = "s3"
 bucket = "default-recordings"
 "#;
-        let doc: toml::Value = toml::from_str(raw).expect("parse minimal recording config");
-        let policy: RecordingPolicy = doc["recording"].clone().try_into().expect("policy");
+        let doc: toml::Value = toml::from_str(raw).must();
+        let policy: RecordingPolicy = doc["recording"].clone().try_into().must();
         // Unset flag → historical behavior (discard-on-answer, record option
         // gated); no sources → everything uploads to the main bucket.
         assert!(!policy.record_ringing_enabled());
@@ -274,8 +298,8 @@ bucket = "default-recordings"
             addr = "127.0.0.1"
         "#,
         )
-        .unwrap();
-        let servers = config.browser_ice_servers(4_102_441_200).unwrap();
+        .must();
+        let servers = config.browser_ice_servers(4_102_441_200).must();
         assert_eq!(servers.len(), 4);
         assert_eq!(
             servers[0],
@@ -306,17 +330,17 @@ bucket = "default-recordings"
             config.rtp_config().ice_servers,
             Some(vec![servers[0].clone(), servers[2].clone()])
         );
-        let refreshed = config.browser_ice_servers(4_102_441_201).unwrap();
+        let refreshed = config.browser_ice_servers(4_102_441_201).must();
         assert_eq!(refreshed[1].username.as_deref(), Some("4102444801:rustpbx"));
         assert_ne!(refreshed[1].credential, servers[1].credential);
         assert!(!format!("{:?}", config.ice_servers).contains("interop-secret"));
         assert!(!format!("{:?}", config.ice_servers).contains("second-secret"));
 
-        let saved = toml::to_string(&config).unwrap();
+        let saved = toml::to_string(&config).must();
         assert!(!saved.contains("turn_rest"));
-        let restored: Config = toml::from_str(&saved).unwrap();
+        let restored: Config = toml::from_str(&saved).must();
         assert_eq!(
-            restored.browser_ice_servers(4_102_441_200).unwrap(),
+            restored.browser_ice_servers(4_102_441_200).must(),
             servers
         );
     }
@@ -324,7 +348,7 @@ bucket = "default-recordings"
     #[test]
     fn test_turn_rest_static_ice_servers_unchanged() {
         let config = Config::default();
-        assert!(config.browser_ice_servers(0).unwrap().is_empty());
+        assert!(config.browser_ice_servers(0).must().is_empty());
         assert!(config.rtp_config().ice_servers.is_none());
         let config: Config = toml::from_str(
             r#"
@@ -339,14 +363,14 @@ bucket = "default-recordings"
             addr = "127.0.0.1"
         "#,
         )
-        .unwrap();
+        .must();
         let expected = vec![
             IceServer::new(vec!["stun:stun.example.com:3478".to_string()]),
             IceServer::new(vec!["turn:static.example.com:3478".to_string()])
                 .with_credential("user", "password")
                 .credential_type(rustrtc::IceCredentialType::Oauth),
         ];
-        assert_eq!(config.browser_ice_servers(0).unwrap(), expected);
+        assert_eq!(config.browser_ice_servers(0).must(), expected);
         assert_eq!(config.rtp_config().ice_servers, Some(expected));
     }
 
@@ -358,13 +382,13 @@ bucket = "default-recordings"
             username = "agent"
             lifetime = 120
         "#;
-        let turn: IceServerConfig = toml::from_str(settings).unwrap();
+        let turn: IceServerConfig = toml::from_str(settings).must();
         let mut config = Config {
             ice_servers: Some(vec![turn]),
             ..Config::default()
         };
         assert_eq!(
-            config.browser_ice_servers(1000).unwrap()[0]
+            config.browser_ice_servers(1000).must()[0]
                 .username
                 .as_deref(),
             Some("1120:agent")
@@ -382,9 +406,9 @@ bucket = "default-recordings"
             "credential = 'static-password'",
             "credential_type = 'oauth'",
         ] {
-            let mut fields: toml::Table = toml::from_str(settings).unwrap();
-            fields.extend(toml::from_str::<toml::Table>(invalid_setting).unwrap());
-            config.ice_servers = Some(vec![fields.try_into().unwrap()]);
+            let mut fields: toml::Table = toml::from_str(settings).must();
+            fields.extend(toml::from_str::<toml::Table>(invalid_setting).must());
+            config.ice_servers = Some(vec![fields.try_into().must()]);
             let error = config.browser_ice_servers(1000).unwrap_err().to_string();
             assert!(!error.contains("private-secret"));
         }
@@ -406,40 +430,40 @@ bucket = "default-recordings"
         // miuturn's ShortTermCredentialManager verifies lowercase-hex
         // HMAC-SHA1 passwords over the same digest that coturn-style Base64
         // entries carry (see test_turn_rest_ice_servers_match_miuturn).
-        let hex_entry: IceServerConfig = toml::from_str(&settings("hex")).unwrap();
-        let servers = mint_ice_servers(&[hex_entry.clone()], 4_102_441_200).unwrap();
+        let hex_entry: IceServerConfig = toml::from_str(&settings("hex")).must();
+        let servers = mint_ice_servers(&[hex_entry.clone()], 4_102_441_200).must();
         assert_eq!(servers[0].username.as_deref(), Some("4102444800:rustpbx"));
         assert_eq!(
             servers[0].credential.as_deref(),
             Some("f9d388a7b9fd0c7cc84fcb8d7d5cfcb4d159a0bb")
         );
         // Explicit Base64 stays equivalent to the no-encoding default.
-        let base64_entry: IceServerConfig = toml::from_str(&settings("base64")).unwrap();
+        let base64_entry: IceServerConfig = toml::from_str(&settings("base64")).must();
         let default_entry = IceServerConfig {
             encoding: None,
             ..hex_entry.clone()
         };
         assert_eq!(
-            mint_ice_servers(&[base64_entry], 4_102_441_200).unwrap(),
-            mint_ice_servers(&[default_entry], 4_102_441_200).unwrap()
+            mint_ice_servers(&[base64_entry], 4_102_441_200).must(),
+            mint_ice_servers(&[default_entry], 4_102_441_200).must()
         );
         // The encoding survives a config roundtrip.
         let config = Config {
             ice_servers: Some(vec![hex_entry]),
             ..Config::default()
         };
-        let saved = toml::to_string(&config).unwrap();
+        let saved = toml::to_string(&config).must();
         assert!(saved.contains("encoding = \"hex\""));
-        let restored: Config = toml::from_str(&saved).unwrap();
+        let restored: Config = toml::from_str(&saved).must();
         assert_eq!(
-            restored.browser_ice_servers(4_102_441_200).unwrap(),
-            config.browser_ice_servers(4_102_441_200).unwrap()
+            restored.browser_ice_servers(4_102_441_200).must(),
+            config.browser_ice_servers(4_102_441_200).must()
         );
     }
 
     #[test]
     fn test_video_codecs_default_and_override() {
-        let default_config: ProxyConfig = toml::from_str("addr = \"::\"").unwrap();
+        let default_config: ProxyConfig = toml::from_str("addr = \"::\"").must();
         assert_eq!(default_config.video_codecs, vec!["H264", "VP8"]);
 
         let configured: ProxyConfig = toml::from_str(
@@ -448,7 +472,7 @@ bucket = "default-recordings"
             video_codecs = ["H264", "VP8"]
             "#,
         )
-        .unwrap();
+        .must();
         assert_eq!(configured.video_codecs, vec!["H264", "VP8"]);
 
         // Pass-through codecs beyond the defaults: H265 / VP9 relay like
@@ -459,7 +483,7 @@ bucket = "default-recordings"
             video_codecs = ["H264", "VP8", "H265", "VP9"]
             "#,
         )
-        .unwrap();
+        .must();
         assert_eq!(
             extended.video_codecs,
             vec!["H264", "VP8", "H265", "VP9"]
@@ -494,14 +518,14 @@ bucket = "default-recordings"
         assert!(!crate::config::RecordingType::Sipflow.is_file_media());
 
         let policy: RecordingPolicy =
-            toml::from_str("enabled = true\ntype = \"sipflow\"\n").unwrap();
+            toml::from_str("enabled = true\ntype = \"sipflow\"\n").must();
         assert_eq!(
             policy.effective_recording_type(),
             crate::config::RecordingType::Sipflow
         );
         assert!(!policy.uploads_recording());
 
-        let policy: RecordingPolicy = toml::from_str("enabled = true\ntype = \"local\"\n").unwrap();
+        let policy: RecordingPolicy = toml::from_str("enabled = true\ntype = \"local\"\n").must();
         assert!(policy.uploads_recording());
         assert_eq!(
             policy.new_recording_config().recording_type,
@@ -517,7 +541,7 @@ bucket = "default-recordings"
             tls_port = 5061
             "#,
         )
-        .unwrap();
+        .must();
 
         assert_eq!(config.udp_port, None);
         assert_eq!(config.udp_ports, None);
@@ -551,7 +575,7 @@ bucket = "default-recordings"
             tls_ca_certificates = "/etc/ssl/certs/ca-certificates.crt"
             "#,
         )
-        .unwrap();
+        .must();
 
         assert_eq!(
             config.tls_ca_certificates.as_deref(),
@@ -569,7 +593,7 @@ bucket = "default-recordings"
             batch_size = 128
             "#,
         )
-        .unwrap();
+        .must();
         assert_eq!(callrecord.channel_capacity, 4096);
         assert_eq!(callrecord.batch_size, 128);
         assert!(matches!(
@@ -583,7 +607,7 @@ bucket = "default-recordings"
             root = "./cdr"
             "#,
         )
-        .unwrap();
+        .must();
         assert_eq!(
             defaulted.channel_capacity,
             DEFAULT_CALL_RECORD_CHANNEL_CAPACITY
@@ -607,13 +631,13 @@ bucket = "default-recordings"
             access_key = "ak"
             secret_key = "sk"
         "#;
-        let config: Config = toml::from_str(toml_str).expect("Config should parse");
+        let config: Config = toml::from_str(toml_str).must();
         assert!(
             config.callrecord.is_some(),
             "callrecord should be Some when [callrecord] section is present"
         );
         assert!(matches!(
-            config.callrecord.as_ref().unwrap().storage,
+            config.callrecord.as_ref().must().storage,
             CallRecordStorageConfig::S3 { .. }
         ));
     }
@@ -668,7 +692,7 @@ bucket = "default-recordings"
             queue_no_answer_prompt_enabled = false
             voicemail_greeting = "sounds/voicemail/custom.wav"
         "#;
-        let config: Config = toml::from_str(toml_str).expect("config should parse");
+        let config: Config = toml::from_str(toml_str).must();
         assert_eq!(
             config.proxy.queue_hold_music.as_deref(),
             Some("sounds/moh/kzmusic.wav")
@@ -686,7 +710,7 @@ bucket = "default-recordings"
 
         // Unset keys stay None — old configs keep working unchanged.
         let empty: Config =
-            toml::from_str("[proxy]\naddr = \"0.0.0.0\"\n").expect("minimal config");
+            toml::from_str("[proxy]\naddr = \"0.0.0.0\"\n").must();
         assert!(empty.proxy.queue_hold_music.is_none());
         assert!(empty.proxy.voicemail_greeting.is_none());
         assert!(empty.proxy.hold_music.is_none());
@@ -732,24 +756,24 @@ bucket = "default-recordings"
             endpoint = "http://127.0.0.1:9000"
             root = "sipflow"
         "#;
-        let config: Config = toml::from_str(toml_str).expect("Config should parse");
+        let config: Config = toml::from_str(toml_str).must();
 
         let CallRecordStorageConfig::S3 {
             access_key,
             secret_key,
             ..
-        } = &config.callrecord.expect("callrecord").storage
+        } = &config.callrecord.must().storage
         else {
             panic!("expected s3 callrecord storage");
         };
         assert!(access_key.is_none());
         assert!(secret_key.is_none());
 
-        let policy = config.recording.expect("recording policy");
+        let policy = config.recording.must();
         assert!(policy.access_key.is_none());
         assert!(policy.secret_key.is_none());
 
-        let upload = match config.sipflow.expect("sipflow") {
+        let upload = match config.sipflow.must() {
             SipFlowConfig::Local { upload, .. } => upload,
             SipFlowConfig::Remote { .. } => panic!("expected local sipflow backend"),
         };
@@ -773,7 +797,7 @@ bucket = "default-recordings"
             [proxy]
             addr = "0.0.0.0"
         "#;
-        let config: Config = toml::from_str(toml_str).expect("Config should parse");
+        let config: Config = toml::from_str(toml_str).must();
         assert!(
             config.callrecord.is_none(),
             "callrecord should be None when [callrecord] section is absent"
@@ -797,16 +821,16 @@ bucket = "default-recordings"
             endpoint = "https://oss-cn-hangzhou.aliyuncs.com"
             signed_url_expiry_secs = 3600
         "#;
-        let config: Config = toml::from_str(toml_str).expect("Config should parse");
-        let policy = config.recording.expect("recording policy should parse");
+        let config: Config = toml::from_str(toml_str).must();
+        let policy = config.recording.must();
         assert_eq!(policy.signed_url_expiry_secs, Some(3600));
         assert_eq!(policy.effective_signed_url_expiry_secs(), 3600);
 
         // Absent value falls back to the 24h default.
         let config: Config =
             toml::from_str("[proxy]\naddr = \"0.0.0.0\"\n[recording]\nenabled = true\n")
-                .expect("Config should parse");
-        let policy = config.recording.expect("recording policy should parse");
+                .must();
+        let policy = config.recording.must();
         assert_eq!(policy.signed_url_expiry_secs, None);
         assert_eq!(policy.effective_signed_url_expiry_secs(), 86_400);
 
@@ -814,8 +838,8 @@ bucket = "default-recordings"
         let config: Config = toml::from_str(
             "[proxy]\naddr = \"0.0.0.0\"\n[recording]\nsigned_url_expiry_secs = 7776000\n", // 90 days
         )
-        .expect("Config should parse");
-        let policy = config.recording.expect("recording policy should parse");
+        .must();
+        let policy = config.recording.must();
         assert_eq!(
             policy.effective_signed_url_expiry_secs(),
             crate::storage::MAX_PRESIGN_EXPIRY_SECS
@@ -841,9 +865,9 @@ bucket = "default-recordings"
             connect_timeout_ms = 3000
             request_timeout_ms = 10000
         "#;
-        let config: Config = toml::from_str(toml_str).expect("Config should parse");
-        let policy = config.recording.expect("recording policy should parse");
-        let http = policy.http_upload_config().expect("http upload config");
+        let config: Config = toml::from_str(toml_str).must();
+        let policy = config.recording.must();
+        let http = policy.http_upload_config().must();
         assert_eq!(http.url, "https://host/upload/{key}");
         assert_eq!(http.file_field.as_deref(), Some("filecontent"));
         assert_eq!(http.file_name.as_deref(), Some("{key}"));
@@ -866,8 +890,8 @@ bucket = "default-recordings"
     fn test_recording_http_upload_defaults_preserve_wire_format() {
         let policy: RecordingPolicy =
             toml::from_str("enabled = true\ntype = \"http\"\nurl = \"http://host/recording\"\n")
-                .expect("recording policy should parse");
-        let http = policy.http_upload_config().expect("http upload config");
+                .must();
+        let http = policy.http_upload_config().must();
         assert_eq!(http.file_field.as_deref(), Some("recording"));
         assert_eq!(http.content_type.as_deref(), Some("audio/wav"));
         assert!(http.body_field.is_none());
@@ -883,12 +907,12 @@ bucket = "default-recordings"
             type = "http"
             url = "http://crm/cdr-hook"
         "#;
-        let config: Config = toml::from_str(toml_str).expect("Config should parse");
-        let callrecord = config.callrecord.expect("callrecord should parse");
+        let config: Config = toml::from_str(toml_str).must();
+        let callrecord = config.callrecord.must();
         let http = callrecord
             .storage
             .http_upload_config()
-            .expect("http upload config");
+            .must();
         assert_eq!(http.url, "http://crm/cdr-hook");
         assert_eq!(http.body_field.as_deref(), Some("calllog.json"));
         assert!(http.file_field.is_none());
@@ -920,11 +944,11 @@ bucket = "default-recordings"
             session_timer_always: bool,
         }
 
-        let disabled: SessionTimerWrapper = toml::from_str("session_timer=false").unwrap();
+        let disabled: SessionTimerWrapper = toml::from_str("session_timer=false").must();
         assert!(!disabled.session_timer);
         assert!(!disabled.session_timer_always);
 
-        let enabled: SessionTimerWrapper = toml::from_str("session_timer=true").unwrap();
+        let enabled: SessionTimerWrapper = toml::from_str("session_timer=true").must();
         assert!(enabled.session_timer);
         assert!(!enabled.session_timer_always);
     }
@@ -957,11 +981,11 @@ bucket = "default-recordings"
     fn test_support_prack_defaults_off_and_deserializes() {
         assert!(!ProxyConfig::default().support_prack);
 
-        let omitted: ProxyConfig = toml::from_str("addr = \"127.0.0.1\"").unwrap();
+        let omitted: ProxyConfig = toml::from_str("addr = \"127.0.0.1\"").must();
         assert!(!omitted.support_prack);
 
         let enabled: ProxyConfig =
-            toml::from_str("addr = \"127.0.0.1\"\nsupport_prack = true").unwrap();
+            toml::from_str("addr = \"127.0.0.1\"\nsupport_prack = true").must();
         assert!(enabled.support_prack);
     }
 
@@ -982,7 +1006,7 @@ bucket = "default-recordings"
     /// proxy server consumes.
     #[test]
     fn test_media_ice_lite_flows_into_rtp_config() {
-        let config: Config = toml::from_str(r#"proxy = { addr = "127.0.0.1" }"#).unwrap();
+        let config: Config = toml::from_str(r#"proxy = { addr = "127.0.0.1" }"#).must();
         assert!(!config.rtp_config().ice_lite, "default must stay off");
         assert!(!config.rtp_config().quality_stats.enabled);
 
@@ -1000,7 +1024,7 @@ bucket = "default-recordings"
             log_interval_ms = 2000
         "#,
         )
-        .unwrap();
+        .must();
         assert!(config.rtp_config().ice_lite);
         assert!(config.rtp_config().quality_stats.enabled);
         assert!(config.rtp_config().volume_stats.enabled);
@@ -1018,13 +1042,13 @@ bucket = "default-recordings"
 
     #[test]
     fn test_cdr_rollup_interval_parsing() {
-        let config: Config = toml::from_str(r#"proxy={addr="127.0.0.1"}"#).unwrap();
+        let config: Config = toml::from_str(r#"proxy={addr="127.0.0.1"}"#).must();
         assert_eq!(config.cdr_rollup_interval, 300);
         let config: Config = toml::from_str(
             r#"cdr_rollup_interval = 0
             proxy={addr="127.0.0.1"}"#,
         )
-        .unwrap();
+        .must();
         assert_eq!(config.cdr_rollup_interval, 0);
     }
 
@@ -1040,12 +1064,12 @@ bucket = "default-recordings"
             dest = "sip:carrier.example.com"
         "#;
         let trunks: HashMap<String, crate::proxy::routing::TrunkConfig> =
-            toml::from_str(raw).unwrap();
-        let teams = trunks.get("teams").expect("teams trunk");
+            toml::from_str(raw).must();
+        let teams = trunks.get("teams").must();
         assert_eq!(teams.ice_lite, Some(true));
-        let plain = trunks.get("plain").expect("plain trunk");
+        let plain = trunks.get("plain").must();
         assert_eq!(plain.ice_lite, None);
-        let serialized = toml::to_string(plain).unwrap();
+        let serialized = toml::to_string(plain).must();
         assert!(
             !serialized.contains("ice_lite"),
             "absent override must not serialize:\n{serialized}"
@@ -1072,17 +1096,17 @@ bucket = "default-recordings"
             external_ip = "100.64.0.5"
             bind_ip = "100.64.0.5"
         "#;
-        let config: Config = toml::from_str(raw).unwrap();
+        let config: Config = toml::from_str(raw).must();
         assert_eq!(config.network_profiles.len(), 2);
         assert_eq!(config.default_network_profile_id(), "wan");
         assert_eq!(config.resolved_default_network_profile().id, "wan");
-        let wan = config.network_profile("wan").unwrap();
+        let wan = config.network_profile("wan").must();
         assert_eq!(wan.external_ip.as_deref(), Some("203.0.113.10"));
         assert_eq!(
             wan.sip_contact_config().sip_external_ip.as_deref(),
             Some("203.0.113.11")
         );
-        let overlay = config.network_profile("overlay").unwrap();
+        let overlay = config.network_profile("overlay").must();
         assert_eq!(
             overlay.effective_bind_ip("0.0.0.0", Some("192.168.1.5")),
             "100.64.0.5"
@@ -1125,13 +1149,13 @@ bucket = "default-recordings"
             contact_lan_use_bind = true
             sip_contact_always_bind = false
         "#;
-        let config: Config = toml::from_str(raw).unwrap();
+        let config: Config = toml::from_str(raw).must();
         let sip = config.sip_contact_config();
         assert_eq!(sip.sip_external_ip.as_deref(), Some("203.0.113.20"));
         assert!(sip.contact_lan_use_bind);
         assert!(!sip.sip_contact_always_bind);
         assert_eq!(sip.local_networks.len(), 1);
-        assert!(sip.local_networks[0].contains(&"192.168.50.10".parse::<IpAddr>().unwrap()));
+        assert!(sip.local_networks[0].contains(&"192.168.50.10".parse::<IpAddr>().must()));
     }
 
     #[test]
@@ -1142,7 +1166,7 @@ bucket = "default-recordings"
         assert!(
             sip.local_networks
                 .iter()
-                .any(|n| n.contains(&"10.1.2.3".parse::<IpAddr>().unwrap()))
+                .any(|n| n.contains(&"10.1.2.3".parse::<IpAddr>().must()))
         );
     }
 
@@ -1161,8 +1185,8 @@ bucket = "default-recordings"
             sip_port: 5060,
             ami_port: 8080,
         };
-        let toml_str = toml::to_string(&peer).unwrap();
-        let parsed: ClusterPeer = toml::from_str(&toml_str).unwrap();
+        let toml_str = toml::to_string(&peer).must();
+        let parsed: ClusterPeer = toml::from_str(&toml_str).must();
         assert_eq!(parsed.addr, "10.0.0.2");
         assert_eq!(parsed.sip_port, 5060);
         assert_eq!(parsed.ami_port, 8080);
@@ -1194,8 +1218,8 @@ bucket = "default-recordings"
             dialog_snapshot_ttl_secs: 90,
             ..ClusterConfig::default()
         };
-        let toml_str = toml::to_string(&config).unwrap();
-        let parsed: ClusterConfig = toml::from_str(&toml_str).unwrap();
+        let toml_str = toml::to_string(&config).must();
+        let parsed: ClusterConfig = toml::from_str(&toml_str).must();
         assert_eq!(parsed.peers.len(), 2);
         assert_eq!(parsed.peers[0].addr, "10.0.0.2");
         assert_eq!(parsed.peers[1].addr, "10.0.0.3");
@@ -1245,8 +1269,8 @@ bucket = "default-recordings"
     fn test_cluster_config_empty_peers() {
         let config = ClusterConfig::default();
         assert!(config.peers.is_empty());
-        let toml_str = toml::to_string(&config).unwrap();
-        let parsed: ClusterConfig = toml::from_str(&toml_str).unwrap();
+        let toml_str = toml::to_string(&config).must();
+        let parsed: ClusterConfig = toml::from_str(&toml_str).must();
         assert!(parsed.peers.is_empty());
     }
 
@@ -1261,8 +1285,8 @@ bucket = "default-recordings"
         assert_eq!(cfg.session_registry_heartbeat_secs, 30);
         assert_eq!(cfg.session_max_age_secs, 43200);
 
-        let toml_str = toml::to_string(&cfg).unwrap();
-        let parsed: ClusterConfig = toml::from_str(&toml_str).unwrap();
+        let toml_str = toml::to_string(&cfg).must();
+        let parsed: ClusterConfig = toml::from_str(&toml_str).must();
         assert_eq!(parsed.session_registry_backend, "db");
         assert_eq!(parsed.session_registry_ttl_secs, 3600);
         assert_eq!(parsed.session_registry_heartbeat_secs, 30);
@@ -1278,7 +1302,7 @@ bucket = "default-recordings"
             session_registry_heartbeat_secs = 10
             session_max_age_secs = 3600
         "#;
-        let parsed: ClusterConfig = toml::from_str(toml_str).unwrap();
+        let parsed: ClusterConfig = toml::from_str(toml_str).must();
         assert_eq!(parsed.session_registry_backend, "memory");
         assert_eq!(parsed.session_registry_ttl_secs, 120);
         assert_eq!(parsed.session_registry_heartbeat_secs, 10);
@@ -1291,7 +1315,7 @@ bucket = "default-recordings"
             peers = [{ addr = "10.0.0.2", sip_port = 5060, ami_port = 8080 }]
             session_registry_backend = "disabled"
         "#;
-        let parsed: ClusterConfig = toml::from_str(toml_str).unwrap();
+        let parsed: ClusterConfig = toml::from_str(toml_str).must();
         assert_eq!(parsed.session_registry_backend, "disabled");
         assert_eq!(parsed.peers.len(), 1);
     }
@@ -1322,8 +1346,8 @@ bucket = "default-recordings"
         // (not PartialEq, which is not derived) so we exercise the same
         // surface the previous implementation relied on, but at clone time we
         // no longer pay that cost.
-        let original_toml = toml::to_string(&original).unwrap();
-        let cloned_toml = toml::to_string(&cloned).unwrap();
+        let original_toml = toml::to_string(&original).must();
+        let cloned_toml = toml::to_string(&cloned).must();
         assert_eq!(original_toml, cloned_toml, "Config::clone lost data");
 
         // Mutating the clone must not bleed into the original (deep copy).
@@ -1358,8 +1382,8 @@ bucket = "default-recordings"
             axum::Json(serde_json::json!({ "items": out }))
         }
         let app = axum::Router::new().route("/cipher", post(handle));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = format!("http://{}/cipher", listener.local_addr().unwrap());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let address = format!("http://{}/cipher", listener.local_addr().must());
         tokio::spawn(async move { axum::serve(listener, app).await.ok(); });
         address
     }
@@ -1381,12 +1405,12 @@ endpoint = "{endpoint}"
 session_secret = "e1.cfg.sk-real-secret"
 "#
         );
-        let config = Config::from_document_async(&doc).await.expect("decrypt config");
+        let config = Config::from_document_async(&doc).await.must();
         // The envelope value arrived decrypted; the [cipher] section itself
         // stays untouched (bootstrap).
-        assert_eq!(config.console.as_ref().unwrap().session_secret, "sk-real-secret");
+        assert_eq!(config.console.as_ref().must().session_secret, "sk-real-secret");
         assert_eq!(
-            config.cipher.as_ref().unwrap().http.as_ref().unwrap().endpoint,
+            config.cipher.as_ref().must().http.as_ref().must().endpoint,
             endpoint
         );
     }
@@ -1438,17 +1462,17 @@ endpoint = "https://oss-cn.aliyuncs.com"
 root = "flows"
 "#
         );
-        let config = Config::from_document_async(&doc).await.expect("decrypt config");
+        let config = Config::from_document_async(&doc).await.must();
 
         assert_eq!(
-            config.console.as_ref().unwrap().session_secret,
+            config.console.as_ref().must().session_secret,
             "console-signing-secret"
         );
         assert_eq!(
-            config.ice_servers.as_ref().unwrap()[1].secrete.as_deref(),
+            config.ice_servers.as_ref().must()[1].secrete.as_deref(),
             Some("interop-secret")
         );
-        match config.storage.as_ref().unwrap() {
+        match config.storage.as_ref().must() {
             StorageConfig::S3 {
                 access_key,
                 secret_key,
@@ -1459,8 +1483,8 @@ root = "flows"
             }
             other => panic!("unexpected storage config: {other:?}"),
         }
-        let sipflow_upload = match config.sipflow.as_ref().unwrap() {
-            SipFlowConfig::Local { upload, .. } => upload.as_ref().unwrap(),
+        let sipflow_upload = match config.sipflow.as_ref().must() {
+            SipFlowConfig::Local { upload, .. } => upload.as_ref().must(),
             other => panic!("unexpected sipflow config: {other:?}"),
         };
         match sipflow_upload {
@@ -1478,7 +1502,7 @@ root = "flows"
         // Behavioral: minting uses the DECRYPTED secret — the credential must
         // equal the reference vector for "interop-secret" (see
         // test_turn_rest_ice_servers_match_miuturn).
-        let servers = config.browser_ice_servers(4_102_441_200).unwrap();
+        let servers = config.browser_ice_servers(4_102_441_200).must();
         assert_eq!(servers[1].username.as_deref(), Some("4102444800:rustpbx"));
         assert_eq!(
             servers[1].credential.as_deref(),
@@ -1509,8 +1533,8 @@ enabled = true
 recording_server = "sip:recorder@example.com"
 timeout_secs = 8
 "#;
-        let config: Config = toml::from_str(raw).expect("parse stir_shaken/siprec config");
-        let stir = config.proxy.stir_shaken.as_ref().expect("stir_shaken parsed");
+        let config: Config = toml::from_str(raw).must();
+        let stir = config.proxy.stir_shaken.as_ref().must();
         assert!(stir.enabled);
         assert_eq!(stir.attestation, "a");
         assert_eq!(stir.max_age_secs, 90);
@@ -1518,7 +1542,7 @@ timeout_secs = 8
             stir.verify_keys.get("example-orig").map(String::as_str),
             Some("BAECAwQ=")
         );
-        let siprec = config.proxy.siprec.as_ref().expect("siprec parsed");
+        let siprec = config.proxy.siprec.as_ref().must();
         assert!(siprec.enabled);
         assert_eq!(siprec.timeout_secs, 8);
         assert_eq!(
@@ -1527,11 +1551,11 @@ timeout_secs = 8
         );
 
         let mut bad = config.clone();
-        bad.proxy.stir_shaken.as_mut().unwrap().attestation = "X".to_string();
+        bad.proxy.stir_shaken.as_mut().must().attestation = "X".to_string();
         assert!(bad.validate_proxy_security_sections().is_err());
 
         let mut bad = config.clone();
-        bad.proxy.siprec.as_mut().unwrap().recording_server = Some("https://bad".to_string());
+        bad.proxy.siprec.as_mut().must().recording_server = Some("https://bad".to_string());
         assert!(bad.validate_proxy_security_sections().is_err());
 
         let mut bad = config.clone();
@@ -1541,5 +1565,61 @@ timeout_secs = 8
             siprec.timeout_secs = 0;
         }
         assert!(bad.validate_proxy_security_sections().is_err());
+    }
+
+    #[test]
+    fn billing_and_ocsp_sections_parse_and_validate() -> Result<(), Box<dyn std::error::Error>> {
+        let raw = r#"
+http_addr = "127.0.0.1:8088"
+
+[proxy]
+addr = "127.0.0.1"
+udp_port = 15060
+
+[proxy.stir_shaken]
+enabled = false
+revocation_check = "ocsp"
+ocsp_allow_hosts = ["ocsp.example.com"]
+ocsp_timeout_secs = 3
+ocsp_cache_ttl_secs = 120
+ocsp_max_bytes = 4096
+
+[billing]
+enabled = true
+database_url = "sqlite:///tmp/billing.db"
+tenant_id = 5
+webhook_url = "https://billing.example.com/hooks/pbx"
+webhook_secret = "secret"
+webhook_max_attempts = 4
+"#;
+        let config: Config = toml::from_str(raw)?;
+        let stir = config
+            .proxy
+            .stir_shaken
+            .as_ref()
+            .ok_or("stir_shaken missing")?;
+        assert_eq!(stir.revocation_check, "ocsp");
+        assert_eq!(stir.ocsp_allow_hosts, vec!["ocsp.example.com".to_string()]);
+        assert_eq!(stir.ocsp_timeout_secs, 3);
+        assert_eq!(stir.ocsp_cache_ttl_secs, 120);
+        assert_eq!(stir.ocsp_max_bytes, 4096);
+        assert!(stir.crl_allow_hosts.is_empty());
+
+        let billing = config.billing.as_ref().ok_or("billing missing")?;
+        assert!(billing.enabled);
+        assert_eq!(billing.tenant_id, 5);
+        assert_eq!(billing.webhook_max_attempts, 4);
+        assert_eq!(
+            billing.webhook_url.as_deref(),
+            Some("https://billing.example.com/hooks/pbx")
+        );
+        assert!(config.validate_proxy_security_sections().is_ok());
+
+        let mut bad = config;
+        if let Some(billing) = bad.billing.as_mut() {
+            billing.tenant_id = 0;
+        }
+        assert!(bad.validate_proxy_security_sections().is_err());
+        Ok(())
     }
 }

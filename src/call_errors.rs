@@ -407,6 +407,28 @@ pub fn emit_call_error(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::callrecord::CallRecordHangupReason;
 
@@ -469,7 +491,7 @@ mod tests {
         reg.merge_slice(OLD_X);
         reg.merge_slice(NEW_X);
         assert_eq!(reg.len(), 1);
-        assert_eq!(reg.find("proxy.x").unwrap().message, "new");
+        assert_eq!(reg.find("proxy.x").must().message, "new");
     }
 
     #[test]
@@ -506,7 +528,7 @@ mod tests {
         let arr = metadata
             .get("trace")
             .and_then(|v| v.as_array())
-            .expect("trace is an array");
+            .must();
         assert_eq!(arr.len(), 2);
         assert_eq!(arr[0]["kind"], "ring");
         assert_eq!(arr[0]["severity"], "info");
@@ -527,17 +549,17 @@ mod tests {
         let recording = serde_json::to_value(
             TraceEvent::new(TraceKind::Recording, "Recording started").severity(ErrSeverity::Info),
         )
-        .unwrap();
+        .must();
         assert_eq!(recording["kind"], "recording");
         let dialplan = serde_json::to_value(
             TraceEvent::new(TraceKind::Dialplan, "Dialplan resolved")
                 .detail(serde_json::json!({ "direction": "inbound" })),
         )
-        .unwrap();
+        .must();
         assert_eq!(dialplan["kind"], "dialplan");
         assert_eq!(dialplan["detail"]["direction"], "inbound");
         // Round-trips through the CDR metadata format.
-        let parsed: TraceEvent = serde_json::from_value(dialplan).unwrap();
+        let parsed: TraceEvent = serde_json::from_value(dialplan).must();
         assert_eq!(parsed.kind, TraceKind::Dialplan);
     }
 
@@ -545,12 +567,12 @@ mod tests {
     fn call_error_trace_has_error_kind_and_code() {
         let info = registry()
             .find("tts.synthesis_failed")
-            .expect("tts catalog registered");
+            .must();
         let ev = call_error_trace(info, Some(serde_json::json!({ "text": "hi" })));
         assert_eq!(ev.kind, TraceKind::Error);
         assert_eq!(ev.code.as_deref(), Some("tts.synthesis_failed"));
         assert_eq!(ev.severity, Some(ErrSeverity::Error));
-        let v = serde_json::to_value(&ev).unwrap();
+        let v = serde_json::to_value(&ev).must();
         assert_eq!(v["kind"], "error");
         assert_eq!(v["code"], "tts.synthesis_failed");
         assert_eq!(v["detail"]["text"], "hi");
@@ -558,7 +580,7 @@ mod tests {
 
     #[test]
     fn call_error_event_uses_unified_type() {
-        let info = registry().find("tts.synthesis_failed").unwrap();
+        let info = registry().find("tts.synthesis_failed").must();
         let ev = crate::rwi::CallError::from_info("call-1", "tts", info, None);
         let flat = crate::rwi::RwiEvent::from_spec(&ev, None);
         assert_eq!(flat.event_type, "call_error");
@@ -590,7 +612,7 @@ mod tests {
         let ev = TraceEvent::new(TraceKind::Play, "Played prompt")
             .duration(1234)
             .interrupted(true);
-        let v = serde_json::to_value(&ev).unwrap();
+        let v = serde_json::to_value(&ev).must();
         assert_eq!(v["kind"], "play");
         assert_eq!(v["duration_ms"], 1234);
         assert_eq!(v["interrupted"], true);
@@ -601,7 +623,7 @@ mod tests {
         let ev = TraceEvent::new(TraceKind::MediaIssue, "No media from caller")
             .severity(ErrSeverity::Warn)
             .code("proxy.leg_media_incomplete");
-        let v = serde_json::to_value(&ev).unwrap();
+        let v = serde_json::to_value(&ev).must();
         assert_eq!(v["kind"], "media_issue");
         assert_eq!(v["severity"], "warn");
         assert_eq!(v["code"], "proxy.leg_media_incomplete");
@@ -609,7 +631,7 @@ mod tests {
         let reg = crate::call_errors::build_registry();
         let info = reg
             .find("proxy.leg_media_incomplete")
-            .expect("LEG_MEDIA_INCOMPLETE registered in catalog");
+            .must();
         assert_eq!(info.severity, ErrSeverity::Warn);
     }
 }

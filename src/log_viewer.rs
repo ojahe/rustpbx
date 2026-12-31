@@ -585,6 +585,28 @@ pub async fn follow_log_stream_frame(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use std::io::Write;
     use tempfile::NamedTempFile;
@@ -592,18 +614,18 @@ mod tests {
     #[tokio::test]
     async fn read_recent_log_lines_limits_tail() {
         {
-            let mut file = NamedTempFile::new().expect("tempfile");
-            file.write_all(&[0xff]).expect("write historical prefix");
+            let mut file = NamedTempFile::new().must();
+            file.write_all(&[0xff]).must();
             file.as_file_mut()
                 .set_len(8 * 1024 * 1024)
-                .expect("large historical prefix");
-            file.seek(SeekFrom::End(0)).expect("seek tail");
-            writeln!(file, "\nline-1\nline-2\nline-3").expect("write tail");
-            let end = file.as_file().metadata().expect("metadata").len();
+                .must();
+            file.seek(SeekFrom::End(0)).must();
+            writeln!(file, "\nline-1\nline-2\nline-3").must();
+            let end = file.as_file().metadata().must().len();
             let path = file.path().to_string_lossy().to_string();
             let payload = recent_log_payload(Some(&path), 2)
                 .await
-                .expect("read only recent tail");
+                .must();
             assert_eq!(payload["lines"], json!(["line-2", "line-3"]));
             assert_eq!(payload["next_position"], end);
             assert_eq!(payload["reset"], false);
@@ -615,26 +637,26 @@ mod tests {
     #[tokio::test]
     async fn follow_logs_keeps_position_when_truncated() {
         for length in [128 * 1024, 8 * 1024 * 1024, 0] {
-            let mut file = NamedTempFile::new().expect("tempfile");
-            writeln!(file, "l1\nl2").expect("write first page");
-            let page_end = file.stream_position().expect("position");
+            let mut file = NamedTempFile::new().must();
+            writeln!(file, "l1\nl2").must();
+            let page_end = file.stream_position().must();
             if length > 0 {
                 file.write_all(&vec![b'x'; length])
-                    .expect("write overlong line");
-                writeln!(file).expect("finish overlong line");
+                    .must();
+                writeln!(file).must();
             }
-            writeln!(file, "l3").expect("write last line");
-            let end = file.stream_position().expect("end");
+            writeln!(file, "l3").must();
+            let end = file.stream_position().must();
             let path = file.path().to_string_lossy().to_string();
             let first = follow_log_payload(Some(&path), 0, 2, None)
                 .await
-                .expect("first follow");
+                .must();
             assert_eq!(first["lines"], json!(["l1", "l2"]));
             assert_eq!(first["next_position"], page_end);
             assert_eq!(first["truncated"], true);
             let second = follow_log_payload(Some(&path), page_end, 2, None)
                 .await
-                .expect("second follow");
+                .must();
             let blocked = length > 4 * 1024 * 1024;
             assert_eq!(
                 second["lines"],
@@ -659,40 +681,40 @@ mod tests {
             );
         }
 
-        let mut file = NamedTempFile::new().expect("tempfile");
+        let mut file = NamedTempFile::new().must();
         for _ in 0..9 {
-            writeln!(file, "{}", "x".repeat(60 * 1024)).expect("write bounded long lines");
+            writeln!(file, "{}", "x".repeat(60 * 1024)).must();
         }
         let path = file.path().to_string_lossy().to_string();
         let first = follow_log_payload(Some(&path), 0, 20, None)
             .await
-            .expect("bounded result");
-        assert_eq!(first["lines"].as_array().expect("lines").len(), 8);
+            .must();
+        assert_eq!(first["lines"].as_array().must().len(), 8);
         assert_eq!(first["truncated"], true);
         assert_eq!(first["gaps"], json!([]));
-        let next = first["next_position"].as_u64().expect("cursor");
+        let next = first["next_position"].as_u64().must();
         let second = follow_log_payload(Some(&path), next, 20, None)
             .await
-            .expect("resume bounded result");
-        assert_eq!(second["lines"].as_array().expect("lines").len(), 1);
+            .must();
+        assert_eq!(second["lines"].as_array().must().len(), 1);
         assert_eq!(second["truncated"], false);
         assert_eq!(second["gaps"], json!([]));
     }
 
     #[tokio::test]
     async fn recent_log_payload_reports_unconfigured() {
-        let payload = recent_log_payload(None, 200).await.expect("payload");
+        let payload = recent_log_payload(None, 200).await.must();
         assert_eq!(payload["status"], "ok");
         assert_eq!(payload["available"], false);
         assert_eq!(payload["exists"], false);
-        assert!(payload["lines"].as_array().unwrap().is_empty());
+        assert!(payload["lines"].as_array().must().is_empty());
     }
 
     #[tokio::test]
     async fn follow_log_payload_reports_missing_file() {
         let payload = follow_log_payload(Some("/nonexistent/rustpbx-log-test.log"), 5, 100, None)
             .await
-            .expect("payload");
+            .must();
         assert_eq!(payload["status"], "ok");
         assert_eq!(payload["exists"], false);
         assert_eq!(payload["reset"], true);

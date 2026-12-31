@@ -318,7 +318,7 @@ mod commerce {
         crate::console::middleware::AuthRequired(user): crate::console::middleware::AuthRequired,
         AxJson(payload): AxJson<VerifyLicensePayload>,
     ) -> Response {
-        if let Err(resp) = state.require_permission(&user, "system", "write").await {
+        if let Err(resp) = state.require_platform_admin(&user).await {
             return resp;
         }
         super::verify_license_key(state, payload.license_key).await
@@ -332,6 +332,28 @@ mod commerce {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn minted_token(
@@ -345,12 +367,12 @@ mod tests {
             expires_at,
             None,
         )
-        .expect("mint")
+        .must()
     }
 
     #[test]
     fn offline_console_key_requires_configured_public_key() {
-        let keypair = crate::license::generate_keypair().expect("keypair");
+        let keypair = crate::license::generate_keypair().must();
         let token = minted_token(&keypair, Some(4102444800));
         let err = verify_offline_console_key(&token, None).expect_err("must fail");
         assert!(err.contains("public_key"));
@@ -358,8 +380,8 @@ mod tests {
 
     #[test]
     fn offline_console_key_rejects_unknown_token() {
-        let keypair = crate::license::generate_keypair().expect("keypair");
-        let other = crate::license::generate_keypair().expect("keypair");
+        let keypair = crate::license::generate_keypair().must();
+        let other = crate::license::generate_keypair().must();
         let token = minted_token(&other, Some(4102444800));
         let err =
             verify_offline_console_key(&token, Some(&keypair.public_key_hex)).expect_err("must fail");
@@ -368,10 +390,10 @@ mod tests {
 
     #[test]
     fn offline_console_key_accepts_valid_token() {
-        let keypair = crate::license::generate_keypair().expect("keypair");
+        let keypair = crate::license::generate_keypair().must();
         let token = minted_token(&keypair, Some(4102444800));
         let info =
-            verify_offline_console_key(&token, Some(&keypair.public_key_hex)).expect("valid");
+            verify_offline_console_key(&token, Some(&keypair.public_key_hex)).must();
         assert!(info.valid);
         assert_eq!(info.plan, "pro");
         assert_eq!(info.scope, Some(vec!["branding".to_string()]));
@@ -380,10 +402,10 @@ mod tests {
 
     #[test]
     fn offline_console_key_leaves_expired_tokens_to_the_expiry_check() {
-        let keypair = crate::license::generate_keypair().expect("keypair");
+        let keypair = crate::license::generate_keypair().must();
         let token = minted_token(&keypair, Some(1));
         let info =
-            verify_offline_console_key(&token, Some(&keypair.public_key_hex)).expect("signature");
+            verify_offline_console_key(&token, Some(&keypair.public_key_hex)).must();
         assert!(crate::license::is_expired(&info));
     }
 

@@ -332,6 +332,7 @@ mod tests {
         for cert in CertificateDer::pem_slice_iter(cert_pem.as_bytes()) {
             roots.add(cert.must()).must();
         }
+        #[allow(deprecated)] // ring is the pinned provider for this build
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let client_config = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

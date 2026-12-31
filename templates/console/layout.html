@@ -29,6 +29,11 @@
             return perms.indexOf(perm) !== -1;
         };
         window.can = window.hasPermission;
+        // Platform administrators (platform tenant superusers) manage
+        // platform-only configuration and tenants.
+        window.isPlatformAdmin = function () {
+            return !!(window.__currentUser && window.__currentUser.is_platform_admin);
+        };
         // Format a backend UTC timestamp (RFC 3339, offset suffix or bare — a
         // bare string is treated as UTC) in the viewer's local time. Falls
         // back to the raw string when unparsable.
@@ -660,7 +665,7 @@
                         <span x-show="!sidebarCollapsed" x-transition.opacity x-cloak>{{ "nav.call_records" | t
                             }}</span>
                     </a>
-                    <a href="{{ bp }}/diagnostics" x-show="can('diagnostics:read')" x-cloak
+                    <a href="{{ bp }}/diagnostics" x-show="isPlatformAdmin()" x-cloak
                         class="group mt-1 flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-slate-50 transition-all duration-200 {{ 'bg-sky-50 text-sky-700' if nav_active=='diagnostics' else 'text-slate-700' }}"
                         :class="{ 'justify-center gap-0 px-2 py-3': sidebarCollapsed }"
                         title="{{ 'nav.diagnostics' | t }}">
@@ -671,7 +676,7 @@
                         </svg>
                         <span x-show="!sidebarCollapsed" x-transition.opacity x-cloak>{{ "nav.diagnostics" | t }}</span>
                     </a>
-                    <a href="{{ bp }}/metrics/runtime" x-show="can('metrics:read')" x-cloak
+                    <a href="{{ bp }}/metrics/runtime" x-show="isPlatformAdmin()" x-cloak
                         class="group mt-1 flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-slate-50 transition-all duration-200 {{ 'bg-sky-50 text-sky-700' if nav_active=='metrics' else 'text-slate-700' }}"
                         :class="{ 'justify-center gap-0 px-2 py-3': sidebarCollapsed }" title="{{ 'nav.metrics' | t }}">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5"
@@ -691,7 +696,7 @@
                         </svg>
                         <span x-show="!sidebarCollapsed" x-transition.opacity x-cloak>{{ "nav.reports" | t }}</span>
                     </a>
-                    <a href="{{ bp }}/addons" x-show="can('system:read')" x-cloak
+                    <a href="{{ bp }}/addons" x-show="isPlatformAdmin()" x-cloak
                         class="group mt-1 flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-slate-50 transition-all duration-200 {{ 'bg-sky-50 text-sky-700' if nav_active=='addons' else 'text-slate-700' }}"
                         :class="{ 'justify-center gap-0 px-2 py-3': sidebarCollapsed }" title="{{ 'nav.addons' | t }}">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5"
@@ -700,6 +705,17 @@
                                 d="M13.5 16.875h3.375m0 0h3.375m-3.375 0V13.5m0 3.375v3.375M6 10.5h2.25a2.25 2.25 0 0 0 2.25-2.25V6a2.25 2.25 0 0 0-2.25-2.25H6A2.25 2.25 0 0 0 3.75 6v2.25A2.25 2.25 0 0 0 6 10.5Zm0 9.75h2.25A2.25 2.25 0 0 0 10.5 18v-2.25a2.25 2.25 0 0 0-2.25-2.25H6a2.25 2.25 0 0 0-2.25 2.25V18A2.25 2.25 0 0 0 6 20.25Zm9.75-9.75H18a2.25 2.25 0 0 0 2.25-2.25V6A2.25 2.25 0 0 0 18 3.75h-2.25A2.25 2.25 0 0 0 13.5 6v2.25a2.25 2.25 0 0 0 2.25 2.25Z" />
                         </svg>
                         <span x-show="!sidebarCollapsed" x-transition.opacity x-cloak>{{ "nav.addons" | t }}</span>
+                    </a>
+                    <a href="{{ bp }}/tenants" x-show="isPlatformAdmin()" x-cloak
+                        class="group mt-1 flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-slate-50 transition-all duration-200 {{ 'bg-sky-50 text-sky-700' if nav_active=='tenants' else 'text-slate-700' }}"
+                        :class="{ 'justify-center gap-0 px-2 py-3': sidebarCollapsed }"
+                        title="{{ 'nav.tenants' | t }}">
+                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5"
+                            stroke="currentColor" class="size-5">
+                            <path stroke-linecap="round" stroke-linejoin="round"
+                                d="M2.25 21h19.5m-18-18v18m10.5-18v18m6-13.5V21M6.75 6.75h.75m-.75 3h.75m-.75 3h.75m3-6h.75m-.75 3h.75m-.75 3h.75M6.75 21v-3.375c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21" />
+                        </svg>
+                        <span x-show="!sidebarCollapsed" x-transition.opacity x-cloak>{{ "nav.tenants" | t }}</span>
                     </a>
                     <a href="{{ bp }}/notifications" x-show="can('system:read') || can('extensions:read')" x-cloak
                         class="group mt-1 flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-slate-50 transition-all duration-200 {{ 'bg-sky-50 text-sky-700' if nav_active=='notifications' else 'text-slate-700' }}"
@@ -720,7 +736,7 @@
                             }}</span>
                     </a>
                     <a href="{{ bp }}/settings"
-                        x-show="can('system:read') || can('users:read') || can('departments:read')" x-cloak
+                        x-show="isPlatformAdmin() || can('users:manage') || can('users:read') || can('departments:read') || can('departments:write')" x-cloak
                         class="group mt-1 flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-slate-50 transition-all duration-200 {{ 'bg-sky-50 text-sky-700' if nav_active=='settings' else 'text-slate-700' }}"
                         :class="{ 'justify-center gap-0 px-2 py-3': sidebarCollapsed }"
                         title="{{ 'nav.settings' | t }}">
@@ -745,7 +761,7 @@
                     </a>
                     {% endif %}
                     <a href="{{ bp }}/security/bans"
-                        x-show="can('system:read')" x-cloak
+                        x-show="isPlatformAdmin()" x-cloak
                         class="group mt-1 flex items-center gap-3 rounded-lg px-3 py-2 hover:bg-slate-50 transition-all duration-200 {{ 'bg-sky-50 text-sky-700' if nav_active=='security' else 'text-slate-700' }}"
                         :class="{ 'justify-center gap-0 px-2 py-3': sidebarCollapsed }"
                         title="{{ 'security_bans.title' | t }}">

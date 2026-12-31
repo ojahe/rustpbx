@@ -1,5 +1,27 @@
 //! E2E Test Server - Full PBX server with CDR capture for end-to-end testing
 
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use super::cdr_capture::CdrCapture;
 use super::rtp_utils::{RtpReceiver, RtpSender};
 use super::test_helpers;
@@ -393,7 +415,7 @@ mod tests {
         let server = E2eTestServer::start().await;
         assert!(server.is_ok());
 
-        let server = server.unwrap();
+        let server = server.must();
         assert!(server.port > 0);
 
         // Cleanup
@@ -402,7 +424,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_create_ua() {
-        let server = E2eTestServer::start().await.unwrap();
+        let server = E2eTestServer::start().await.must();
 
         let ua = server.create_ua("alice").await;
         assert!(ua.is_ok());

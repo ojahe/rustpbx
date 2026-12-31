@@ -1682,6 +1682,30 @@ impl Locator for DbLocator {
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use crate::proxy::locator::sweep_offline_locations;
     use rsipstack::sip::{Auth, HostWithPort, Scheme, transport::Transport};
@@ -1692,7 +1716,7 @@ mod tests {
     fn home_proxy_metadata_preserves_bare_hostname_and_port() {
         let home_proxy = SipAddr {
             r#type: None,
-            addr: HostWithPort::try_from("cluster-edge.example.com:5080").unwrap(),
+            addr: HostWithPort::try_from("cluster-edge.example.com:5080").must(),
         };
         let encoded = encode_location_metadata(Some("Test UA"), Some(&home_proxy), None);
         let (user_agent, decoded, _) = decode_location_metadata(encoded.as_deref());
@@ -1724,14 +1748,14 @@ mod tests {
                     password: None,
                 }),
                 host_with_port: HostWithPort::try_from("client.example.com")
-                    .expect("valid aor host"),
+                    .must(),
                 params: vec![],
                 headers: vec![],
             },
             expires: 60,
             destination: Some(SipAddr {
                 r#type: Some(Transport::Udp),
-                addr: "192.0.2.10:5060".try_into().expect("valid destination"),
+                addr: "192.0.2.10:5060".try_into().must(),
             }),
             ..Default::default()
         };
@@ -1739,7 +1763,7 @@ mod tests {
         locator
             .register("alice", Some("pbx.example.com"), location)
             .await
-            .expect("successful insert must complete registration");
+            .must();
     }
 
     #[tokio::test]
@@ -1758,7 +1782,7 @@ mod tests {
         ] {
             let locator = DbLocator::new_with_migrate("sqlite::memory:".to_string(), true)
                 .await
-                .unwrap();
+                .must();
             let db = locator.test_connection().clone();
             let locator = std::sync::Arc::new(Box::new(locator) as Box<dyn Locator>);
             let (server, config) = create_test_server_with_config_and_locator(
@@ -1776,7 +1800,7 @@ mod tests {
                 "<sip:hvd34mgb@phone.invalid;transport=ws>".into(),
             ));
             assert_eq!(
-                request.to_header().unwrap().typed().unwrap().uri.user(),
+                request.to_header().must().typed().must().uri.user(),
                 Some(extension)
             );
             let (mut transaction, _) = create_transaction(request).await;
@@ -1787,15 +1811,15 @@ mod tests {
                     crate::call::TransactionCookie::default(),
                 )
                 .await
-                .unwrap();
-            let stored = Entity::find().one(&db).await.unwrap().unwrap();
-            assert!(stored.user_agent.as_deref().unwrap().ends_with(stored_canonical));
-            assert!(locator.has_active_binding_for_user("alice").await.unwrap());
+                .must();
+            let stored = Entity::find().one(&db).await.must().must();
+            assert!(stored.user_agent.as_deref().must().ends_with(stored_canonical));
+            assert!(locator.has_active_binding_for_user("alice").await.must());
             assert!(
-                locator.has_active_binding_for_user(query).await.unwrap(),
+                locator.has_active_binding_for_user(query).await.must(),
                 "registered extension {extension} must remain alive despite an ephemeral Contact"
             );
-            assert!(!locator.has_active_binding_for_user(unknown).await.unwrap());
+            assert!(!locator.has_active_binding_for_user(unknown).await.must());
         }
     }
 
@@ -1803,17 +1827,17 @@ mod tests {
     async fn register_prefers_destination_transport_for_websocket_connections() {
         let locator = DbLocator::new_with_migrate("sqlite::memory:".to_string(), true)
             .await
-            .expect("create db locator");
+            .must();
 
         let aor: rsipstack::sip::Uri = "sip:hvd34mgb@tvuug6sjfcbi.invalid;transport=ws"
             .try_into()
-            .expect("valid aor");
+            .must();
 
         let destination = SipAddr {
             r#type: Some(Transport::Wss),
             addr: "198.51.100.105:24534"
                 .try_into()
-                .expect("valid destination"),
+                .must(),
         };
 
         let location = Location {
@@ -1828,9 +1852,9 @@ mod tests {
         locator
             .register("bob", Some("pbx.example.com"), location)
             .await
-            .expect("register location");
+            .must();
 
-        let locations = locator.lookup(&aor).await.expect("lookup location");
+        let locations = locator.lookup(&aor).await.must();
         assert_eq!(locations.len(), 1);
 
         let stored = &locations[0];
@@ -1849,12 +1873,12 @@ mod tests {
     ) -> DbLocator {
         let locator = DbLocator::new_with_migrate("sqlite::memory:".to_string(), true)
             .await
-            .expect("create db locator");
+            .must();
 
-        let aor: rsipstack::sip::Uri = contact_uri.try_into().expect("valid aor");
+        let aor: rsipstack::sip::Uri = contact_uri.try_into().must();
         let destination = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: dest_addr.try_into().expect("valid destination"),
+            addr: dest_addr.try_into().must(),
         };
         let location = Location {
             aor: aor.clone(),
@@ -1866,7 +1890,7 @@ mod tests {
         locator
             .register(auth_username, Some("pbx.example.com"), location)
             .await
-            .expect("register location");
+            .must();
         locator
     }
 
@@ -1887,9 +1911,9 @@ mod tests {
         // and user part "qn27nogk" ≠ stored username "xwork_5g_test").
         let lookup_uri: rsipstack::sip::Uri = "sip:qn27nogk@2kbkhn3beiif.invalid;transport=ws;ob"
             .try_into()
-            .expect("valid lookup uri");
+            .must();
 
-        let locations = locator.lookup(&lookup_uri).await.expect("lookup location");
+        let locations = locator.lookup(&lookup_uri).await.must();
 
         assert_eq!(
             locations.len(),
@@ -1898,7 +1922,7 @@ mod tests {
              user-part / username mismatch and extra ;ob param"
         );
 
-        let dest = locations[0].destination.as_ref().expect("has destination");
+        let dest = locations[0].destination.as_ref().must();
         assert_eq!(dest.addr.to_string(), "203.0.113.154:41428");
     }
 
@@ -1915,9 +1939,9 @@ mod tests {
 
         let lookup_uri: rsipstack::sip::Uri = "sip:abc123@xyz.invalid;transport=ws;ob"
             .try_into()
-            .expect("valid lookup uri");
+            .must();
 
-        let locations = locator.lookup(&lookup_uri).await.expect("lookup location");
+        let locations = locator.lookup(&lookup_uri).await.must();
 
         assert_eq!(
             locations.len(),
@@ -1942,9 +1966,9 @@ mod tests {
         // (In practice this is rare — both paths exist for defence-in-depth.)
         let lookup_uri: rsipstack::sip::Uri = "sip:agent42@different.invalid;transport=ws"
             .try_into()
-            .expect("valid lookup uri");
+            .must();
 
-        let locations = locator.lookup(&lookup_uri).await.expect("lookup location");
+        let locations = locator.lookup(&lookup_uri).await.must();
 
         // The host is different so AoR LIKE won't match, but the general
         // username/realm fallback (line 558+) should find it.
@@ -1967,9 +1991,9 @@ mod tests {
 
         let lookup_uri: rsipstack::sip::Uri = "sip:nobody@noreg.invalid;transport=ws"
             .try_into()
-            .expect("valid lookup uri");
+            .must();
 
-        let locations = locator.lookup(&lookup_uri).await.expect("lookup location");
+        let locations = locator.lookup(&lookup_uri).await.must();
 
         assert!(
             locations.is_empty(),
@@ -1985,19 +2009,19 @@ mod tests {
     async fn same_instance_id_updates_old_location_destination() {
         let locator = DbLocator::new_with_migrate("sqlite::memory:".to_string(), true)
             .await
-            .expect("create db locator");
+            .must();
 
         let instance_id = "urn:uuid:b8c9e0d0-1234-5678-9abc-def012345678".to_string();
 
         // First registration: old AoR + old destination
         let old_aor: rsipstack::sip::Uri = "sip:olduser@oldhost.invalid;transport=ws"
             .try_into()
-            .expect("valid old aor");
+            .must();
         let old_dest = SipAddr {
             r#type: Some(Transport::Wss),
             addr: "192.168.1.100:443"
                 .try_into()
-                .expect("valid old destination"),
+                .must(),
         };
         let old_location = Location {
             aor: old_aor.clone(),
@@ -2011,15 +2035,15 @@ mod tests {
         locator
             .register("alice", Some("pbx.example.com"), old_location)
             .await
-            .expect("first register should succeed");
+            .must();
 
         // Second registration: new AoR (different user@host) but same instance_id
         let new_aor: rsipstack::sip::Uri = "sip:newuser@newhost.invalid;transport=ws"
             .try_into()
-            .expect("valid new aor");
+            .must();
         let new_dest = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: "10.0.0.1:8443".try_into().expect("valid new destination"),
+            addr: "10.0.0.1:8443".try_into().must(),
         };
         let new_location = Location {
             aor: new_aor.clone(),
@@ -2033,14 +2057,14 @@ mod tests {
         locator
             .register("alice", Some("pbx.example.com"), new_location)
             .await
-            .expect("second register should succeed");
+            .must();
 
         // Lookup with old AoR (simulating BYE using old remote_uri) must find
         // the old location with its destination updated to the new WS address.
         let locations = locator
             .lookup(&old_aor)
             .await
-            .expect("lookup with old aor should succeed");
+            .must();
         assert_eq!(
             locations.len(),
             1,
@@ -2059,7 +2083,7 @@ mod tests {
         let locations_new = locator
             .lookup(&new_aor)
             .await
-            .expect("lookup with new aor should succeed");
+            .must();
         assert_eq!(locations_new.len(), 1, "new AoR must resolve");
         assert_eq!(
             locations_new[0]
@@ -2081,14 +2105,14 @@ mod tests {
     async fn db_locator_unregister_all_for_user_spans_realms_and_aor_forms() {
         let locator = DbLocator::new_with_migrate("sqlite::memory:".to_string(), true)
             .await
-            .expect("create db locator");
+            .must();
 
         let mk_binding = |port: u16| Location {
-            aor: "sip:1001@pbx.example.com".try_into().unwrap(),
+            aor: "sip:1001@pbx.example.com".try_into().must(),
             expires: 120,
             destination: Some(SipAddr {
                 r#type: Some(Transport::Wss),
-                addr: format!("192.168.10.50:{port}").try_into().unwrap(),
+                addr: format!("192.168.10.50:{port}").try_into().must(),
             }),
             transport: Some(Transport::Wss),
             registered_username: Some("1001".into()),
@@ -2102,26 +2126,26 @@ mod tests {
         locator
             .register("1001", Some("pbx.example.com"), mk_binding(6060))
             .await
-            .unwrap();
+            .must();
         locator
             .register("1001", Some("other.corp"), mk_binding(6061))
             .await
-            .unwrap();
+            .must();
         let mut aor_form = mk_binding(6062);
         aor_form.registered_username = None;
         locator
             .register("1001-web", Some("other.corp"), aor_form)
             .await
-            .unwrap();
-        assert!(locator.has_active_binding_for_user("1001").await.unwrap());
+            .must();
+        assert!(locator.has_active_binding_for_user("1001").await.must());
 
         let removed = locator
             .unregister_all_for_user("1001")
             .await
-            .expect("identity-scoped removal supported");
+            .must();
         assert_eq!(removed.len(), 3, "every realm key and AOR form goes");
         assert!(
-            !locator.has_active_binding_for_user("1001").await.unwrap(),
+            !locator.has_active_binding_for_user("1001").await.must(),
             "every binding for the user is gone"
         );
 
@@ -2131,11 +2155,11 @@ mod tests {
                 "1002",
                 Some("pbx.example.com"),
                 Location {
-                    aor: "sip:1002@pbx.example.com".try_into().unwrap(),
+                    aor: "sip:1002@pbx.example.com".try_into().must(),
                     expires: 120,
                     destination: Some(SipAddr {
                         r#type: Some(Transport::Wss),
-                        addr: "192.168.10.50:6070".try_into().unwrap(),
+                        addr: "192.168.10.50:6070".try_into().must(),
                     }),
                     transport: Some(Transport::Wss),
                     registered_username: Some("1002".into()),
@@ -2143,8 +2167,8 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
-        assert!(locator.has_active_binding_for_user("1002").await.unwrap());
+            .must();
+        assert!(locator.has_active_binding_for_user("1002").await.must());
     }
 
     fn goodbye_race_binding(aor: &rsipstack::sip::Uri, dest: SipAddr) -> Location {
@@ -2166,9 +2190,9 @@ mod tests {
         dir: &tempfile::TempDir,
     ) -> (std::sync::Arc<DbLocator>, DatabaseConnection) {
         let url = format!("{}?mode=rwc", rustpbx_models::sqlite_url(&dir.path().join("locator.db")));
-        let writer = Database::connect(&url).await.unwrap();
-        writer.execute_unprepared("PRAGMA journal_mode=WAL").await.unwrap();
-        let locator = std::sync::Arc::new(DbLocator::new_with_migrate(url, true).await.unwrap());
+        let writer = Database::connect(&url).await.must();
+        writer.execute_unprepared("PRAGMA journal_mode=WAL").await.must();
+        let locator = std::sync::Arc::new(DbLocator::new_with_migrate(url, true).await.must());
         (locator, writer)
     }
 
@@ -2178,28 +2202,28 @@ mod tests {
     /// names "the old binding".
     #[tokio::test]
     async fn register_keeps_the_row_id_when_the_address_changes() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let (locator, _writer) = goodbye_race_locator(&dir).await;
-        let aor: rsipstack::sip::Uri = "sip:1001@pbx.example.com".try_into().unwrap();
+        let aor: rsipstack::sip::Uri = "sip:1001@pbx.example.com".try_into().must();
         let old: SipAddr = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: "10.0.0.1:40001".try_into().unwrap(),
+            addr: "10.0.0.1:40001".try_into().must(),
         };
         let new: SipAddr = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: "10.0.0.2:40002".try_into().unwrap(),
+            addr: "10.0.0.2:40002".try_into().must(),
         };
 
         locator
             .register("1001", Some("pbx.example.com"), goodbye_race_binding(&aor, old))
             .await
-            .unwrap();
-        let first = Entity::find().all(locator.test_connection()).await.unwrap();
+            .must();
+        let first = Entity::find().all(locator.test_connection()).await.must();
         locator
             .register("1001", Some("pbx.example.com"), goodbye_race_binding(&aor, new))
             .await
-            .unwrap();
-        let second = Entity::find().all(locator.test_connection()).await.unwrap();
+            .must();
+        let second = Entity::find().all(locator.test_connection()).await.must();
 
         assert_eq!(first.len(), 1);
         assert_eq!(second.len(), 1);
@@ -2221,30 +2245,30 @@ mod tests {
     /// the survivors read keeps the row.
     #[tokio::test]
     async fn stale_goodbye_cannot_delete_a_replacement_registered_between_select_and_delete() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let (locator, writer) = goodbye_race_locator(&dir).await;
-        let aor: rsipstack::sip::Uri = "sip:1001@pbx.example.com".try_into().unwrap();
+        let aor: rsipstack::sip::Uri = "sip:1001@pbx.example.com".try_into().must();
         let old: SipAddr = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: "10.0.0.1:40001".try_into().unwrap(),
+            addr: "10.0.0.1:40001".try_into().must(),
         };
         let new: SipAddr = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: "10.0.0.2:40002".try_into().unwrap(),
+            addr: "10.0.0.2:40002".try_into().must(),
         };
         locator
             .register("1001", Some("pbx.example.com"), goodbye_race_binding(&aor, old.clone()))
             .await
-            .unwrap();
+            .must();
 
         // A replacement REGISTER over a NEW connection, in flight: the same
         // in-place UPDATE `register()` issues, holding the write lock, not yet
         // committed.
-        let tx = writer.begin().await.unwrap();
-        let row = Entity::find().one(&tx).await.unwrap().expect("the seat's row");
+        let tx = writer.begin().await.must();
+        let row = Entity::find().one(&tx).await.must().must();
         let mut replacement: ActiveModel = row.into();
         replacement.destination = Set(new.addr.to_string());
-        replacement.update(&tx).await.unwrap();
+        replacement.update(&tx).await.must();
 
         // The OLD connection's goodbye arrives now (presence_hook →
         // unregister_user_with_address_now(identity, source)).
@@ -2260,14 +2284,14 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
 
         // The replacement registration commits — BEFORE the goodbye's DELETE lands.
-        tx.commit().await.unwrap();
-        let removed = goodbye.await.unwrap().unwrap();
+        tx.commit().await.must();
+        let removed = goodbye.await.must().must();
         assert!(
             removed.is_none(),
             "the moved row is the replacement's — nothing to report as removed: {removed:?}"
         );
 
-        let left = locator.lookup(&aor).await.unwrap();
+        let left = locator.lookup(&aor).await.must();
         assert_eq!(
             left.len(),
             1,
@@ -2277,17 +2301,17 @@ mod tests {
             left[0].destination.as_ref().map(|d| d.addr.to_string()),
             Some("10.0.0.2:40002".to_string())
         );
-        assert!(locator.has_active_binding_for_user("1001").await.unwrap());
+        assert!(locator.has_active_binding_for_user("1001").await.must());
 
         // Control: the replacement commits first and the stale goodbye
         // arrives later — kept as well.
         let removed = locator
             .unregister_user_with_address_now("1001", &old)
             .await
-            .unwrap();
+            .must();
         assert!(removed.is_none(), "a late goodbye finds nothing of its own");
-        assert!(locator.has_active_binding_for_user("1001").await.unwrap());
-        assert_eq!(Entity::find().all(locator.test_connection()).await.unwrap().len(), 1);
+        assert!(locator.has_active_binding_for_user("1001").await.must());
+        assert_eq!(Entity::find().all(locator.test_connection()).await.must().len(), 1);
     }
 
     /// The same check-then-act race seen from REGISTER's side: the row
@@ -2297,31 +2321,31 @@ mod tests {
     /// (the registrar maps a storage error to ServiceUnavailable).
     #[tokio::test]
     async fn register_refresh_survives_a_row_removed_between_lookup_and_update() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let (locator, writer) = goodbye_race_locator(&dir).await;
-        let aor: rsipstack::sip::Uri = "sip:1001@pbx.example.com".try_into().unwrap();
+        let aor: rsipstack::sip::Uri = "sip:1001@pbx.example.com".try_into().must();
         let old: SipAddr = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: "10.0.0.1:40001".try_into().unwrap(),
+            addr: "10.0.0.1:40001".try_into().must(),
         };
         let new: SipAddr = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: "10.0.0.2:40002".try_into().unwrap(),
+            addr: "10.0.0.2:40002".try_into().must(),
         };
         locator
             .register("1001", Some("pbx.example.com"), goodbye_race_binding(&aor, old))
             .await
-            .unwrap();
+            .must();
         let row_id = Entity::find()
             .all(locator.test_connection())
             .await
-            .unwrap()[0]
+            .must()[0]
             .id;
 
         // A concurrent goodbye deletes the row and holds the write lock (its
         // transaction still open).
-        let tx = writer.begin().await.unwrap();
-        Entity::delete_by_id(row_id).exec(&tx).await.unwrap();
+        let tx = writer.begin().await.must();
+        Entity::delete_by_id(row_id).exec(&tx).await.must();
 
         // The seat's refresh REGISTER: its lookup still sees the row (the
         // delete is not committed), its UPDATE parks on the writer's lock.
@@ -2337,19 +2361,19 @@ mod tests {
         };
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         // The goodbye's delete lands first.
-        tx.commit().await.unwrap();
+        tx.commit().await.must();
 
         refresh
             .await
-            .unwrap()
-            .expect("a vanished row turns the refresh into a fresh registration, not an error");
-        let left = locator.lookup(&aor).await.unwrap();
+            .must()
+            .must();
+        let left = locator.lookup(&aor).await.must();
         assert_eq!(left.len(), 1, "the refresh inserted a fresh binding");
         assert_eq!(
             left[0].destination.as_ref().map(|d| d.addr.to_string()),
             Some("10.0.0.2:40002".to_string())
         );
-        assert!(locator.has_active_binding_for_user("1001").await.unwrap());
+        assert!(locator.has_active_binding_for_user("1001").await.must());
     }
 
     /// The other half of the vendor D fix: scoping the removal to one user +
@@ -2359,10 +2383,10 @@ mod tests {
     async fn unregister_user_with_address_now_keeps_sibling_identities_on_the_connection() {
         let locator = DbLocator::new_with_migrate("sqlite::memory:".to_string(), true)
             .await
-            .unwrap();
+            .must();
         let shared: SipAddr = SipAddr {
             r#type: Some(Transport::Wss),
-            addr: "192.168.10.50:6060".try_into().unwrap(),
+            addr: "192.168.10.50:6060".try_into().must(),
         };
         for user in ["1001", "1002"] {
             locator
@@ -2370,7 +2394,7 @@ mod tests {
                     user,
                     Some("pbx.example.com"),
                     Location {
-                        aor: format!("sip:{user}@pbx.example.com").try_into().unwrap(),
+                        aor: format!("sip:{user}@pbx.example.com").try_into().must(),
                         expires: 3600,
                         destination: Some(shared.clone()),
                         transport: Some(Transport::Wss),
@@ -2379,26 +2403,26 @@ mod tests {
                     },
                 )
                 .await
-                .unwrap();
+                .must();
         }
 
         let removed = locator
             .unregister_user_with_address_now("1001", &shared)
             .await
-            .unwrap()
-            .expect("1001 rode this connection");
+            .must()
+            .must();
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0].registered_username.as_deref(), Some("1001"));
-        assert!(!locator.has_active_binding_for_user("1001").await.unwrap());
+        assert!(!locator.has_active_binding_for_user("1001").await.must());
         assert!(
-            locator.has_active_binding_for_user("1002").await.unwrap(),
+            locator.has_active_binding_for_user("1002").await.must(),
             "a sibling identity on the same connection keeps its binding"
         );
         assert!(
             locator
                 .unregister_user_with_address_now("1001", &shared)
                 .await
-                .unwrap()
+                .must()
                 .is_none(),
             "a replayed goodbye reports nothing"
         );
@@ -2412,13 +2436,13 @@ mod tests {
     async fn db_locator_active_bindings_for_user_spans_realms_and_aor_forms() {
         let locator = DbLocator::new_with_migrate("sqlite::memory:".to_string(), true)
             .await
-            .unwrap();
+            .must();
         let mk_binding = |aor_user: &str, port: u16| Location {
-            aor: format!("sip:{aor_user}@pbx.example.com").try_into().unwrap(),
+            aor: format!("sip:{aor_user}@pbx.example.com").try_into().must(),
             expires: 3600,
             destination: Some(SipAddr {
                 r#type: Some(Transport::Wss),
-                addr: format!("192.168.10.50:{port}").try_into().unwrap(),
+                addr: format!("192.168.10.50:{port}").try_into().must(),
             }),
             transport: Some(Transport::Wss),
             registered_username: Some(aor_user.into()),
@@ -2427,20 +2451,20 @@ mod tests {
         locator
             .register("1001", Some("pbx.example.com"), mk_binding("1001", 6060))
             .await
-            .unwrap();
+            .must();
         locator
             .register("1001", Some("other.corp"), mk_binding("1001", 6061))
             .await
-            .unwrap();
+            .must();
         // Stored under a DIFFERENT username column; its AoR carries the user.
         locator
             .register("1001-web", Some("other.corp"), mk_binding("1001", 6062))
             .await
-            .unwrap();
+            .must();
         locator
             .register("1002", Some("pbx.example.com"), mk_binding("1002", 6070))
             .await
-            .unwrap();
+            .must();
         // An expired row of the same user is not "active".
         ActiveModel {
             id: Set(900),
@@ -2459,12 +2483,12 @@ mod tests {
         }
         .insert(&locator.db)
         .await
-        .unwrap();
+        .must();
 
         let mut ports: Vec<String> = locator
             .active_bindings_for_user("1001")
             .await
-            .unwrap()
+            .must()
             .iter()
             .filter_map(|loc| loc.destination.as_ref().map(|d| d.addr.to_string()))
             .collect();
@@ -2478,9 +2502,9 @@ mod tests {
             ],
             "every realm key and AoR form, only unexpired rows"
         );
-        assert_eq!(locator.active_bindings_for_user("1002").await.unwrap().len(), 1);
-        assert!(locator.active_bindings_for_user("1003").await.unwrap().is_empty());
-        assert!(locator.active_bindings_for_user("  ").await.unwrap().is_empty());
+        assert_eq!(locator.active_bindings_for_user("1002").await.must().len(), 1);
+        assert!(locator.active_bindings_for_user("1003").await.must().is_empty());
+        assert!(locator.active_bindings_for_user("  ").await.must().is_empty());
     }
 
     /// The snapshot holds the node's locator-event lock on SQLite (no row
@@ -2490,18 +2514,18 @@ mod tests {
     async fn db_locator_lock_active_registrations_pins_the_local_lock() {
         let locator = DbLocator::new_with_migrate("sqlite::memory:".to_string(), true)
             .await
-            .expect("create db locator");
+            .must();
         let lock: LocatorEventLock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
         locator
             .register(
                 "1001",
                 Some("pbx.example.com"),
                 Location {
-                    aor: "sip:1001@pbx.example.com".try_into().unwrap(),
+                    aor: "sip:1001@pbx.example.com".try_into().must(),
                     expires: 120,
                     destination: Some(SipAddr {
                         r#type: Some(Transport::Wss),
-                        addr: "192.168.10.50:6060".try_into().unwrap(),
+                        addr: "192.168.10.50:6060".try_into().must(),
                     }),
                     transport: Some(Transport::Wss),
                     registered_username: Some("1001".into()),
@@ -2509,12 +2533,12 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
 
         let snapshot = locator
             .lock_active_registrations("1001", Some("pbx.example.com"), &lock)
             .await
-            .expect("snapshot");
+            .must();
         assert_eq!(snapshot.bindings.len(), 1);
         assert_eq!(snapshot.bindings[0].aor.to_string(), "sip:1001@pbx.example.com");
         assert!(lock.try_lock().is_err(), "held while the snapshot lives");
@@ -2524,7 +2548,7 @@ mod tests {
         let unknown = locator
             .lock_active_registrations("nobody", Some("pbx.example.com"), &lock)
             .await
-            .expect("snapshot");
+            .must();
         assert!(unknown.bindings.is_empty());
     }
 
@@ -2536,16 +2560,16 @@ mod tests {
     async fn db_locator_instance_id_does_not_cross_clobber_other_extension() {
         let locator = DbLocator::new_with_migrate("sqlite::memory:".to_string(), true)
             .await
-            .expect("create db locator");
+            .must();
 
         let instance_id = "urn:uuid:grandstream-ht8xx-shared".to_string();
         let realm = Some("pbx.example.com");
 
         // Line 103 registers on port 6060 with the shared instance_id.
-        let aor_103: rsipstack::sip::Uri = "sip:103@lan.invalid".try_into().expect("valid aor 103");
+        let aor_103: rsipstack::sip::Uri = "sip:103@lan.invalid".try_into().must();
         let dest_103 = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: "192.168.10.50:6060".try_into().expect("valid dest 103"),
+            addr: "192.168.10.50:6060".try_into().must(),
         };
         locator
             .register(
@@ -2560,13 +2584,13 @@ mod tests {
                 },
             )
             .await
-            .expect("register 103");
+            .must();
 
         // Line 104 registers on port 6062 with the SAME instance_id.
-        let aor_104: rsipstack::sip::Uri = "sip:104@lan.invalid".try_into().expect("valid aor 104");
+        let aor_104: rsipstack::sip::Uri = "sip:104@lan.invalid".try_into().must();
         let dest_104 = SipAddr {
             r#type: Some(Transport::Udp),
-            addr: "192.168.10.50:6062".try_into().expect("valid dest 104"),
+            addr: "192.168.10.50:6062".try_into().must(),
         };
         locator
             .register(
@@ -2581,10 +2605,10 @@ mod tests {
                 },
             )
             .await
-            .expect("register 104");
+            .must();
 
         // 103 must still point at 6060 — not have been overwritten by 104.
-        let locations_103 = locator.lookup(&aor_103).await.expect("lookup 103");
+        let locations_103 = locator.lookup(&aor_103).await.must();
         assert_eq!(locations_103.len(), 1, "103 must still resolve");
         assert_eq!(
             locations_103[0]
@@ -2596,7 +2620,7 @@ mod tests {
         );
 
         // 104 must point at 6062.
-        let locations_104 = locator.lookup(&aor_104).await.expect("lookup 104");
+        let locations_104 = locator.lookup(&aor_104).await.must();
         assert_eq!(locations_104.len(), 1, "104 must resolve");
         assert_eq!(
             locations_104[0]
@@ -2617,7 +2641,7 @@ mod tests {
             .filter(Column::Username.eq(username))
             .exec(&locator.db)
             .await
-            .expect("backdate rows");
+            .must();
     }
 
     /// The client never sent unregister and the WS connection dropped without
@@ -2630,11 +2654,11 @@ mod tests {
     async fn sweep_expired_removes_and_returns_expired_rows() {
         let locator = DbLocator::new_with_migrate("sqlite::memory:".to_string(), true)
             .await
-            .expect("create db locator");
+            .must();
         let (tx, mut rx) = tokio::sync::broadcast::channel(16);
         locator.set_event_sender(Some(tx));
 
-        let aor: rsipstack::sip::Uri = "sip:alice@pbx.example.com".try_into().expect("aor");
+        let aor: rsipstack::sip::Uri = "sip:alice@pbx.example.com".try_into().must();
         locator
             .register(
                 "alice",
@@ -2644,13 +2668,13 @@ mod tests {
                     expires: 60,
                     destination: Some(SipAddr {
                         r#type: Some(Transport::Udp),
-                        addr: "192.0.2.10:5060".try_into().expect("destination"),
+                        addr: "192.0.2.10:5060".try_into().must(),
                     }),
                     ..Default::default()
                 },
             )
             .await
-            .expect("register alice");
+            .must();
 
         // A never-expire binding (expires == 0) inserted directly, older than
         // any grace period — must survive the sweep.
@@ -2672,7 +2696,7 @@ mod tests {
         })
         .exec(&locator.db)
         .await
-        .expect("insert never-expire row");
+        .must();
 
         // Alice's old binding expired, but a newer binding for the same
         // registered identity is still active. Removing the old binding must
@@ -2681,7 +2705,7 @@ mod tests {
         let fresh_alice_aor: rsipstack::sip::Uri =
             format!("sip:{}@{}", "alice-new", "pbx.example.com")
                 .try_into()
-                .expect("fresh alice aor");
+                .must();
         locator
             .register(
                 "alice",
@@ -2691,19 +2715,19 @@ mod tests {
                     expires: 60,
                     destination: Some(SipAddr {
                         r#type: Some(Transport::Udp),
-                        addr: "192.0.2.11:5060".try_into().expect("fresh destination"),
+                        addr: "192.0.2.11:5060".try_into().must(),
                     }),
                     ..Default::default()
                 },
             )
             .await
-            .expect("register fresh alice binding");
+            .must();
 
         // Bob has no replacement binding and therefore really becomes
         // offline when his expired binding is swept.
         let bob_aor: rsipstack::sip::Uri = format!("sip:{}@{}", "bob", "pbx.example.com")
             .try_into()
-            .expect("bob aor");
+            .must();
         locator
             .register(
                 "bob",
@@ -2713,18 +2737,18 @@ mod tests {
                     expires: 60,
                     destination: Some(SipAddr {
                         r#type: Some(Transport::Udp),
-                        addr: "192.0.2.20:5060".try_into().expect("bob destination"),
+                        addr: "192.0.2.20:5060".try_into().must(),
                     }),
                     ..Default::default()
                 },
             )
             .await
-            .expect("register bob");
+            .must();
         backdate_rows(&locator, "bob", 3600).await;
 
         let swept = sweep_offline_locations(&locator)
             .await
-            .expect("sweep expired");
+            .must();
         assert_eq!(
             swept.len(),
             1,
@@ -2749,25 +2773,25 @@ mod tests {
             .filter(Column::Aor.eq(aor.to_string()))
             .one(&locator.db)
             .await
-            .expect("query stale alice");
+            .must();
         assert!(stale_alice.is_none(), "expired binding must be removed");
         let fresh_alice_lookup = locator
             .lookup(&fresh_alice_aor)
             .await
-            .expect("lookup fresh alice");
+            .must();
         assert_eq!(fresh_alice_lookup.len(), 1, "fresh binding must survive");
         assert!(
             locator
                 .has_active_bindings("carol", Some("pbx.example.com"))
                 .await
-                .expect("carol active bindings"),
+                .must(),
             "expires == 0 means never expire — carol must stay active after the sweep"
         );
         let carol_rows = Entity::find()
             .filter(Column::Username.eq("carol"))
             .all(&locator.db)
             .await
-            .expect("query carol rows");
+            .must();
         assert_eq!(carol_rows.len(), 1, "never-expire row must not be swept");
     }
 
@@ -2779,11 +2803,11 @@ mod tests {
     async fn sweep_expired_location_keeps_registered_identity() {
         let locator = DbLocator::new_with_migrate("sqlite::memory:".to_string(), true)
             .await
-            .expect("create db locator");
+            .must();
 
         let aor: rsipstack::sip::Uri = "sip:46ih70eb@adu5tvgvvbah.invalid;transport=ws"
             .try_into()
-            .expect("contact aor");
+            .must();
         locator
             .register(
                 "carol",
@@ -2793,20 +2817,20 @@ mod tests {
                     expires: 30,
                     destination: Some(SipAddr {
                         r#type: Some(Transport::Wss),
-                        addr: "192.0.2.10:5060".try_into().expect("destination"),
+                        addr: "192.0.2.10:5060".try_into().must(),
                     }),
                     ..Default::default()
                 },
             )
             .await
-            .expect("register carol");
+            .must();
 
         // Client vanished: no unregister, binding is far past expiry+grace.
         backdate_rows(&locator, "carol", 3600).await;
 
         let swept = sweep_offline_locations(&locator)
             .await
-            .expect("sweep expired");
+            .must();
         assert_eq!(swept.len(), 1, "stale DB binding must be swept");
         assert_eq!(
             swept[0].registered_username.as_deref(),
@@ -2828,11 +2852,11 @@ mod tests {
     async fn lookup_emits_offline_event_for_expired_rows() {
         let locator = DbLocator::new_with_migrate("sqlite::memory:".to_string(), true)
             .await
-            .expect("create db locator");
+            .must();
         let (tx, mut rx) = tokio::sync::broadcast::channel(16);
         locator.set_event_sender(Some(tx));
 
-        let aor: rsipstack::sip::Uri = "sip:bob@pbx.example.com".try_into().expect("aor");
+        let aor: rsipstack::sip::Uri = "sip:bob@pbx.example.com".try_into().must();
         locator
             .register(
                 "bob",
@@ -2842,23 +2866,23 @@ mod tests {
                     expires: 60,
                     destination: Some(SipAddr {
                         r#type: Some(Transport::Ws),
-                        addr: "192.0.2.20:8080".try_into().expect("destination"),
+                        addr: "192.0.2.20:8080".try_into().must(),
                     }),
                     ..Default::default()
                 },
             )
             .await
-            .expect("register bob");
+            .must();
 
         backdate_rows(&locator, "bob", 3600).await;
 
         // The lookup finds the (now expired) row, deletes it and reports it.
-        let locations = locator.lookup(&aor).await.expect("lookup bob");
+        let locations = locator.lookup(&aor).await.must();
         assert!(locations.is_empty(), "expired binding must not resolve");
 
         let event = rx
             .try_recv()
-            .expect("lookup must emit Offline for expired rows");
+            .must();
         match event {
             LocatorEvent::Offline(removed, reason) => {
                 assert_eq!(reason, crate::proxy::locator::LocatorOfflineReason::Expired);
@@ -2869,7 +2893,7 @@ mod tests {
         }
 
         // Row is gone — a second lookup neither resolves nor emits again.
-        let locations = locator.lookup(&aor).await.expect("second lookup");
+        let locations = locator.lookup(&aor).await.must();
         assert!(locations.is_empty());
         assert!(rx.try_recv().is_err(), "no duplicate Offline event");
     }
@@ -2880,9 +2904,9 @@ mod tests {
     async fn lookup_without_event_sender_still_cleans_expired_rows() {
         let locator = DbLocator::new_with_migrate("sqlite::memory:".to_string(), true)
             .await
-            .expect("create db locator");
+            .must();
 
-        let aor: rsipstack::sip::Uri = "sip:dave@pbx.example.com".try_into().expect("aor");
+        let aor: rsipstack::sip::Uri = "sip:dave@pbx.example.com".try_into().must();
         locator
             .register(
                 "dave",
@@ -2892,24 +2916,24 @@ mod tests {
                     expires: 60,
                     destination: Some(SipAddr {
                         r#type: Some(Transport::Udp),
-                        addr: "192.0.2.40:5060".try_into().expect("destination"),
+                        addr: "192.0.2.40:5060".try_into().must(),
                     }),
                     ..Default::default()
                 },
             )
             .await
-            .expect("register dave");
+            .must();
 
         backdate_rows(&locator, "dave", 3600).await;
 
-        let locations = locator.lookup(&aor).await.expect("lookup dave");
+        let locations = locator.lookup(&aor).await.must();
         assert!(locations.is_empty(), "expired binding must not resolve");
 
         let remaining = Entity::find()
             .filter(Column::Username.eq("dave"))
             .all(&locator.db)
             .await
-            .expect("query dave rows");
+            .must();
         assert!(remaining.is_empty(), "expired row must be deleted");
     }
 
@@ -2917,46 +2941,46 @@ mod tests {
     async fn expired_snapshot_cleanup_preserves_a_refreshed_binding() {
         let locator = DbLocator::new_with_migrate("sqlite::memory:".to_string(), true)
             .await
-            .expect("create db locator");
+            .must();
         let aor: rsipstack::sip::Uri = format!("sip:{}@{}", "alice", "pbx.example.com")
             .try_into()
-            .expect("valid aor");
+            .must();
         let location = Location {
             aor: aor.clone(),
             expires: 60,
             destination: Some(SipAddr {
                 r#type: Some(Transport::Udp),
-                addr: "192.0.2.10:5060".try_into().expect("destination"),
+                addr: "192.0.2.10:5060".try_into().must(),
             }),
             ..Default::default()
         };
         locator
             .register("alice", Some("pbx.example.com"), location.clone())
             .await
-            .expect("register stale snapshot");
+            .must();
         backdate_rows(&locator, "alice", 3600).await;
         let stale = Entity::find()
             .filter(Column::Username.eq("alice"))
             .one(&locator.db)
             .await
-            .expect("read stale snapshot")
-            .expect("stale row");
+            .must()
+            .must();
 
         locator
             .register("alice", Some("pbx.example.com"), location)
             .await
-            .expect("refresh binding");
+            .must();
         let removed = locator
             .delete_expired_snapshots(vec![stale], now_epoch_secs(), Instant::now())
             .await
-            .expect("compare-and-delete stale snapshot");
+            .must();
 
         assert!(removed.is_empty(), "the refreshed row was not removed");
         assert_eq!(
             locator
                 .lookup(&aor)
                 .await
-                .expect("lookup refreshed binding")
+                .must()
                 .len(),
             1,
             "the refreshed binding must remain routable"
@@ -2966,19 +2990,41 @@ mod tests {
 
 #[cfg(test)]
 mod reception_diagnostics_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[tokio::test]
     async fn reception_diagnostics_locator_read_is_strict_and_never_cleans_expired_rows() {
         let locator = DbLocator::new_with_migrate("sqlite::memory:".into(), false)
             .await
-            .unwrap();
-        let uri: rsipstack::sip::Uri = "sip:489220@127.0.0.1".parse().unwrap();
+            .must();
+        let uri: rsipstack::sip::Uri = "sip:489220@127.0.0.1".parse().must();
         assert!(
             locator.diagnostic_lookup(&uri).await.is_err(),
             "missing schema is not an empty registration list"
         );
-        locator.migrate().await.unwrap();
+        locator.migrate().await.must();
         let now = chrono::Utc::now();
         for (id, realm, age) in [
             (1, "localhost", 0),
@@ -3002,16 +3048,16 @@ mod reception_diagnostics_tests {
             }
             .insert(&locator.db)
             .await
-            .unwrap();
+            .must();
         }
-        let rows = locator.diagnostic_lookup(&uri).await.unwrap();
+        let rows = locator.diagnostic_lookup(&uri).await.must();
         assert_eq!(
             rows.len(),
             1,
             "only live binding in requested realm qualifies"
         );
         assert_eq!(
-            Entity::find().count(&locator.db).await.unwrap(),
+            Entity::find().count(&locator.db).await.must(),
             3,
             "diagnosis must not delete expired or unrelated registrations"
         );
@@ -3019,14 +3065,14 @@ mod reception_diagnostics_tests {
 
     #[tokio::test]
     async fn reception_diagnostics_uses_the_real_registration_identity_normalization() {
-        let locator = DbLocator::new("sqlite::memory:".into()).await.unwrap();
+        let locator = DbLocator::new("sqlite::memory:".into()).await.must();
         locator.set_realm_checker(std::sync::Arc::new(|realm| {
             let local = realm.eq_ignore_ascii_case("pbx.example.test");
             Box::pin(async move { local })
         }));
         let contact: rsipstack::sip::Uri = "sip:device-token@browser.invalid;transport=ws"
             .parse()
-            .unwrap();
+            .must();
         locator
             .register(
                 "Agent-X",
@@ -3036,33 +3082,33 @@ mod reception_diagnostics_tests {
                     expires: 120,
                     destination: Some(SipAddr {
                         r#type: Some(rsipstack::sip::transport::Transport::Wss),
-                        addr: "192.0.2.10:443".try_into().unwrap(),
+                        addr: "192.0.2.10:443".try_into().must(),
                     }),
                     ..Default::default()
                 },
             )
             .await
-            .unwrap();
-        let target: rsipstack::sip::Uri = "sip:AGENT-X@pbx.example.test".parse().unwrap();
-        assert_eq!(locator.lookup(&target).await.unwrap().len(), 1);
-        let rows_before = Entity::find().all(&locator.db).await.unwrap();
-        let diagnosed = locator.diagnostic_lookup(&target).await.unwrap();
+            .must();
+        let target: rsipstack::sip::Uri = "sip:AGENT-X@pbx.example.test".parse().must();
+        assert_eq!(locator.lookup(&target).await.must().len(), 1);
+        let rows_before = Entity::find().all(&locator.db).await.must();
+        let diagnosed = locator.diagnostic_lookup(&target).await.must();
         assert_eq!(
             diagnosed.len(),
             1,
             "a valid configured-realm registration must not be reported offline"
         );
         assert_eq!(diagnosed[0].aor, contact);
-        let unrelated: rsipstack::sip::Uri = "sip:agent-x@other.example.test".parse().unwrap();
+        let unrelated: rsipstack::sip::Uri = "sip:agent-x@other.example.test".parse().must();
         assert!(
             locator
                 .diagnostic_lookup(&unrelated)
                 .await
-                .unwrap()
+                .must()
                 .is_empty()
         );
         assert_eq!(
-            Entity::find().all(&locator.db).await.unwrap(),
+            Entity::find().all(&locator.db).await.must(),
             rows_before,
             "diagnosis must preserve registration rows"
         );

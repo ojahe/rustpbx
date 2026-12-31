@@ -4,7 +4,7 @@ use sea_orm_migration::prelude::*;
 use sea_orm_migration::schema::{
     big_integer, boolean, string_len, text_null, timestamp_with_time_zone as timestamp,
 };
-use sea_orm_migration::sea_query::{ColumnDef, ForeignKeyAction};
+use sea_orm_migration::sea_query::{Alias, ColumnDef, ForeignKeyAction, Index};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, Serialize, Deserialize)]
@@ -12,11 +12,13 @@ use serde::{Deserialize, Serialize};
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = true)]
     pub id: i64,
-    #[sea_orm(unique)]
     pub name: String,
     #[sea_orm(nullable)]
     pub description: Option<String>,
     pub is_system: bool,
+    /// Owning tenant. System roles live in the platform tenant (`1`) and are
+    /// shared read-only with every tenant; custom roles are tenant-private.
+    pub tenant_id: i64,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
 }
@@ -524,11 +526,11 @@ impl MigrationTrait for Migration {
                     .col(
                         ColumnDef::new(Column::Name)
                             .string_len(100)
-                            .unique_key()
                             .not_null(),
                     )
                     .col(text_null(Column::Description))
                     .col(boolean(Column::IsSystem).default(false))
+                    .col(big_integer(Column::TenantId).not_null().default(1))
                     .col(timestamp(Column::CreatedAt).default(Expr::current_timestamp()))
                     .col(timestamp(Column::UpdatedAt).default(Expr::current_timestamp()))
                     .to_owned(),
@@ -583,6 +585,19 @@ impl MigrationTrait for Migration {
             )
             .await?;
 
+        manager
+            .create_index(
+                Index::create()
+                    .name("uq_rustpbx_roles_tenant_name")
+                    .table(Alias::new("rustpbx_roles"))
+                    .col(Column::TenantId)
+                    .col(Column::Name)
+                    .unique()
+                    .if_not_exists()
+                    .to_owned(),
+            )
+            .await?;
+
         let db = manager.get_connection();
         let now = chrono::Utc::now();
 
@@ -591,6 +606,7 @@ impl MigrationTrait for Migration {
                 name: Set(ToString::to_string(name)),
                 description: Set(Some(ToString::to_string(description))),
                 is_system: Set(true),
+                tenant_id: Set(super::tenant_management::PLATFORM_TENANT_ID),
                 created_at: Set(now),
                 updated_at: Set(now),
                 ..Default::default()

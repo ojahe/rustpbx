@@ -1,3 +1,25 @@
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use super::common::{
     create_register_request, create_test_request, create_test_server,
     create_test_server_with_config, create_test_server_with_config_and_locator, create_transaction,
@@ -92,7 +114,7 @@ async fn test_registrar_register_success() {
     // Create test server with user backend and locator
     let (server_inner, config) = create_test_server().await;
 
-    let _events = server_inner.locator_events.as_ref().unwrap().subscribe();
+    let _events = server_inner.locator_events.as_ref().must().subscribe();
 
     // Create REGISTER request
     let request = create_register_request("alice", "rustpbx.com", Some(50));
@@ -111,7 +133,7 @@ async fn test_registrar_register_success() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     // Should abort after successful registration since the registrar handles it completely
     assert!(matches!(result, ProxyAction::Abort));
@@ -119,21 +141,21 @@ async fn test_registrar_register_success() {
     // Verify that the user was registered in the locator
     let locations = server_inner
         .locator
-        .lookup(&"sip:alice@rustpbx.com".try_into().expect("invalid uri"))
+        .lookup(&"sip:alice@rustpbx.com".try_into().must())
         .await;
 
     assert!(locations.is_ok());
-    let locations = locations.unwrap();
+    let locations = locations.must();
     assert_eq!(locations.len(), 1);
     let location = &locations[0];
-    let registered_aor = location.registered_aor.as_ref().unwrap();
+    let registered_aor = location.registered_aor.as_ref().must();
     assert_eq!(registered_aor.user().unwrap_or(""), "alice");
     assert_eq!(registered_aor.host().to_string(), "rustpbx.com");
     assert!(
         location
             .contact_raw
             .as_ref()
-            .unwrap()
+            .must()
             .contains("expires=50")
     );
     assert!(
@@ -163,7 +185,7 @@ async fn test_registrar_unregister() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     assert!(matches!(result, ProxyAction::Abort));
 
@@ -180,7 +202,7 @@ async fn test_registrar_unregister() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     // Should abort after successful unregistration
     assert!(matches!(result, ProxyAction::Abort));
@@ -188,7 +210,7 @@ async fn test_registrar_unregister() {
     // Verify that the user was unregistered
     let locations = server_inner
         .locator
-        .lookup(&"sip:alice@rustpbx.com".try_into().expect("invalid uri"))
+        .lookup(&"sip:alice@rustpbx.com".try_into().must())
         .await;
 
     if let Ok(v) = locations {
@@ -207,7 +229,7 @@ async fn nat_reconnect_unregister_preserves_contact_identity() {
     for database in [true, false] {
         let locator: Arc<Box<dyn Locator>> = if database {
             Arc::new(Box::new(
-                DbLocator::new("sqlite::memory:".into()).await.unwrap(),
+                DbLocator::new("sqlite::memory:".into()).await.must(),
             ))
         } else {
             Arc::new(Box::new(MemoryLocator::new()))
@@ -221,24 +243,24 @@ async fn nat_reconnect_unregister_preserves_contact_identity() {
         )
         .await;
         let registrar = RegistrarModule::new(server, config);
-        let identity = "sip:alice@example.com".try_into().unwrap();
+        let identity = "sip:alice@example.com".try_into().must();
         let contact = "sip:alice@192.168.1.50:60558;transport=ws"
             .try_into()
-            .unwrap();
+            .must();
         let other_contact = "sip:alice@192.168.1.50:60559;transport=ws"
             .try_into()
-            .unwrap();
+            .must();
         let old_flow = SipAddr {
             r#type: Some(rsipstack::sip::Transport::Wss),
-            addr: "198.51.100.10:43494".try_into().unwrap(),
+            addr: "198.51.100.10:43494".try_into().must(),
         };
         let new_flow = SipAddr {
             r#type: Some(rsipstack::sip::Transport::Wss),
-            addr: "198.51.100.10:60850".try_into().unwrap(),
+            addr: "198.51.100.10:60850".try_into().must(),
         };
         let other_flow = SipAddr {
             r#type: Some(rsipstack::sip::Transport::Wss),
-            addr: "198.51.100.10:45000".try_into().unwrap(),
+            addr: "198.51.100.10:45000".try_into().must(),
         };
         let mut reconnected_target = None;
 
@@ -264,7 +286,7 @@ async fn nat_reconnect_unregister_preserves_contact_identity() {
                 .push(Header::To("<sip:alice@example.com>".into()));
             request.headers.push(Header::Via(format!(
                 "SIP/2.0/WSS 192.168.1.50:{local_port};received=198.51.100.10;rport={};branch=z9hG4bK{local_port}{expires}",
-                flow.addr.port.unwrap().0,
+                flow.addr.port.must().0,
             ).into()));
             request.headers.push(Header::Contact(
                 format!("<sip:alice@192.168.1.50:{local_port};transport=ws>").into(),
@@ -285,7 +307,7 @@ async fn nat_reconnect_unregister_preserves_contact_identity() {
                     Some(CancellationToken::new()),
                 )
                 .await
-                .unwrap(),
+                .must(),
             ));
             registrar
                 .on_transaction_begin(
@@ -294,7 +316,7 @@ async fn nat_reconnect_unregister_preserves_contact_identity() {
                     TransactionCookie::default(),
                 )
                 .await
-                .unwrap();
+                .must();
 
             if local_port == 60558 && expires != 0 {
                 // The real close falls inside the existing freshness guard.
@@ -303,7 +325,7 @@ async fn nat_reconnect_unregister_preserves_contact_identity() {
                     locator
                         .unregister_with_address(&old_flow)
                         .await
-                        .unwrap()
+                        .must()
                         .is_none()
                 );
                 if flow == &new_flow {
@@ -311,12 +333,12 @@ async fn nat_reconnect_unregister_preserves_contact_identity() {
                         DialogTargetLocator::new(locator.clone(), vec![], false, None)
                             .locate(&contact)
                             .await
-                            .unwrap(),
+                            .must(),
                     );
                 }
             }
             if expires == 0 {
-                let remaining = locator.lookup(&identity).await.unwrap();
+                let remaining = locator.lookup(&identity).await.must();
                 if local_port == 60558 {
                     assert_eq!(
                         remaining.len(),
@@ -365,9 +387,9 @@ async fn test_registrar_unregister_keeps_user_online_with_another_binding() {
                 TransactionCookie::default(),
             )
             .await
-            .unwrap();
+            .must();
 
-        let mut events = server_inner.locator_events.as_ref().unwrap().subscribe();
+        let mut events = server_inner.locator_events.as_ref().must().subscribe();
         if wildcard {
             locator.pause_unregister.store(true, Ordering::SeqCst);
         } else {
@@ -393,7 +415,7 @@ async fn test_registrar_unregister_keeps_user_online_with_another_binding() {
                     TransactionCookie::default(),
                 )
                 .await
-                .unwrap();
+                .must();
         });
 
         locator.checked.notified().await;
@@ -409,7 +431,7 @@ async fn test_registrar_unregister_keeps_user_online_with_another_binding() {
                     TransactionCookie::default(),
                 )
                 .await
-                .unwrap();
+                .must();
         });
 
         let first_event =
@@ -418,8 +440,8 @@ async fn test_registrar_unregister_keeps_user_online_with_another_binding() {
                 .ok()
                 .and_then(|result| result.ok());
         locator.resume.notify_one();
-        unregister_task.await.unwrap();
-        register_task.await.unwrap();
+        unregister_task.await.must();
+        register_task.await.must();
 
         let mut observed = first_event.into_iter().collect::<Vec<_>>();
         while let Ok(event) = events.try_recv() {
@@ -436,7 +458,7 @@ async fn test_registrar_unregister_keeps_user_online_with_another_binding() {
                 .locator
                 .lookup(&registered_aor)
                 .await
-                .unwrap()
+                .must()
                 .len(),
             1
         );
@@ -474,7 +496,7 @@ async fn test_registrar_with_custom_expires() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     // Should abort after successful registration
     assert!(matches!(result, ProxyAction::Abort));
@@ -482,9 +504,9 @@ async fn test_registrar_with_custom_expires() {
     // Verify that the user was registered in the locator with the custom expires value
     let locations = server_inner
         .locator
-        .lookup(&"sip:alice@rustpbx.com".try_into().expect("invalid uri"))
+        .lookup(&"sip:alice@rustpbx.com".try_into().must())
         .await
-        .unwrap();
+        .must();
 
     // Should have approximately 120 seconds expiry (from the config)
     // Actual may vary due to max-expires limits in the config
@@ -523,7 +545,7 @@ async fn test_registrar_non_register_method() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     // Should continue since it's not a REGISTER request
     assert!(matches!(result, ProxyAction::Continue));

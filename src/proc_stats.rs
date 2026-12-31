@@ -71,6 +71,28 @@ pub fn network_connections() -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     /// On Linux (CI runners) the readers must return values; on other
@@ -86,7 +108,7 @@ mod tests {
             assert!(rss.is_some(), "rss should be readable on Linux");
             assert!(fds.is_some(), "fd count should be readable on Linux");
             assert!(conns.is_some(), "tcp conns should be readable on Linux");
-            assert!(fds.unwrap() > 0);
+            assert!(fds.must() > 0);
         } else {
             assert!(cpu.is_none() && rss.is_none() && fds.is_none() && conns.is_none());
         }

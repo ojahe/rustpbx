@@ -129,7 +129,7 @@ fn append_config_validation_issues(config: &Config, issues: &mut Vec<PreflightIs
 /// Unlike [`validate_start`] these never abort boot: they flag insecure or
 /// incomplete settings (placeholder / weak secrets, development toggles,
 /// cleartext cookies on non-loopback listeners) so operators see them in the
-/// startup log and in `--check-config` output. Secret fields themselves can be
+/// startup log and in `check-config` output. Secret fields themselves can be
 /// injected via `env:VAR` / `file:/path` references (see
 /// [`crate::config::resolve_secret`]).
 pub fn production_config_warnings(config: &Config) -> Vec<PreflightIssue> {
@@ -179,6 +179,17 @@ pub fn production_config_warnings(config: &Config) -> Vec<PreflightIssue> {
                 field: "console.expose_reset_link_dev".to_string(),
                 message: "development password-reset link exposure is enabled; disable it in \
                           production"
+                    .to_string(),
+            });
+        }
+        if let Some(password) = console.bootstrap_admin_password.as_deref()
+            && password_is_weak(password, 12)
+        {
+            issues.push(PreflightIssue {
+                field: "console.bootstrap_admin_password".to_string(),
+                message: "bootstrap admin password is empty, a common/placeholder value, or \
+                          shorter than 12 characters; remove it from the config after the first \
+                          start, or inject a strong value via `env:` / `file:` reference"
                     .to_string(),
             });
         }
@@ -306,7 +317,66 @@ pub fn production_config_warnings(config: &Config) -> Vec<PreflightIssue> {
         }
     }
 
+    for (backend_idx, backend) in config.proxy.user_backends.iter().enumerate() {
+        let crate::config::UserBackendConfig::Memory { users: Some(users) } = backend else {
+            continue;
+        };
+        for (user_idx, user) in users.iter().enumerate() {
+            if !user.enabled {
+                continue;
+            }
+            if let Some(password) = user.password.as_deref()
+                && password_is_weak(password, 8)
+            {
+                issues.push(PreflightIssue {
+                    field: format!("proxy.user_backends[{backend_idx}].users[{user_idx}].password"),
+                    message: format!(
+                        "memory SIP user `{}` has a weak or placeholder password; use a strong \
+                         per-extension password or move users to the database backend",
+                        user.username
+                    ),
+                });
+            }
+        }
+    }
+
     issues
+}
+
+/// Passwords that show up in examples, tutorials, and default configs.
+const COMMON_WEAK_PASSWORDS: &[&str] = &[
+    "123456",
+    "1234567",
+    "12345678",
+    "123456789",
+    "1234567890",
+    "password",
+    "qwerty",
+    "secret",
+    "admin",
+    "admin123",
+    "admin123456",
+    "changeme",
+];
+
+/// Advisory heuristic for user-facing passwords: placeholders, well-known
+/// defaults, too-short values, and single-character-class strings (all digits
+/// or all letters) are treated as weak.
+fn password_is_weak(value: &str, min_len: usize) -> bool {
+    let trimmed = value.trim();
+    if crate::config::looks_like_placeholder_secret(trimmed) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if COMMON_WEAK_PASSWORDS.contains(&lower.as_str()) {
+        return true;
+    }
+    if trimmed.chars().count() < min_len {
+        return true;
+    }
+    let has_letter = trimmed.chars().any(|c| c.is_alphabetic());
+    let has_non_letter = trimmed.chars().any(|c| !c.is_alphabetic());
+    !(has_letter && has_non_letter)
 }
 
 fn http_addr_is_loopback(http_addr: &str) -> bool {
@@ -473,6 +543,28 @@ fn value_as_ip_addr(field: &str, value: &str) -> Result<IpAddr, PreflightIssue> 
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::config::{AiConfig, LlmProviderConfig};
 
@@ -481,7 +573,7 @@ mod tests {
     fn production_warnings_flag_weak_console_secret_and_dev_toggle() {
         let mut config = Config::default();
         config.console = Some(crate::config::ConsoleConfig::default());
-        let console = config.console.as_mut().expect("console section");
+        let console = config.console.as_mut().must();
         console.session_secret = "please_change_me_to_a_random_secret".to_string();
         console.expose_reset_link_dev = true;
         console.api_tokens = vec![crate::config::ApiTokenConfig {
@@ -509,7 +601,7 @@ mod tests {
         let mut config = Config::default();
         config.http_addr = "127.0.0.1:8080".to_string();
         config.console = Some(crate::config::ConsoleConfig::default());
-        let console = config.console.as_mut().expect("console section");
+        let console = config.console.as_mut().must();
         console.session_secret = "0123456789abcdef0123456789abcdef".to_string();
         let warnings = production_config_warnings(&config);
         assert!(
@@ -564,13 +656,86 @@ dest = "sip:carrier.example.com"
 register_enabled = true
 password = "change-me"
 "#;
-        let config: Config = toml::from_str(raw).expect("parse config");
+        let config: Config = match toml::from_str(raw) {
+            Ok(config) => config,
+            Err(error) => panic!("parse config: {error}"),
+        };
         let fields: Vec<String> = production_config_warnings(&config)
             .into_iter()
             .map(|issue| issue.field)
             .collect();
         assert!(
             fields.contains(&"proxy.trunks.carrier.password".to_string()),
+            "{fields:?}"
+        );
+    }
+
+    #[cfg(feature = "console")]
+    #[test]
+    fn production_warnings_flag_weak_bootstrap_admin_password() {
+        let mut config = Config::default();
+        config.http_addr = "127.0.0.1:8088".to_string();
+        config.console = Some(crate::config::ConsoleConfig::default());
+        {
+            let Some(console) = config.console.as_mut() else {
+                panic!("console section");
+            };
+            console.bootstrap_admin_username = Some("admin".to_string());
+            console.bootstrap_admin_password = Some("admin123456".to_string());
+        }
+        let fields: Vec<String> = production_config_warnings(&config)
+            .into_iter()
+            .map(|issue| issue.field)
+            .collect();
+        assert!(
+            fields.contains(&"console.bootstrap_admin_password".to_string()),
+            "{fields:?}"
+        );
+
+        let Some(console) = config.console.as_mut() else {
+            panic!("console section");
+        };
+        console.bootstrap_admin_password = Some("Xk9#mQ2vLp7wRz4T".to_string());
+        let fields: Vec<String> = production_config_warnings(&config)
+            .into_iter()
+            .map(|issue| issue.field)
+            .collect();
+        assert!(
+            !fields.contains(&"console.bootstrap_admin_password".to_string()),
+            "{fields:?}"
+        );
+    }
+
+    #[test]
+    fn production_warnings_flag_weak_memory_user_password() {
+        let raw = r#"
+http_addr = "127.0.0.1:8088"
+
+[proxy]
+addr = "127.0.0.1"
+udp_port = 15060
+
+[[proxy.user_backends]]
+type = "memory"
+users = [
+    { username = "bob", password = "123456" },
+    { username = "alice", password = "Tr0ub4dor&3x" },
+]
+"#;
+        let config: Config = match toml::from_str(raw) {
+            Ok(config) => config,
+            Err(error) => panic!("parse config: {error}"),
+        };
+        let fields: Vec<String> = production_config_warnings(&config)
+            .into_iter()
+            .map(|issue| issue.field)
+            .collect();
+        assert!(
+            fields.contains(&"proxy.user_backends[0].users[0].password".to_string()),
+            "{fields:?}"
+        );
+        assert!(
+            !fields.contains(&"proxy.user_backends[0].users[1].password".to_string()),
             "{fields:?}"
         );
     }

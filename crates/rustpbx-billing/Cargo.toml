@@ -1,6 +1,6 @@
 [package]
 name = "rustpbx-billing"
-version = "0.5.2"
+version = "1.0.0"
 edition = "2024"
 description = "Frozen CDR, rating and quota inputs for RustPBX"
 license = "MIT"

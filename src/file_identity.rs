@@ -82,24 +82,46 @@ pub fn dir_entry_index(_entry: &std::fs::DirEntry) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use std::io::Write;
 
     #[test]
     fn identity_survives_rename_and_differs_for_new_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let base = dir.path().join("runtime.log");
         let archive = dir.path().join("runtime.log.2026-01-01");
 
-        std::fs::write(&base, "old\n").unwrap();
-        let before = of_path(&base, &std::fs::symlink_metadata(&base).unwrap()).unwrap();
+        std::fs::write(&base, "old\n").must();
+        let before = of_path(&base, &std::fs::symlink_metadata(&base).must()).must();
 
-        std::fs::rename(&base, &archive).unwrap();
-        let mut fresh = File::create(&base).unwrap();
-        fresh.write_all(b"new\n").unwrap();
+        std::fs::rename(&base, &archive).must();
+        let mut fresh = File::create(&base).must();
+        fresh.write_all(b"new\n").must();
 
-        let archived = of_path(&archive, &std::fs::symlink_metadata(&archive).unwrap()).unwrap();
-        let current = of_file(&fresh, &fresh.metadata().unwrap()).unwrap();
+        let archived = of_path(&archive, &std::fs::symlink_metadata(&archive).must()).must();
+        let current = of_file(&fresh, &fresh.metadata().must()).must();
 
         assert_eq!(before, archived, "rename must keep the identity");
         assert_ne!(before, current, "a new file must get a new identity");

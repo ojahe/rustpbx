@@ -1,3 +1,25 @@
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -69,16 +91,16 @@ async fn call(
         builder = builder.header("content-type", "application/json");
     }
     let payload = body.map(|value| value.to_string()).unwrap_or_default();
-    let request = builder.body(Body::from(payload)).expect("valid request");
-    let response = app.clone().oneshot(request).await.expect("router responds");
+    let request = builder.body(Body::from(payload)).must();
+    let response = app.clone().oneshot(request).await.must();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
-        .expect("body is readable");
+        .must();
     let value = if bytes.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&bytes).expect("JSON response")
+        serde_json::from_slice(&bytes).must()
     };
     (status, value)
 }
@@ -107,9 +129,9 @@ async fn scope_enforcement_and_token_revocation() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{issued}");
-    let readonly = issued["token"].as_str().unwrap().to_string();
+    let readonly = issued["token"].as_str().must().to_string();
     assert!(readonly.starts_with("pbx_"));
-    let token_id = issued["id"].as_str().unwrap().to_string();
+    let token_id = issued["id"].as_str().must().to_string();
     assert_eq!(issued["tenant_id"], 2);
     assert_eq!(issued["token_prefix"], readonly[..12]);
 
@@ -135,7 +157,7 @@ async fn scope_enforcement_and_token_revocation() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let tokens = list["tokens"].as_array().unwrap();
+    let tokens = list["tokens"].as_array().must();
     assert!(tokens.iter().any(|row| row["id"] == token_id));
     assert!(tokens.iter().all(|row| row.get("token").is_none()));
     assert!(tokens.iter().all(|row| row.get("token_hash").is_none()));
@@ -172,7 +194,7 @@ async fn expired_tokens_are_rejected() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{issued}");
-    let token = issued["token"].as_str().unwrap().to_string();
+    let token = issued["token"].as_str().must().to_string();
     let (status, _) = call(&app, "GET", "/scripts", Some(&token), None).await;
     assert_eq!(status, StatusCode::OK);
     tokio::time::sleep(std::time::Duration::from_millis(1_600)).await;
@@ -225,7 +247,7 @@ async fn tenant_admin_cannot_cross_tenant_and_disabled_tenant_is_rejected() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    let new_id = created["tenant"]["id"].as_i64().unwrap();
+    let new_id = created["tenant"]["id"].as_i64().must();
     assert!(new_id > 3);
 
     let (status, updated) = call(
@@ -295,8 +317,8 @@ async fn admin_mutations_audit_atomically_without_duplicates_or_secrets() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{issued}");
-    let plaintext = issued["token"].as_str().unwrap().to_string();
-    let token_id = issued["id"].as_str().unwrap().to_string();
+    let plaintext = issued["token"].as_str().must().to_string();
+    let token_id = issued["id"].as_str().must().to_string();
 
     let (status, _) = call(
         &app,
@@ -317,7 +339,7 @@ async fn admin_mutations_audit_atomically_without_duplicates_or_secrets() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{audit}");
-    let entries = audit["entries"].as_array().unwrap();
+    let entries = audit["entries"].as_array().must();
     let created_entries: Vec<&Value> = entries
         .iter()
         .filter(|entry| entry["action"] == "POST /admin/tenants")
@@ -357,7 +379,7 @@ async fn admin_mutations_audit_atomically_without_duplicates_or_secrets() {
     assert_eq!(status, StatusCode::OK);
     let (status, audit) = call(&app, "GET", "/admin/audit?limit=50", Some("platform"), None).await;
     assert_eq!(status, StatusCode::OK, "{audit}");
-    let entries = audit["entries"].as_array().unwrap();
+    let entries = audit["entries"].as_array().must();
     assert!(entries.iter().any(|entry| {
         entry["action"] == format!("DELETE /admin/tenants/2/tokens/{token_id}")
             && entry["detail"]["status"] == 200
@@ -378,7 +400,7 @@ async fn mutations_are_audited_without_leaking_secrets() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{issued}");
-    let plaintext = issued["token"].as_str().unwrap().to_string();
+    let plaintext = issued["token"].as_str().must().to_string();
 
     let (status, _) = call(&app, "POST", "/scripts", Some("t2"), Some(script_body())).await;
     assert_eq!(status, StatusCode::CREATED);
@@ -392,7 +414,7 @@ async fn mutations_are_audited_without_leaking_secrets() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{audit}");
-    let entries = audit["entries"].as_array().unwrap();
+    let entries = audit["entries"].as_array().must();
     assert!(entries.iter().any(|entry| {
         entry["tenant_id"] == 2
             && entry["action"] == "POST /scripts"
@@ -409,7 +431,7 @@ async fn mutations_are_audited_without_leaking_secrets() {
 #[tokio::test]
 #[ignore = "requires RUSTPBX_TEST_POSTGRES_URL pointing at a disposable database"]
 async fn postgres_migrations_auth_and_campaign_flow() {
-    let url = std::env::var("RUSTPBX_TEST_POSTGRES_URL").expect("postgres url");
+    let url = std::env::var("RUSTPBX_TEST_POSTGRES_URL").must();
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     let platform_token = format!("pg-platform-{suffix}");
     let t2_token = format!("pg-t2-{suffix}");
@@ -449,7 +471,7 @@ async fn postgres_migrations_auth_and_campaign_flow() {
         .max_connections(1)
         .connect(&config.database_url)
         .await
-        .expect("postgres pool");
+        .must();
     for table in [
         "campaign_script_version",
         "campaign_script",
@@ -476,11 +498,11 @@ async fn postgres_migrations_auth_and_campaign_flow() {
         )))
         .execute(&reset_pool)
         .await
-        .expect("drop campaign table");
+        .must();
     }
     reset_pool.close().await;
 
-    let billing_state = CampaignState::connect(config.clone()).unwrap();
+    let billing_state = CampaignState::connect(config.clone()).must();
     let app = router(config);
 
     let (status, me) = call(&app, "GET", "/admin/me", Some(&platform_token), None).await;
@@ -498,7 +520,7 @@ async fn postgres_migrations_auth_and_campaign_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{script}");
-    let script_id = script["id"].as_str().unwrap();
+    let script_id = script["id"].as_str().must();
     let (status, detail) = call(
         &app,
         "GET",
@@ -508,7 +530,7 @@ async fn postgres_migrations_auth_and_campaign_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{detail}");
-    let version_id = detail["versions"][0]["id"].as_str().unwrap();
+    let version_id = detail["versions"][0]["id"].as_str().must();
 
     let (status, campaign) = call(
         &app,
@@ -523,7 +545,7 @@ async fn postgres_migrations_auth_and_campaign_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{campaign}");
-    let campaign_id = campaign["id"].as_str().unwrap();
+    let campaign_id = campaign["id"].as_str().must();
 
     let (status, imported) = call(
         &app,
@@ -549,7 +571,7 @@ async fn postgres_migrations_auth_and_campaign_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{targets}");
-    assert_eq!(targets.as_array().unwrap().len(), 2);
+    assert_eq!(targets.as_array().must().len(), 2);
 
     let (status, dnc) = call(
         &app,
@@ -562,7 +584,7 @@ async fn postgres_migrations_auth_and_campaign_flow() {
     assert_eq!(status, StatusCode::CREATED, "{dnc}");
     let (status, dnc_list) = call(&app, "GET", "/dnc", Some(&t2_token), None).await;
     assert_eq!(status, StatusCode::OK, "{dnc_list}");
-    assert!(!dnc_list.as_array().unwrap().is_empty());
+    assert!(!dnc_list.as_array().must().is_empty());
 
     let (status, stats) = call(
         &app,
@@ -612,7 +634,7 @@ async fn postgres_migrations_auth_and_campaign_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{flow}");
-    let flow_id = flow["id"].as_str().unwrap();
+    let flow_id = flow["id"].as_str().must();
     let (status, flow_version) = call(
         &app,
         "POST",
@@ -690,23 +712,23 @@ async fn postgres_migrations_auth_and_campaign_flow() {
         .max_connections(2)
         .connect(&url)
         .await
-        .expect("postgres billing pool");
-    assert!(billing::reserve_quota(&pool, 2, 4_000_000).await.unwrap());
-    assert!(billing::reserve_quota(&pool, 2, 4_000_000).await.unwrap());
-    assert!(!billing::reserve_quota(&pool, 2, 4_000_000).await.unwrap());
-    billing::release_quota(&pool, 2, 4_000_000).await.unwrap();
-    assert!(billing::reserve_quota(&pool, 2, 4_000_000).await.unwrap());
-    billing::release_quota(&pool, 2, 4_000_000).await.unwrap();
+        .must();
+    assert!(billing::reserve_quota(&pool, 2, 4_000_000).await.must());
+    assert!(billing::reserve_quota(&pool, 2, 4_000_000).await.must());
+    assert!(!billing::reserve_quota(&pool, 2, 4_000_000).await.must());
+    billing::release_quota(&pool, 2, 4_000_000).await.must();
+    assert!(billing::reserve_quota(&pool, 2, 4_000_000).await.must());
+    billing::release_quota(&pool, 2, 4_000_000).await.must();
     let stored = billing::get_quota(&pool, 2)
         .await
-        .unwrap()
-        .expect("quota row");
+        .must()
+        .must();
     assert_eq!(stored.reserved_micros, 4_000_000);
     pool.close().await;
 
     // Settlement on PostgreSQL: campaign + main PBX CDR share the ledger,
     // freeze immutable rows, charge quota and remain idempotent.
-    billing_state.ensure_migrated().await.unwrap();
+    billing_state.ensure_migrated().await.must();
     let campaign_cdr = billing::settle_answered_call(
         &billing_state,
         billing::SettleCall {
@@ -723,7 +745,7 @@ async fn postgres_migrations_auth_and_campaign_flow() {
         },
     )
     .await
-    .unwrap();
+    .must();
     assert_eq!(campaign_cdr.source, "campaign");
     assert_eq!(campaign_cdr.amount_micros, 1_200_000);
     let pbx_cdr = billing::settle_pbx_call(
@@ -741,7 +763,7 @@ async fn postgres_migrations_auth_and_campaign_flow() {
         },
     )
     .await
-    .unwrap();
+    .must();
     assert_eq!(pbx_cdr.source, "pbx");
     assert_eq!(pbx_cdr.campaign_call_id, "pbx:pg-pbx-1:37800000");
     assert_eq!(pbx_cdr.amount_micros, 1_200_000);
@@ -760,21 +782,21 @@ async fn postgres_migrations_auth_and_campaign_flow() {
         },
     )
     .await
-    .unwrap();
+    .must();
     assert_eq!(replay.id, pbx_cdr.id);
     let settled_quota = billing::get_quota(&billing_state.pool, 2)
         .await
-        .unwrap()
-        .expect("quota row");
+        .must()
+        .must();
     assert_eq!(settled_quota.used_micros, 2_400_000);
     let frozen = billing::list_cdrs(&billing_state.pool, 2, None, 10)
         .await
-        .unwrap();
+        .must();
     assert_eq!(frozen.len(), 2);
     assert!(
         billing::list_cdrs(&billing_state.pool, 2, Some("pbx"), 10)
             .await
-            .unwrap()
+            .must()
             .len()
             == 1
     );
@@ -830,7 +852,7 @@ async fn postgres_migrations_auth_and_campaign_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    let tenant_id = created["tenant"]["id"].as_i64().unwrap();
+    let tenant_id = created["tenant"]["id"].as_i64().must();
 
     let (status, issued) = call(
         &app,
@@ -841,8 +863,8 @@ async fn postgres_migrations_auth_and_campaign_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{issued}");
-    let readonly = issued["token"].as_str().unwrap().to_string();
-    let token_id = issued["id"].as_str().unwrap().to_string();
+    let readonly = issued["token"].as_str().must().to_string();
+    let token_id = issued["id"].as_str().must().to_string();
     let (status, _) = call(&app, "GET", "/scripts", Some(&readonly), None).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = call(

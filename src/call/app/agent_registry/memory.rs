@@ -198,6 +198,28 @@ impl AgentRegistry for MemoryRegistry {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[tokio::test]
@@ -214,10 +236,10 @@ mod tests {
                 2,
             )
             .await
-            .unwrap();
+            .must();
 
         // Verify
-        let agent = registry.get_agent("agent-001").await.unwrap();
+        let agent = registry.get_agent("agent-001").await.must();
         assert_eq!(agent.display_name, "Alice");
         assert!(agent.has_capacity());
 
@@ -225,12 +247,12 @@ mod tests {
         registry
             .update_presence("agent-001", PresenceState::Busy { call_id: None })
             .await
-            .unwrap();
-        let agent = registry.get_agent("agent-001").await.unwrap();
+            .must();
+        let agent = registry.get_agent("agent-001").await.must();
         assert!(!agent.has_capacity());
 
         // Unregister
-        registry.unregister("agent-001").await.unwrap();
+        registry.unregister("agent-001").await.must();
         assert!(registry.get_agent("agent-001").await.is_none());
     }
 
@@ -249,7 +271,7 @@ mod tests {
                     1,
                 )
                 .await
-                .unwrap();
+                .must();
         }
 
         // Test LongestIdle
@@ -265,7 +287,7 @@ mod tests {
         let a2 = registry
             .select_agent(&["support".to_string()], RoutingStrategy::RoundRobin)
             .await;
-        assert_ne!(a1.unwrap().agent_id, a2.unwrap().agent_id);
+        assert_ne!(a1.must().agent_id, a2.must().agent_id);
     }
 
     #[tokio::test]
@@ -280,7 +302,7 @@ mod tests {
                 1,
             )
             .await
-            .unwrap();
+            .must();
 
         // Unrelated state: not released.
         registry
@@ -291,7 +313,7 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
         assert!(!registry.release_call("agent-rel", "call-mine").await);
 
         // Bound Ringing: released to Idle.
@@ -303,9 +325,9 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
         assert!(registry.release_call("agent-rel", "call-mine").await);
-        let agent = registry.get_agent("agent-rel").await.unwrap();
+        let agent = registry.get_agent("agent-rel").await.must();
         assert!(matches!(agent.presence, PresenceState::Idle));
 
         // Bound Busy: released (memory backend has no wrapup timer, so
@@ -318,9 +340,9 @@ mod tests {
                 },
             )
             .await
-            .unwrap();
+            .must();
         assert!(registry.release_call("agent-rel", "call-mine").await);
-        let agent = registry.get_agent("agent-rel").await.unwrap();
+        let agent = registry.get_agent("agent-rel").await.must();
         assert!(matches!(agent.presence, PresenceState::Idle));
     }
 }

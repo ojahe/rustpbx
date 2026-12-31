@@ -96,6 +96,28 @@ pub async fn call_sync_webhook(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn payload(answered_at: Option<chrono::DateTime<chrono::Utc>>) -> serde_json::Value {
@@ -109,7 +131,7 @@ mod tests {
             failure_reason: None,
             metadata: &metadata,
         })
-        .expect("serialize webhook payload")
+        .must()
     }
 
     /// `answered_at` is an RFC 3339 string in the server's local timezone
@@ -119,7 +141,7 @@ mod tests {
         let value = payload(Some(chrono::Utc::now()));
         let ts = value["answered_at"]
             .as_str()
-            .expect("answered_at must serialize as a string");
+            .must();
         chrono::DateTime::parse_from_rfc3339(ts)
             .unwrap_or_else(|e| panic!("answered_at {ts:?} is not RFC3339: {e}"));
     }

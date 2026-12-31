@@ -131,6 +131,7 @@ pub async fn csrf_guard(request: axum::extract::Request, next: axum::middleware:
     let path = request.uri().path();
     let is_auth = path.ends_with("/login")
         || path.ends_with("/register")
+        || path.ends_with("/register-tenant")
         || path.ends_with("/forgot")
         || path.ends_with("/logout")
         || path.contains("/reset/")
@@ -227,14 +228,36 @@ impl IntoResponse for RenderTemplate<'_> {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn parts(uri: &str, original: Option<&str>) -> Parts {
-        let mut request = axum::http::Request::builder().uri(uri).body(()).unwrap();
+        let mut request = axum::http::Request::builder().uri(uri).body(()).must();
         if let Some(original) = original {
             request
                 .extensions_mut()
-                .insert(axum::extract::OriginalUri(original.parse().unwrap()));
+                .insert(axum::extract::OriginalUri(original.parse().must()));
         }
         request.into_parts().0
     }

@@ -415,11 +415,33 @@ fn resolve_fallback(fallback: &FallbackAction) -> Option<OnAnswer> {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
     fn enqueue_params_keep_priority_numeric() {
-        let params = enqueue_app_params("sales", Some(3)).expect("params present");
+        let params = enqueue_app_params("sales", Some(3)).must();
         assert_eq!(
             params,
             serde_json::json!({"queue": "sales", "priority": 3}),
@@ -436,7 +458,7 @@ mod tests {
 
     #[test]
     fn enqueue_params_without_priority_only_carry_queue() {
-        let params = enqueue_app_params("sales", None).expect("params present");
+        let params = enqueue_app_params("sales", None).must();
         assert_eq!(params, serde_json::json!({"queue": "sales"}));
     }
 

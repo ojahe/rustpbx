@@ -9,6 +9,28 @@
 //! 2. g729-sys 0.2.1: the G.729 decoder must survive truncated / garbage
 //!    bit-streams without panicking.
 
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use audio_codec::{create_decoder, create_encoder, BoxedResampler, CodecType, Encoder};
 
 /// Deterministic 440 Hz sine at `rate`, phase-continuous across chunks via
@@ -36,7 +58,7 @@ fn rms(samples: &[i16]) -> f64 {
 /// implementation drifted late (959 samples) roughly every ~175 s.
 #[test]
 fn resampler_8k_to_48k_exact_20ms_counts_over_long_stream() {
-    let mut resampler = BoxedResampler::new(8000, 48_000).expect("valid rates");
+    let mut resampler = BoxedResampler::new(8000, 48_000).must();
     let chunks = 20_000; // 400 s — well past the old ~175 s drift period
     let mut total_out = 0usize;
     for c in 0..chunks {
@@ -53,7 +75,7 @@ fn resampler_8k_to_48k_exact_20ms_counts_over_long_stream() {
 /// roughly every ~350 s.
 #[test]
 fn resampler_16k_to_48k_exact_20ms_counts_over_long_stream() {
-    let mut resampler = BoxedResampler::new(16_000, 48_000).expect("valid rates");
+    let mut resampler = BoxedResampler::new(16_000, 48_000).must();
     let chunks = 36_000; // 720 s — past the old ~350 s drift period
     let mut total_out = 0usize;
     for c in 0..chunks {
@@ -73,7 +95,7 @@ fn resampler_16k_to_48k_exact_20ms_counts_over_long_stream() {
 /// `create_encoder(CodecType::Opus)` (used by the record/media paths).
 #[test]
 fn opus_encode_of_resampled_20ms_frames_never_yields_empty_payload() {
-    let mut resampler = BoxedResampler::new(8000, 48_000).expect("valid rates");
+    let mut resampler = BoxedResampler::new(8000, 48_000).must();
     let mut mono_encoder = audio_codec::opus::OpusEncoder::new(48_000, 1);
     let mut default_encoder = create_encoder(CodecType::Opus);
     let mut decoder = create_decoder(CodecType::Opus);

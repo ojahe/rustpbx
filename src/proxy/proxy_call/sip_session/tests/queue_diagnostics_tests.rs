@@ -5,6 +5,28 @@ use crate::call::{DialDirection, Dialplan};
 use crate::proxy::tests::common::create_test_request;
 use crate::proxy::tests::test_sip_session_regressions::build_session_with_cmd_rx;
 
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 // Only the application identity is stubbed; commands run through the real session.
 struct QueueRuntime;
 
@@ -81,7 +103,7 @@ async fn queue_recovery_session_rejects_transfer_active_leg_and_disconnected_cal
         session
             .execute_command(CallCommand::QueueDispatchDiagnostic { request }, None)
             .await;
-        assert_eq!(reply.await.unwrap().unwrap_err(), reason);
+        assert_eq!(reply.await.must().unwrap_err(), reason);
         assert!(
             event_rx.try_recv().is_err(),
             "rejected command must not reach queue"
@@ -91,7 +113,7 @@ async fn queue_recovery_session_rejects_transfer_active_leg_and_disconnected_cal
             "no dial/recording command may be emitted"
         );
         assert_eq!(
-            session.legs.get(&LegId::from("caller")).unwrap().state,
+            session.legs.get(&LegId::from("caller")).must().state,
             caller_state
         );
         if let Some(state) = agent_state {
@@ -99,7 +121,7 @@ async fn queue_recovery_session_rejects_transfer_active_leg_and_disconnected_cal
                 session
                     .legs
                     .get(&LegId::from("existing-agent"))
-                    .unwrap()
+                    .must()
                     .state,
                 state
             );
@@ -128,12 +150,12 @@ async fn queue_recovery_read_only_query_does_not_block_sip_processing() {
         session.execute_command(CallCommand::QueueDispatchDiagnostic { request }, None),
     )
     .await
-    .expect("overview queries must not block SIP waiting for the queue actor");
+    .must();
     let Some(ControllerEvent::QueueDiagnostic(request)) = event_rx.recv().await else {
         panic!("expected typed query")
     };
     request.respond(Err("actor-test-response".into()));
-    assert_eq!(reply.await.unwrap().unwrap_err(), "actor-test-response");
+    assert_eq!(reply.await.must().unwrap_err(), "actor-test-response");
     assert!(commands.try_recv().is_err());
 }
 
@@ -214,7 +236,7 @@ async fn queue_recovery_guarded_dial_rechecks_lifecycle_and_generation_at_execut
         assert!(session.legs.get(&LegId::from("recovery-agent")).is_none());
         assert!(commands.try_recv().is_err());
         assert_eq!(
-            session.legs.get(&LegId::from("caller")).unwrap().state,
+            session.legs.get(&LegId::from("caller")).must().state,
             caller_state
         );
         if with_agent {
@@ -222,7 +244,7 @@ async fn queue_recovery_guarded_dial_rechecks_lifecycle_and_generation_at_execut
                 session
                     .legs
                     .get(&LegId::from("normal-agent"))
-                    .unwrap()
+                    .must()
                     .state,
                 LegState::Connected
             );
@@ -279,7 +301,7 @@ async fn queue_recovery_blank_placeholder_is_not_a_real_initializing_leg() {
     };
     assert_eq!(request.live_agent_legs, Some(0));
     request.respond(Err("forwarded".into()));
-    assert_eq!(reply.await.unwrap().unwrap_err(), "forwarded");
+    assert_eq!(reply.await.must().unwrap_err(), "forwarded");
     let id = LegId::from("real-initializing-agent");
     session
         .legs
@@ -293,10 +315,10 @@ async fn queue_recovery_blank_placeholder_is_not_a_real_initializing_leg() {
     session
         .execute_command(CallCommand::QueueDispatchDiagnostic { request }, None)
         .await;
-    assert_eq!(reply.await.unwrap().unwrap_err(), "active_agent_leg");
+    assert_eq!(reply.await.must().unwrap_err(), "active_agent_leg");
     assert!(event_rx.try_recv().is_err());
     assert!(commands.try_recv().is_err());
-    assert_eq!(session.legs.get(&id).unwrap().state, LegState::Initializing);
+    assert_eq!(session.legs.get(&id).must().state, LegState::Initializing);
 }
 
 struct DelayedRecoveryLocator {
@@ -361,15 +383,15 @@ async fn queue_recovery_deadline_cancels_locator_wait_before_creating_agent_leg(
             .transport_layer
             .del_transport(&rsipstack::transport::SipAddr {
                 r#type: Some(rsipstack::sip::Transport::Udp),
-                addr: "127.0.0.1:5060".try_into().unwrap(),
+                addr: "127.0.0.1:5060".try_into().must(),
             });
         let udp = rsipstack::transport::udp::UdpConnection::create_connection(
-            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().must(),
             None,
             None,
         )
         .await
-        .unwrap();
+        .must();
         server
             .endpoint
             .inner
@@ -377,10 +399,10 @@ async fn queue_recovery_deadline_cancels_locator_wait_before_creating_agent_leg(
             .add_transport(udp.into());
         let endpoint = server.endpoint.inner.clone();
         let serving = tokio::spawn(async move {
-            endpoint.serve().await.unwrap();
+            endpoint.serve().await.must();
         });
-        let phone = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let target = format!("sip:1001@{}", phone.local_addr().unwrap());
+        let phone = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+        let target = format!("sip:1001@{}", phone.local_addr().must());
         let request = create_test_request(
             rsipstack::sip::Method::Invite,
             "caller",
@@ -406,7 +428,7 @@ async fn queue_recovery_deadline_cancels_locator_wait_before_creating_agent_leg(
             &crate::media::leg::LegConfig::rtp_pcmu(),
             None,
         )
-        .unwrap();
+        .must();
         session.legs.set_media_leg(&LegId::from("caller"), caller);
         let (events, mut event_rx) = mpsc::unbounded_channel();
         session.app_event_bridge.set_app_event_sender(Some(events));
@@ -462,11 +484,11 @@ async fn queue_recovery_deadline_cancels_locator_wait_before_creating_agent_leg(
             );
             let size = tokio::time::timeout(Duration::from_secs(1), phone.recv(&mut packet))
                 .await
-                .unwrap()
-                .unwrap();
+                .must()
+                .must();
             assert!(
                 std::str::from_utf8(&packet[..size])
-                    .unwrap()
+                    .must()
                     .starts_with("INVITE ")
             );
             assert!(event_rx.try_recv().is_err());

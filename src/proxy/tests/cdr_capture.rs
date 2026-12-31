@@ -1,5 +1,27 @@
 //! CDR (Call Detail Record) capture utilities for E2E testing
 
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use crate::callrecord::CallRecordSender;
 use crate::callrecord::{CallRecord, CallRecordHangupReason};
 use std::sync::Arc;
@@ -399,13 +421,13 @@ mod tests {
         let mut record = create_test_record();
         record.call_id = "test-456".to_string();
 
-        sender.send(record.clone()).await.unwrap();
+        sender.send(record.clone()).await.must();
 
         let found = capture
             .wait_for_record("test-456", Duration::from_secs(1))
             .await;
         assert!(found.is_some());
-        assert_eq!(found.unwrap().call_id, "test-456");
+        assert_eq!(found.must().call_id, "test-456");
     }
 
     #[test]

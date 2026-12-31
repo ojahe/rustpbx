@@ -254,6 +254,28 @@ enum WaitResult<T> {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::call::app::{CallAppType, testing::MockCallStack};
     use std::sync::{Arc, Mutex};
@@ -281,7 +303,7 @@ mod tests {
         }
 
         async fn on_exit(&mut self, reason: ExitReason) -> anyhow::Result<()> {
-            self.exits.lock().unwrap().push(reason.to_string());
+            self.exits.lock().must().push(reason.to_string());
             Ok(())
         }
     }
@@ -298,8 +320,8 @@ mod tests {
         );
 
         stack.remote_hangup();
-        stack.join().await.expect("event loop should exit cleanly");
+        stack.join().await.must();
 
-        assert_eq!(exits.lock().unwrap().as_slice(), ["remote_hangup(None)"]);
+        assert_eq!(exits.lock().must().as_slice(), ["remote_hangup(None)"]);
     }
 }

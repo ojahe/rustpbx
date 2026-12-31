@@ -859,6 +859,30 @@ pub struct ConferenceStats {
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
 
     #[tokio::test]
@@ -876,10 +900,10 @@ mod tests {
         let conf = manager
             .create_conference(conf_id.clone(), Some(10))
             .await
-            .unwrap();
+            .must();
         assert_eq!(conf.participant_count(), 0);
 
-        manager.destroy_conference(&conf_id).await.unwrap();
+        manager.destroy_conference(&conf_id).await.must();
         assert!(manager.get_conference(&conf_id).await.is_none());
     }
 
@@ -891,24 +915,24 @@ mod tests {
         manager
             .create_conference(conf_id.clone(), None)
             .await
-            .unwrap();
+            .must();
 
         let leg_id = LegId::new("leg1");
         let channels = manager
             .add_participant(&conf_id, leg_id.clone())
             .await
-            .unwrap();
+            .must();
 
         // Test sending audio
         let frame = crate::media::conference_mixer::AudioFrame::new(vec![1000i16; 160], 8000);
-        channels.input_tx.send(frame).await.unwrap();
+        channels.input_tx.send(frame).await.must();
 
-        manager.remove_participant(&conf_id, &leg_id).await.unwrap();
+        manager.remove_participant(&conf_id, &leg_id).await.must();
 
-        let conf = manager.get_conference(&conf_id).await.unwrap();
+        let conf = manager.get_conference(&conf_id).await.must();
         assert_eq!(conf.participant_count(), 0);
 
-        manager.destroy_conference(&conf_id).await.unwrap();
+        manager.destroy_conference(&conf_id).await.must();
     }
 
     #[tokio::test]
@@ -919,27 +943,27 @@ mod tests {
         manager
             .create_conference(conf_id.clone(), None)
             .await
-            .unwrap();
+            .must();
 
         let leg_id = LegId::new("leg1");
         manager
             .add_participant(&conf_id, leg_id.clone())
             .await
-            .unwrap();
+            .must();
 
-        manager.mute_participant(&conf_id, &leg_id).await.unwrap();
+        manager.mute_participant(&conf_id, &leg_id).await.must();
 
-        let conf = manager.get_conference(&conf_id).await.unwrap();
-        let participant = conf.participants.get(&leg_id).unwrap();
+        let conf = manager.get_conference(&conf_id).await.must();
+        let participant = conf.participants.get(&leg_id).must();
         assert!(participant.muted);
 
-        manager.unmute_participant(&conf_id, &leg_id).await.unwrap();
+        manager.unmute_participant(&conf_id, &leg_id).await.must();
 
-        let conf = manager.get_conference(&conf_id).await.unwrap();
-        let participant = conf.participants.get(&leg_id).unwrap();
+        let conf = manager.get_conference(&conf_id).await.must();
+        let participant = conf.participants.get(&leg_id).must();
         assert!(!participant.muted);
 
-        manager.destroy_conference(&conf_id).await.unwrap();
+        manager.destroy_conference(&conf_id).await.must();
     }
 
     #[tokio::test]
@@ -951,15 +975,15 @@ mod tests {
         manager
             .create_conference(conf_id.clone(), Some(2))
             .await
-            .unwrap();
+            .must();
 
         let leg1 = LegId::new("leg1");
         let leg2 = LegId::new("leg2");
         let leg3 = LegId::new("leg3");
 
         // Add first two participants (should succeed)
-        manager.add_participant(&conf_id, leg1).await.unwrap();
-        manager.add_participant(&conf_id, leg2).await.unwrap();
+        manager.add_participant(&conf_id, leg1).await.must();
+        manager.add_participant(&conf_id, leg2).await.must();
 
         // Add third participant (should fail due to limit)
         let result = manager.add_participant(&conf_id, leg3).await;
@@ -968,7 +992,7 @@ mod tests {
             "Should fail when exceeding max participants"
         );
 
-        manager.destroy_conference(&conf_id).await.unwrap();
+        manager.destroy_conference(&conf_id).await.must();
     }
 
     #[tokio::test]
@@ -979,7 +1003,7 @@ mod tests {
         manager
             .create_conference(conf_id.clone(), None)
             .await
-            .unwrap();
+            .must();
 
         let leg_id = LegId::new("leg1");
 
@@ -987,7 +1011,7 @@ mod tests {
         manager
             .add_participant(&conf_id, leg_id.clone())
             .await
-            .unwrap();
+            .must();
 
         // Add same participant again (should return error)
         assert!(
@@ -997,10 +1021,10 @@ mod tests {
                 .is_err()
         );
 
-        let conf = manager.get_conference(&conf_id).await.unwrap();
+        let conf = manager.get_conference(&conf_id).await.must();
         assert_eq!(conf.participant_count(), 1);
 
-        manager.destroy_conference(&conf_id).await.unwrap();
+        manager.destroy_conference(&conf_id).await.must();
     }
 
     #[tokio::test]
@@ -1011,7 +1035,7 @@ mod tests {
         manager
             .create_conference(conf_id.clone(), None)
             .await
-            .unwrap();
+            .must();
 
         let leg1 = LegId::new("leg1");
         let leg2 = LegId::new("leg2");
@@ -1019,19 +1043,19 @@ mod tests {
         manager
             .add_participant(&conf_id, leg1.clone())
             .await
-            .unwrap();
+            .must();
         manager
             .add_participant(&conf_id, leg2.clone())
             .await
-            .unwrap();
-        manager.mute_participant(&conf_id, &leg1).await.unwrap();
+            .must();
+        manager.mute_participant(&conf_id, &leg1).await.must();
 
-        let stats = manager.get_conference_stats(&conf_id).await.unwrap();
+        let stats = manager.get_conference_stats(&conf_id).await.must();
         assert_eq!(stats.participant_count, 2);
         assert_eq!(stats.muted_count, 1);
         assert_eq!(stats.conference_id, "test-conf-stats");
 
-        manager.destroy_conference(&conf_id).await.unwrap();
+        manager.destroy_conference(&conf_id).await.must();
     }
 
     #[tokio::test]
@@ -1044,19 +1068,19 @@ mod tests {
         manager
             .create_conference(conf1.clone(), None)
             .await
-            .unwrap();
+            .must();
         manager
             .create_conference(conf2.clone(), None)
             .await
-            .unwrap();
+            .must();
 
         let conferences = manager.list_conferences().await;
         assert_eq!(conferences.len(), 2);
         assert!(conferences.contains(&conf1));
         assert!(conferences.contains(&conf2));
 
-        manager.destroy_conference(&conf1).await.unwrap();
-        manager.destroy_conference(&conf2).await.unwrap();
+        manager.destroy_conference(&conf1).await.must();
+        manager.destroy_conference(&conf2).await.must();
     }
 
     #[tokio::test]
@@ -1067,21 +1091,21 @@ mod tests {
         manager
             .create_conference(conf_id.clone(), None)
             .await
-            .unwrap();
+            .must();
 
         let leg_id = LegId::new("leg1");
         manager
             .add_participant(&conf_id, leg_id.clone())
             .await
-            .unwrap();
+            .must();
 
         // Remove from all conferences
-        manager.remove_leg_from_all(&leg_id).await.unwrap();
+        manager.remove_leg_from_all(&leg_id).await.must();
 
-        let conf = manager.get_conference(&conf_id).await.unwrap();
+        let conf = manager.get_conference(&conf_id).await.must();
         assert_eq!(conf.participant_count(), 0);
 
-        manager.destroy_conference(&conf_id).await.unwrap();
+        manager.destroy_conference(&conf_id).await.must();
     }
 
     #[tokio::test]
@@ -1092,7 +1116,7 @@ mod tests {
         manager
             .create_conference(conf_id.clone(), None)
             .await
-            .unwrap();
+            .must();
 
         // Add multiple participants concurrently
         let mut handles = vec![];
@@ -1101,20 +1125,20 @@ mod tests {
             let conf_id = conf_id.clone();
             let handle = crate::utils::spawn(async move {
                 let leg_id = LegId::new(format!("leg{}", i));
-                manager.add_participant(&conf_id, leg_id).await.unwrap();
+                manager.add_participant(&conf_id, leg_id).await.must();
             });
             handles.push(handle);
         }
 
         // Wait for all to complete
         for handle in handles {
-            handle.await.unwrap();
+            handle.await.must();
         }
 
-        let conf = manager.get_conference(&conf_id).await.unwrap();
+        let conf = manager.get_conference(&conf_id).await.must();
         assert_eq!(conf.participant_count(), 5);
 
-        manager.destroy_conference(&conf_id).await.unwrap();
+        manager.destroy_conference(&conf_id).await.must();
     }
 
     #[tokio::test]
@@ -1125,17 +1149,17 @@ mod tests {
         manager
             .create_conference(conf_id.clone(), None)
             .await
-            .unwrap();
+            .must();
 
         let leg_id = LegId::new("leg1");
         manager
             .add_participant(&conf_id, leg_id.clone())
             .await
-            .unwrap();
+            .must();
 
         let found_conf = manager.get_conference_id_for_leg(&leg_id).await;
         assert!(found_conf.is_some());
-        assert_eq!(found_conf.unwrap().0, "test-conf-lookup");
+        assert_eq!(found_conf.must().0, "test-conf-lookup");
 
         // Non-existent leg
         let not_found = manager
@@ -1143,7 +1167,7 @@ mod tests {
             .await;
         assert!(not_found.is_none());
 
-        manager.destroy_conference(&conf_id).await.unwrap();
+        manager.destroy_conference(&conf_id).await.must();
     }
 
     #[tokio::test]
@@ -1155,16 +1179,16 @@ mod tests {
         manager
             .create_conference(conf1.clone(), None)
             .await
-            .unwrap();
+            .must();
         manager
             .create_conference(conf2.clone(), None)
             .await
-            .unwrap();
+            .must();
 
         let leg = LegId::new("shared-leg");
 
         // Add to first conference
-        manager.add_participant(&conf1, leg.clone()).await.unwrap();
+        manager.add_participant(&conf1, leg.clone()).await.must();
 
         // Try to add to second conference (should fail)
         let result = manager.add_participant(&conf2, leg.clone()).await;
@@ -1173,8 +1197,8 @@ mod tests {
             "Leg should not be able to join multiple conferences"
         );
 
-        manager.destroy_conference(&conf1).await.unwrap();
-        manager.destroy_conference(&conf2).await.unwrap();
+        manager.destroy_conference(&conf1).await.must();
+        manager.destroy_conference(&conf2).await.must();
     }
 
     #[tokio::test]
@@ -1187,33 +1211,33 @@ mod tests {
         manager
             .create_conference(conf1.clone(), Some(5))
             .await
-            .unwrap();
+            .must();
         manager
             .create_conference(conf2.clone(), None)
             .await
-            .unwrap();
+            .must();
 
         manager
             .add_participant(&conf1, LegId::new("leg-a"))
             .await
-            .unwrap();
+            .must();
         manager
             .add_participant(&conf1, LegId::new("leg-b"))
             .await
-            .unwrap();
+            .must();
 
         let details = manager.list_conferences_detail().await;
         assert_eq!(details.len(), 2);
 
-        let conf1_detail = details.iter().find(|c| c.id == conf1).unwrap();
+        let conf1_detail = details.iter().find(|c| c.id == conf1).must();
         assert_eq!(conf1_detail.participant_count(), 2);
         assert_eq!(conf1_detail.max_participants, Some(5));
 
-        let conf2_detail = details.iter().find(|c| c.id == conf2).unwrap();
+        let conf2_detail = details.iter().find(|c| c.id == conf2).must();
         assert_eq!(conf2_detail.participant_count(), 0);
 
-        manager.destroy_conference(&conf1).await.unwrap();
-        manager.destroy_conference(&conf2).await.unwrap();
+        manager.destroy_conference(&conf1).await.must();
+        manager.destroy_conference(&conf2).await.must();
     }
 
     #[tokio::test]
@@ -1224,7 +1248,7 @@ mod tests {
         manager
             .create_conference(conf_id.clone(), None)
             .await
-            .unwrap();
+            .must();
 
         let leg1 = LegId::new("leg1");
         let leg2 = LegId::new("leg2");
@@ -1233,30 +1257,30 @@ mod tests {
         manager
             .add_participant(&conf_id, leg1.clone())
             .await
-            .unwrap();
+            .must();
         manager
             .add_participant(&conf_id, leg2.clone())
             .await
-            .unwrap();
+            .must();
         manager
             .add_participant(&conf_id, leg3.clone())
             .await
-            .unwrap();
+            .must();
 
-        manager.mute_participant(&conf_id, &leg1).await.unwrap();
+        manager.mute_participant(&conf_id, &leg1).await.must();
 
         // Mute all remaining unmuted participants
-        let conf = manager.get_conference(&conf_id).await.unwrap();
+        let conf = manager.get_conference(&conf_id).await.must();
         for (lid, p) in &conf.participants {
             if !p.muted {
-                manager.mute_participant(&conf_id, lid).await.unwrap();
+                manager.mute_participant(&conf_id, lid).await.must();
             }
         }
 
-        let conf = manager.get_conference(&conf_id).await.unwrap();
+        let conf = manager.get_conference(&conf_id).await.must();
         assert_eq!(conf.participants.values().filter(|p| p.muted).count(), 3);
 
-        manager.destroy_conference(&conf_id).await.unwrap();
+        manager.destroy_conference(&conf_id).await.must();
     }
 
     #[tokio::test]
@@ -1268,7 +1292,7 @@ mod tests {
         manager
             .create_conference_ex(conf_id.clone(), None, Some(host_leg.clone()), None)
             .await
-            .unwrap();
+            .must();
 
         let leg_a = LegId::new("customer-a");
         let leg_c = LegId::new("expert-c");
@@ -1276,17 +1300,17 @@ mod tests {
         manager
             .add_participant(&conf_id, leg_a.clone())
             .await
-            .unwrap();
+            .must();
         manager
             .add_participant_ex(&conf_id, host_leg.clone(), ParticipantRole::Host)
             .await
-            .unwrap();
+            .must();
         manager
             .add_participant(&conf_id, leg_c.clone())
             .await
-            .unwrap();
+            .must();
 
-        let conf = manager.get_conference(&conf_id).await.unwrap();
+        let conf = manager.get_conference(&conf_id).await.must();
         assert_eq!(conf.participant_count(), 3);
         assert!(conf.is_host(&host_leg));
         assert!(!conf.is_host(&leg_a));
@@ -1296,7 +1320,7 @@ mod tests {
         assert!(result.is_err());
 
         // Host ends conference
-        let removed = manager.end_by_host(&conf_id, &host_leg).await.unwrap();
+        let removed = manager.end_by_host(&conf_id, &host_leg).await.must();
         assert_eq!(removed.len(), 3);
 
         assert!(manager.get_conference(&conf_id).await.is_none());
@@ -1310,7 +1334,7 @@ mod tests {
         manager
             .create_conference(conf_id.clone(), None)
             .await
-            .unwrap();
+            .must();
 
         let leg_a = LegId::new("leg-a");
         let leg_b = LegId::new("leg-b");
@@ -1319,32 +1343,32 @@ mod tests {
         manager
             .add_participant(&conf_id, leg_a.clone())
             .await
-            .unwrap();
+            .must();
         manager
             .add_participant(&conf_id, leg_b.clone())
             .await
-            .unwrap();
+            .must();
         manager
             .add_participant(&conf_id, leg_c.clone())
             .await
-            .unwrap();
+            .must();
 
         assert_eq!(
             manager
                 .get_conference(&conf_id)
                 .await
-                .unwrap()
+                .must()
                 .participant_count(),
             3
         );
 
         // Remove leg_a -> 2 remain, conference stays
-        let remaining = manager.remove_participant(&conf_id, &leg_a).await.unwrap();
+        let remaining = manager.remove_participant(&conf_id, &leg_a).await.must();
         assert_eq!(remaining, 2);
         assert!(manager.get_conference(&conf_id).await.is_some());
 
         // Remove leg_b -> 1 remain (C still in conference), stays alive
-        let remaining = manager.remove_participant(&conf_id, &leg_b).await.unwrap();
+        let remaining = manager.remove_participant(&conf_id, &leg_b).await.must();
         assert_eq!(remaining, 1);
         assert!(
             manager.get_conference(&conf_id).await.is_some(),
@@ -1352,7 +1376,7 @@ mod tests {
         );
 
         // Remove leg_c -> 0 remain, auto-destroy
-        let remaining = manager.remove_participant(&conf_id, &leg_c).await.unwrap();
+        let remaining = manager.remove_participant(&conf_id, &leg_c).await.must();
         assert_eq!(remaining, 0);
     }
 
@@ -1364,16 +1388,16 @@ mod tests {
         manager
             .create_conference(conf_id.clone(), None)
             .await
-            .unwrap();
+            .must();
 
         let leg_a = LegId::new("leg-a");
         manager
             .add_participant(&conf_id, leg_a.clone())
             .await
-            .unwrap();
+            .must();
 
         // Remove the only participant -> auto-destroy
-        let remaining = manager.remove_participant(&conf_id, &leg_a).await.unwrap();
+        let remaining = manager.remove_participant(&conf_id, &leg_a).await.must();
         assert_eq!(remaining, 0);
 
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1390,13 +1414,13 @@ mod tests {
         manager
             .create_conference_ex(conf_id.clone(), None, None, Some(1))
             .await
-            .unwrap();
+            .must();
 
         let leg_a = LegId::new("leg-a");
         manager
             .add_participant(&conf_id, leg_a.clone())
             .await
-            .unwrap();
+            .must();
 
         assert!(manager.get_conference(&conf_id).await.is_some());
 
@@ -1414,7 +1438,7 @@ mod tests {
         let manager = ConferenceManager::new().with_empty_room_grace_secs(1);
         let conf_id = ConferenceId::from("test-empty-watchdog");
 
-        manager.create_conference(conf_id.clone(), None).await.unwrap();
+        manager.create_conference(conf_id.clone(), None).await.must();
         assert!(manager.get_conference(&conf_id).await.is_some());
 
         // Grace elapses with zero participants -> destroyed (mixer cleaned up).
@@ -1433,11 +1457,11 @@ mod tests {
         let manager = ConferenceManager::new().with_empty_room_grace_secs(1);
         let conf_id = ConferenceId::from("test-watchdog-occupied");
 
-        manager.create_conference(conf_id.clone(), None).await.unwrap();
+        manager.create_conference(conf_id.clone(), None).await.must();
         manager
             .add_participant(&conf_id, LegId::new("leg-a"))
             .await
-            .unwrap();
+            .must();
 
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
 
@@ -1446,7 +1470,7 @@ mod tests {
             "Room with participants must survive the watchdog"
         );
 
-        manager.destroy_conference(&conf_id).await.unwrap();
+        manager.destroy_conference(&conf_id).await.must();
     }
 
     /// R3: shrunken unowned room is reaped and the survivor notified.
@@ -1455,13 +1479,13 @@ mod tests {
         let manager = ConferenceManager::new().with_empty_room_grace_secs(1);
         let conf_id = ConferenceId::from("test-lone-member-zombie");
 
-        manager.create_conference(conf_id.clone(), None).await.unwrap();
-        manager.add_participant(&conf_id, LegId::new("leg-a")).await.unwrap();
-        manager.add_participant(&conf_id, LegId::new("leg-b")).await.unwrap();
+        manager.create_conference(conf_id.clone(), None).await.must();
+        manager.add_participant(&conf_id, LegId::new("leg-a")).await.must();
+        manager.add_participant(&conf_id, LegId::new("leg-b")).await.must();
 
         let (tx, mut rx) = mpsc::channel(8);
-        manager.bind_participant_session(&conf_id, &LegId::new("leg-a"), tx).unwrap();
-        manager.remove_participant(&conf_id, &LegId::new("leg-b")).await.unwrap();
+        manager.bind_participant_session(&conf_id, &LegId::new("leg-a"), tx).must();
+        manager.remove_participant(&conf_id, &LegId::new("leg-b")).await.must();
 
         // Within ~2 sweeps the room must be gone and the survivor notified.
         let notified = tokio::time::timeout(std::time::Duration::from_secs(4), async {
@@ -1470,7 +1494,7 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
             rx.recv().await
-        }).await.expect("lone-member room must be reaped");
+        }).await.must();
         assert!(matches!(notified, Some(CallCommand::ConferenceEnded { .. })), "{notified:?}");
         let (rooms, legs, attachments) = manager.dashmap_sizes();
         assert_eq!((rooms, legs, attachments), (0, 0, 0), "no leaked state");
@@ -1484,17 +1508,17 @@ mod tests {
 
         manager.create_conference_ex(
             conf_id.clone(), None, Some(LegId::new("leg-a")), None,
-        ).await.unwrap();
-        manager.add_participant(&conf_id, LegId::new("leg-a")).await.unwrap();
-        manager.add_participant(&conf_id, LegId::new("leg-b")).await.unwrap();
-        manager.remove_participant(&conf_id, &LegId::new("leg-b")).await.unwrap();
+        ).await.must();
+        manager.add_participant(&conf_id, LegId::new("leg-a")).await.must();
+        manager.add_participant(&conf_id, LegId::new("leg-b")).await.must();
+        manager.remove_participant(&conf_id, &LegId::new("leg-b")).await.must();
 
         tokio::time::sleep(std::time::Duration::from_millis(2300)).await;
         assert!(
             manager.get_conference(&conf_id).await.is_some(),
             "owner-bound survivor is a legal lone member"
         );
-        manager.destroy_conference(&conf_id).await.unwrap();
+        manager.destroy_conference(&conf_id).await.must();
     }
 
     /// R3 protection: a peak-1 room (creator waiting) is never reaped.
@@ -1503,15 +1527,15 @@ mod tests {
         let manager = ConferenceManager::new().with_empty_room_grace_secs(1);
         let conf_id = ConferenceId::from("test-lone-member-creator");
 
-        manager.create_conference(conf_id.clone(), None).await.unwrap();
-        manager.add_participant(&conf_id, LegId::new("focus")).await.unwrap();
+        manager.create_conference(conf_id.clone(), None).await.must();
+        manager.add_participant(&conf_id, LegId::new("focus")).await.must();
 
         tokio::time::sleep(std::time::Duration::from_millis(2300)).await;
         assert!(
             manager.get_conference(&conf_id).await.is_some(),
             "peak-1 room is a creator waiting for joiners — protected"
         );
-        manager.destroy_conference(&conf_id).await.unwrap();
+        manager.destroy_conference(&conf_id).await.must();
     }
 
     #[tokio::test]
@@ -1519,7 +1543,7 @@ mod tests {
         let manager = ConferenceManager::new().with_empty_room_grace_secs(0);
         let conf_id = ConferenceId::from("test-watchdog-off");
 
-        manager.create_conference(conf_id.clone(), None).await.unwrap();
+        manager.create_conference(conf_id.clone(), None).await.must();
 
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
@@ -1528,7 +1552,7 @@ mod tests {
             "grace=0 must disable the watchdog"
         );
 
-        manager.destroy_conference(&conf_id).await.unwrap();
+        manager.destroy_conference(&conf_id).await.must();
     }
 
     #[tokio::test]
@@ -1538,15 +1562,15 @@ mod tests {
         let manager = ConferenceManager::new().with_empty_room_grace_secs(1);
         let conf_id = ConferenceId::from("test-watchdog-noop");
 
-        manager.create_conference(conf_id.clone(), None).await.unwrap();
+        manager.create_conference(conf_id.clone(), None).await.must();
         manager
             .add_participant(&conf_id, LegId::new("leg-a"))
             .await
-            .unwrap();
+            .must();
         manager
             .remove_participant(&conf_id, &LegId::new("leg-a"))
             .await
-            .unwrap();
+            .must();
 
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
 
@@ -1563,7 +1587,7 @@ mod tests {
         manager
             .create_conference(conf_id.clone(), None)
             .await
-            .unwrap();
+            .must();
 
         let leg_a = LegId::new("leg-a");
         let leg_b = LegId::new("leg-b");
@@ -1571,14 +1595,14 @@ mod tests {
         manager
             .add_participant(&conf_id, leg_a.clone())
             .await
-            .unwrap();
+            .must();
         manager
             .add_participant(&conf_id, leg_b.clone())
             .await
-            .unwrap();
+            .must();
 
         // Remove leg_a via remove_leg_from_all -> 1 remains (leg_b), conference stays alive
-        manager.remove_leg_from_all(&leg_a).await.unwrap();
+        manager.remove_leg_from_all(&leg_a).await.must();
 
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
@@ -1588,7 +1612,7 @@ mod tests {
         );
 
         // Remove leg_b -> 0 remain, auto-destroy
-        manager.remove_leg_from_all(&leg_b).await.unwrap();
+        manager.remove_leg_from_all(&leg_b).await.must();
 
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
@@ -1603,16 +1627,16 @@ mod tests {
         let room = ConferenceId::from("refer-rollback");
         let a = LegId::from("a");
         let c = LegId::from("c");
-        manager.create_conference(room.clone(), Some(2)).await.unwrap();
-        manager.add_participant(&room, a.clone()).await.unwrap();
+        manager.create_conference(room.clone(), Some(2)).await.must();
+        manager.add_participant(&room, a.clone()).await.must();
         let (commands, mut events) = mpsc::channel(4);
-        manager.bind_participant_session(&room, &a, commands).unwrap();
+        manager.bind_participant_session(&room, &a, commands).must();
         assert!(manager.bind_transfer_owner(&room, &a, &c).is_err());
-        assert_eq!(manager.get_conference(&room).await.unwrap().participant_count(), 1);
+        assert_eq!(manager.get_conference(&room).await.must().participant_count(), 1);
         assert!(events.try_recv().is_err(), "one participant during setup must not end the room");
-        manager.destroy_conference(&room).await.unwrap();
+        manager.destroy_conference(&room).await.must();
         assert!(manager.get_conference(&room).await.is_none());
-        assert!(matches!(events.try_recv().unwrap(), CallCommand::ConferenceEnded {
+        assert!(matches!(events.try_recv().must(), CallCommand::ConferenceEnded {
             conference_id,
             transfer_committed: false,
             hangup_reason: None,
@@ -1626,28 +1650,28 @@ mod tests {
             let room = ConferenceId::from("refer-owned");
             let a = LegId::from("a");
             let c = LegId::from("c");
-            manager.create_conference(room.clone(), Some(2)).await.unwrap();
+            manager.create_conference(room.clone(), Some(2)).await.must();
             let (a_commands, mut a_events) = mpsc::channel(4);
             let (c_commands, mut c_events) = mpsc::channel(4);
-            manager.add_participant(&room, a.clone()).await.unwrap();
-            manager.bind_participant_session(&room, &a, a_commands).unwrap();
-            manager.add_participant(&room, c.clone()).await.unwrap();
-            manager.bind_participant_session(&room, &c, c_commands).unwrap();
-            manager.bind_transfer_owner(&room, &a, &c).unwrap();
-            assert_eq!(manager.get_conference(&room).await.unwrap().host_leg_id, Some(a.clone()));
+            manager.add_participant(&room, a.clone()).await.must();
+            manager.bind_participant_session(&room, &a, a_commands).must();
+            manager.add_participant(&room, c.clone()).await.must();
+            manager.bind_participant_session(&room, &c, c_commands).must();
+            manager.bind_transfer_owner(&room, &a, &c).must();
+            assert_eq!(manager.get_conference(&room).await.must().host_leg_id, Some(a.clone()));
             if !caller_leaves {
-                manager.remove_participant(&room, &c).await.unwrap();
+                manager.remove_participant(&room, &c).await.must();
                 assert!(manager.get_conference(&room).await.is_some(), "owner ends its room");
-                assert!(matches!(a_events.try_recv().unwrap(), CallCommand::ConferenceEnded {
+                assert!(matches!(a_events.try_recv().must(), CallCommand::ConferenceEnded {
                     conference_id,
                     transfer_committed: true,
                     hangup_reason: None,
                 } if conference_id == room.0));
             }
-            manager.remove_participant(&room, &a).await.unwrap();
+            manager.remove_participant(&room, &a).await.must();
             assert!(manager.get_conference(&room).await.is_none());
             if caller_leaves {
-                assert!(matches!(c_events.try_recv().unwrap(), CallCommand::ConferenceEnded {
+                assert!(matches!(c_events.try_recv().must(), CallCommand::ConferenceEnded {
                     conference_id,
                     transfer_committed: true,
                     hangup_reason: None,

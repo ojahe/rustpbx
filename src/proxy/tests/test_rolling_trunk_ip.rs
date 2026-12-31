@@ -7,6 +7,28 @@
 //! Trunk-by-IP resolution never matched, the ACL layer fell through to its
 //! rules, and the auth module answered trunk INVITEs with endless 407s.
 
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use crate::config::{ProxyConfig, RollingConfig};
 use crate::log_capture::LogCapture;
 use crate::proxy::acl::AclModule;
@@ -21,17 +43,17 @@ use tokio_util::sync::CancellationToken;
 
 fn free_tcp_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("probe tcp port")
+        .must()
         .local_addr()
-        .expect("probe addr")
+        .must()
         .port()
 }
 
 fn free_udp_port() -> u16 {
     std::net::UdpSocket::bind("127.0.0.1:0")
-        .expect("probe udp port")
+        .must()
         .local_addr()
-        .expect("probe addr")
+        .must()
         .port()
 }
 
@@ -82,7 +104,7 @@ async fn rolling_udp_ingress_matches_inbound_trunk_by_ip() {
             .register_module("acl", AclModule::create)
             .build()
             .await
-            .expect("build rolling sip server"),
+            .must(),
     );
     rolling.attach_sip_server(server.inner.clone());
     let serving = tokio::spawn({
@@ -94,8 +116,8 @@ async fn rolling_udp_ingress_matches_inbound_trunk_by_ip() {
 
     let client = tokio::net::UdpSocket::bind("127.0.0.1:0")
         .await
-        .expect("client socket");
-    let client_addr = client.local_addr().expect("client addr");
+        .must();
+    let client_addr = client.local_addr().must();
     let invite = format!(
         "INVITE sip:100@127.0.0.1 SIP/2.0\r\n\
          Via: SIP/2.0/UDP {client_addr};rport;branch=z9hG4bK-rolling-trunk-ip\r\n\
@@ -111,7 +133,7 @@ async fn rolling_udp_ingress_matches_inbound_trunk_by_ip() {
     client
         .send_to(invite.as_bytes(), ("127.0.0.1", sip_port))
         .await
-        .expect("send invite");
+        .must();
 
     let outcome = super::wait::wait_until(Duration::from_secs(5), || {
         let text = logs.text();
@@ -123,8 +145,5 @@ async fn rolling_udp_ingress_matches_inbound_trunk_by_ip() {
     .await;
     token.cancel();
     serving.abort();
-    outcome.expect(
-        "rolling UDP ingress must resolve the real source IP and match the \
-         inbound trunk (got the local bind address instead)",
-    );
+    outcome.must();
 }

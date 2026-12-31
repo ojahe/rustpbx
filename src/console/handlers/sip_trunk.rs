@@ -1164,6 +1164,37 @@ fn existing_metadata_value(value: &ActiveValue<Option<Value>>) -> Option<Value> 
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+    impl<T: Into<sea_orm::Value>> Must<T> for sea_orm::ActiveValue<T> {
+        fn must(self) -> T {
+            match self {
+                sea_orm::ActiveValue::Set(value) | sea_orm::ActiveValue::Unchanged(value) => value,
+                sea_orm::ActiveValue::NotSet => panic!("unexpected ActiveValue::NotSet"),
+            }
+        }
+    }
+
     use crate::console::handlers::test_helpers::{setup_state, superuser, unprivileged_user};
 
     use super::*;
@@ -1226,19 +1257,19 @@ mod tests {
             auth_username: Some("12025550123@ims.test".into()),
             ..Default::default()
         };
-        apply_form_to_active_model(&mut active, &form, Utc::now(), false).unwrap();
-        let model = active.insert(state.db()).await.unwrap();
-        let stored = SipTrunkEntity::find_by_id(model.id).one(state.db()).await.unwrap().unwrap();
+        apply_form_to_active_model(&mut active, &form, Utc::now(), false).must();
+        let model = active.insert(state.db()).await.must();
+        let stored = SipTrunkEntity::find_by_id(model.id).one(state.db()).await.must().must();
         assert_eq!(stored.register_username.as_deref(), Some("+12025550123"));
         assert_eq!(stored.auth_username.as_deref(), Some("12025550123@ims.test"));
         let mut active = stored.into_active_model();
-        apply_form_to_active_model(&mut active, &SipTrunkForm::default(), Utc::now(), true).unwrap();
-        let stored = active.update(state.db()).await.unwrap();
+        apply_form_to_active_model(&mut active, &SipTrunkForm::default(), Utc::now(), true).must();
+        let stored = active.update(state.db()).await.must();
         assert_eq!(stored.register_username.as_deref(), Some("+12025550123"));
         let mut active = stored.into_active_model();
         let clear = SipTrunkForm { register_username: Some(String::new()), ..Default::default() };
-        apply_form_to_active_model(&mut active, &clear, Utc::now(), true).unwrap();
-        let stored = active.update(state.db()).await.unwrap();
+        apply_form_to_active_model(&mut active, &clear, Utc::now(), true).must();
+        let stored = active.update(state.db()).await.must();
         assert_eq!(stored.register_username, None);
         assert_eq!(stored.auth_username.as_deref(), Some("12025550123@ims.test"));
     }
@@ -1252,8 +1283,8 @@ mod tests {
         form.sip_server = Some("sip.example.com".into());
         form.ice_lite = Some(true);
         let mut active: SipTrunkActiveModel = Default::default();
-        apply_form_to_active_model(&mut active, &form, Utc::now(), false).expect("apply");
-        let metadata = active.metadata.unwrap().expect("metadata must be set");
+        apply_form_to_active_model(&mut active, &form, Utc::now(), false).must();
+        let metadata = active.metadata.must().must();
         assert_eq!(
             metadata.get("sbc").and_then(|s| s.get("ice_lite")),
             Some(&Value::Bool(true))
@@ -1274,9 +1305,9 @@ mod tests {
         let mut active: SipTrunkActiveModel = model.into();
         let mut form = SipTrunkForm::default();
         form.ice_lite = Some(false);
-        apply_form_to_active_model(&mut active, &form, Utc::now(), true).expect("apply");
-        let metadata = active.metadata.unwrap().expect("metadata must be set");
-        let sbc = metadata.get("sbc").expect("sbc preserved");
+        apply_form_to_active_model(&mut active, &form, Utc::now(), true).must();
+        let metadata = active.metadata.must().must();
+        let sbc = metadata.get("sbc").must();
         assert_eq!(sbc.get("ice_lite"), Some(&Value::Bool(false)));
         // Existing sibling SBC fields survive the merge.
         assert_eq!(sbc.get("media_mode"), Some(&Value::String("bypass".into())));
@@ -1294,7 +1325,7 @@ mod tests {
         let mut active: SipTrunkActiveModel = model.into();
         let mut form = SipTrunkForm::default();
         form.display_name = Some("renamed".into());
-        apply_form_to_active_model(&mut active, &form, Utc::now(), true).expect("apply");
+        apply_form_to_active_model(&mut active, &form, Utc::now(), true).must();
         // Neither metadata nor ice_lite touched: ActiveValue stays Unchanged,
         // so the UPDATE statement won't rewrite the column at all.
         assert!(

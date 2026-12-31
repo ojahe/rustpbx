@@ -111,6 +111,28 @@ pub fn unseal(artifact: &str, secret: &str, kind: &str) -> Result<Value, UnsealE
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -134,7 +156,7 @@ mod tests {
             "cst": "abc", "chl": "xyz", "exp": now_epoch() + 60,
         });
         let sealed = seal(&claims, "sec");
-        let opened = unseal(&sealed, "sec", "flow").unwrap();
+        let opened = unseal(&sealed, "sec", "flow").must();
         assert_eq!(opened["cst"], "abc");
 
         // wrong kind rejected

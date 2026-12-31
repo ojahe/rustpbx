@@ -3,6 +3,28 @@
 //! Provides RTP packet construction, parsing, and validation for testing
 //! media flow through the PBX.
 
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use anyhow::{Result, anyhow};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -536,7 +558,7 @@ mod tests {
         );
 
         let encoded = packet.encode();
-        let decoded = RtpPacket::decode(&encoded).unwrap();
+        let decoded = RtpPacket::decode(&encoded).must();
 
         assert_eq!(decoded.version, 2);
         assert_eq!(decoded.payload_type, 0);
@@ -556,7 +578,7 @@ mod tests {
             m=audio 10000 RTP/AVP 0\r\n";
 
         let endpoint = extract_media_endpoint(sdp);
-        assert_eq!(endpoint, Some("192.168.1.100:10000".parse().unwrap()));
+        assert_eq!(endpoint, Some("192.168.1.100:10000".parse().must()));
     }
 
     #[test]

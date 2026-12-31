@@ -543,6 +543,28 @@ pub fn verify_authentication(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use ring::rand::SystemRandom;
     use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
@@ -628,13 +650,13 @@ mod tests {
 
     fn es256_keypair() -> (EcdsaKeyPair, Vec<u8>) {
         let rng = SystemRandom::new();
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).must();
         let keypair = EcdsaKeyPair::from_pkcs8(
             &ECDSA_P256_SHA256_ASN1_SIGNING,
             pkcs8.as_ref(),
             &rng,
         )
-        .unwrap();
+        .must();
         let point = keypair.public_key().as_ref().to_vec();
         assert_eq!(point.len(), 65);
         assert_eq!(point[0], 0x04);
@@ -648,7 +670,7 @@ mod tests {
             "origin": origin,
             "crossOrigin": false,
         }))
-        .unwrap()
+        .must()
     }
 
     fn build_attestation(rp_id: &str, cred_id: &[u8], cose: &[u8], sign_count: u32) -> Vec<u8> {
@@ -697,7 +719,7 @@ mod tests {
             &b64url(&client),
             &b64url(&attestation),
         )
-        .unwrap();
+        .must();
         assert_eq!(registered.credential_id, b64url(cred_id));
         assert_eq!(registered.sign_count, 0);
         assert_eq!(registered.public_key_b64, std_b64(&cose));
@@ -757,7 +779,7 @@ mod tests {
         let mut signed = auth_data.clone();
         signed.extend_from_slice(client_hash.as_slice());
         let rng = SystemRandom::new();
-        let signature = keypair.sign(&rng, &signed).unwrap();
+        let signature = keypair.sign(&rng, &signed).must();
 
         let result = verify_authentication(
             &challenge,
@@ -770,7 +792,7 @@ mod tests {
             &b64url(&auth_data),
             &b64url(signature.as_ref()),
         )
-        .unwrap();
+        .must();
         assert_eq!(result.new_sign_count, 5);
         assert!(result.user_verified);
 

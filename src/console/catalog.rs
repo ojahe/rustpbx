@@ -591,13 +591,35 @@ pub fn load_proxy_config(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[tokio::test]
     async fn test_scan_queue_catalog_with_multi_queue_file() {
         let dir = std::env::temp_dir().join("rustpbx_catalog_test_multi");
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir).must();
 
         let toml_content = r#"
 [db-2]
@@ -617,7 +639,7 @@ passthrough_ringback = false
 [db-1.strategy]
 mode = "sequential"
 "#;
-        std::fs::write(dir.join("queues.generated.toml"), toml_content).unwrap();
+        std::fs::write(dir.join("queues.generated.toml"), toml_content).must();
 
         let result = scan_queue_catalog_opt(&dir, &[], None).await;
         assert_eq!(result.len(), 2, "should have 2 queues, got: {:?}", result);
@@ -643,7 +665,7 @@ mode = "sequential"
     async fn test_scan_ivr_catalog_with_generated_file() {
         let dir = std::env::temp_dir().join("rustpbx_catalog_test_ivr");
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir).must();
 
         let toml_content = r#"
 [ivr]
@@ -657,7 +679,7 @@ timeout_ms = 5000
 max_retries = 3
 entries = []
 "#;
-        std::fs::write(dir.join("abcd.generated.toml"), toml_content).unwrap();
+        std::fs::write(dir.join("abcd.generated.toml"), toml_content).must();
 
         let result = scan_ivr_catalog(&dir, &[]).await;
         assert_eq!(result.len(), 1, "should have 1 IVR, got: {:?}", result);

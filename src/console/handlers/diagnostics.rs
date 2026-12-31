@@ -128,7 +128,7 @@ pub async fn page_diagnostics(
     headers: HeaderMap,
     AuthRequired(user): AuthRequired,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "read").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let bootstrap = diagnostics_bootstrap(&state, tenant::user_tenant_id(&user)).await;
@@ -838,7 +838,7 @@ pub async fn list_dialogs(
     AuthRequired(user): AuthRequired,
     Query(params): Query<DialogListQuery>,
 ) -> impl IntoResponse {
-    if let Err(resp) = state.require_permission(&user, "system", "read").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let Some(server) = state.sip_server() else {
@@ -895,7 +895,7 @@ async fn locator_lookup(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<LocatorPayload>,
 ) -> impl IntoResponse {
-    if let Err(resp) = state.require_permission(&user, "system", "read").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     if payload
@@ -955,7 +955,7 @@ async fn locator_clear(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<LocatorPayload>,
 ) -> impl IntoResponse {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let Some(server) = state.sip_server() else {
@@ -998,7 +998,7 @@ async fn test_trunk(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<TrunkTestPayload>,
 ) -> impl IntoResponse {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let trunk_name = payload.trunk.trim();
@@ -1093,7 +1093,7 @@ async fn probe_trunk_options(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<OptionsProbePayload>,
 ) -> impl IntoResponse {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let trunk_name = payload.trunk.trim();
@@ -1260,7 +1260,7 @@ async fn route_evaluate(
     AuthRequired(user): AuthRequired,
     Json(payload): Json<RouteEvaluationPayload>,
 ) -> Response {
-    if let Err(resp) = state.require_permission(&user, "system", "write").await {
+    if let Err(resp) = state.require_platform_admin(&user).await {
         return resp;
     }
     let Some(server) = state.sip_server() else {
@@ -2883,32 +2883,54 @@ fn location_to_view(location: Location) -> LocatorRecordView {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use std::{net::IpAddr, time::Duration};
     use tokio::net::UdpSocket;
 
     #[tokio::test]
     async fn resolve_candidate_ips_accepts_sip_uri() {
-        let ips = resolve_candidate_ips("sip:127.0.0.1:5060").await.unwrap();
+        let ips = resolve_candidate_ips("sip:127.0.0.1:5060").await.must();
         assert_eq!(ips, vec![IpAddr::from([127, 0, 0, 1])]);
     }
 
     #[tokio::test]
     async fn resolve_candidate_ips_accepts_bare_hostname_and_port() {
-        let ips = resolve_candidate_ips("localhost:5080").await.unwrap();
+        let ips = resolve_candidate_ips("localhost:5080").await.must();
         assert!(ips.contains(&IpAddr::from([127, 0, 0, 1])));
     }
 
     #[tokio::test]
     async fn resolve_candidate_ips_accepts_bracketed_uri() {
-        let ips = resolve_candidate_ips("<sip:127.0.0.1>").await.unwrap();
+        let ips = resolve_candidate_ips("<sip:127.0.0.1>").await.must();
         assert_eq!(ips, vec![IpAddr::from([127, 0, 0, 1])]);
     }
 
     #[tokio::test]
     async fn send_options_udp_marks_success() {
-        let server_socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let server_addr = server_socket.local_addr().unwrap();
+        let server_socket = UdpSocket::bind("127.0.0.1:0").await.must();
+        let server_addr = server_socket.local_addr().must();
 
         crate::utils::spawn(async move {
             let mut buffer = [0u8; 2048];
@@ -2918,7 +2940,7 @@ mod tests {
             }
         });
 
-        let target_uri: Uri = Uri::try_from("sip:test@127.0.0.1").unwrap();
+        let target_uri: Uri = Uri::try_from("sip:test@127.0.0.1").must();
         let attempt = send_options_udp(
             IpAddr::from([127, 0, 0, 1]),
             server_addr,

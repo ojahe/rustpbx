@@ -1,5 +1,27 @@
 //! Tests for FileAudioSource pre-decode cache behaviour.
 
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use super::AudioSource;
 use super::FileAudioSource;
 use super::mix_stereo_to_mono;
@@ -7,7 +29,7 @@ use crate::wav_reader::{SampleFormat, WavSpec, WavWriter};
 use tempfile::NamedTempFile;
 
 fn write_wav(sample_rate: u32, samples: &[i16]) -> NamedTempFile {
-    let mut tmp = NamedTempFile::with_suffix(".wav").expect("tempfile");
+    let mut tmp = NamedTempFile::with_suffix(".wav").must();
     {
         let spec = WavSpec {
             channels: 1,
@@ -16,17 +38,17 @@ fn write_wav(sample_rate: u32, samples: &[i16]) -> NamedTempFile {
             sample_format: SampleFormat::Int,
         };
         let mut writer =
-            WavWriter::new(std::io::BufWriter::new(tmp.as_file_mut()), spec).expect("WavWriter");
+            WavWriter::new(std::io::BufWriter::new(tmp.as_file_mut()), spec).must();
         for &s in samples {
-            writer.write_sample(s).expect("write_sample");
+            writer.write_sample(s).must();
         }
-        writer.finalize().expect("finalize");
+        writer.finalize().must();
     }
     tmp
 }
 
 fn write_stereo_wav(sample_rate: u32, samples: &[i16]) -> NamedTempFile {
-    let mut tmp = NamedTempFile::with_suffix(".wav").expect("tempfile");
+    let mut tmp = NamedTempFile::with_suffix(".wav").must();
     {
         let spec = WavSpec {
             channels: 2,
@@ -35,11 +57,11 @@ fn write_stereo_wav(sample_rate: u32, samples: &[i16]) -> NamedTempFile {
             sample_format: SampleFormat::Int,
         };
         let mut writer =
-            WavWriter::new(std::io::BufWriter::new(tmp.as_file_mut()), spec).expect("WavWriter");
+            WavWriter::new(std::io::BufWriter::new(tmp.as_file_mut()), spec).must();
         for &s in samples {
-            writer.write_sample(s).expect("write_sample");
+            writer.write_sample(s).must();
         }
-        writer.finalize().expect("finalize");
+        writer.finalize().must();
     }
     tmp
 }
@@ -50,7 +72,7 @@ async fn test_predecode_small_wav() {
     let tmp = write_wav(8000, &samples);
     let path = tmp.path().to_string_lossy().to_string();
 
-    let mut src = FileAudioSource::new(path, false).await.unwrap();
+    let mut src = FileAudioSource::new(path, false).await.must();
     assert!(
         !src.pcm_cache.is_empty(),
         "small file should be pre-decoded"
@@ -82,7 +104,7 @@ async fn test_predecode_loop_reset() {
     let tmp = write_wav(8000, &samples);
     let path = tmp.path().to_string_lossy().to_string();
 
-    let mut src = FileAudioSource::new(path, true).await.unwrap();
+    let mut src = FileAudioSource::new(path, true).await.must();
     assert!(!src.pcm_cache.is_empty());
 
     let mut buf = vec![0i16; 400];
@@ -104,7 +126,7 @@ async fn test_predecode_all_files_loaded_into_memory() {
     let tmp = write_wav(8000, &samples);
     let path = tmp.path().to_string_lossy().to_string();
 
-    let src = FileAudioSource::new(path, false).await.unwrap();
+    let src = FileAudioSource::new(path, false).await.must();
     assert!(
         !src.pcm_cache.is_empty(),
         "all files are pre-decoded into pcm_cache (async read + decode)"
@@ -134,7 +156,7 @@ async fn test_predecode_respects_channels() {
     let tmp = write_stereo_wav(8000, &samples);
     let path = tmp.path().to_string_lossy().to_string();
 
-    let src = FileAudioSource::new(path, false).await.unwrap();
+    let src = FileAudioSource::new(path, false).await.must();
     assert!(!src.pcm_cache.is_empty());
     assert_eq!(src.pcm_cache.len(), 400);
     assert_eq!(src.cached_channels, 1);

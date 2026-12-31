@@ -173,6 +173,29 @@ fn base64_encode(data: &[u8]) -> String {
 
 #[cfg(test)]
 mod export_jsonl_tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
     use flate2::write::GzEncoder;
     use std::io::Write as _;
@@ -197,8 +220,8 @@ mod export_jsonl_tests {
     fn export_jsonl_decompresses_gzip_payloads_instead_of_mojibake() {
         let sip = "SIP/2.0 200 OK\r\nVia: SIP/2.0/WSS x.invalid\r\n\r\nv=0\r\nm=audio 9 RTP/AVP 0\r\n";
         let mut gz = GzEncoder::new(Vec::new(), flate2::Compression::default());
-        gz.write_all(sip.as_bytes()).unwrap();
-        let compressed = Bytes::from(gz.finish().unwrap());
+        gz.write_all(sip.as_bytes()).must();
+        let compressed = Bytes::from(gz.finish().must());
         assert!(compressed.starts_with(&[0x1F, 0x8B]), "fixture must be gzip");
 
         let jsonl = SipFlowQuery::export_jsonl(&[item(compressed)]);
@@ -226,11 +249,11 @@ mod export_jsonl_tests {
         );
         // Decoding the exported field round-trips to the original bytes.
         let parsed: serde_json::Value =
-            serde_json::from_str(&jsonl).expect("jsonl line must parse");
+            serde_json::from_str(&jsonl).must();
         use base64::Engine as _;
         let decoded = base64::engine::general_purpose::STANDARD
-            .decode(parsed["payload"].as_str().unwrap())
-            .unwrap();
+            .decode(parsed["payload"].as_str().must())
+            .must();
         assert_eq!(decoded, vec![0xFF, 0x00, 0xC3, 0x28, 0xA5, 0x01]);
     }
 

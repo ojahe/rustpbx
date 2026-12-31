@@ -1,5 +1,27 @@
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use crate::addons::queue::models as queue;
     use crate::addons::queue::services::exporter::QueueExporter;
     use crate::config::ProxyConfig;
@@ -12,13 +34,13 @@ mod tests {
     #[tokio::test]
     async fn test_export_queues_hold_music_priority() {
         // Setup in-memory DB
-        let db = Database::connect("sqlite::memory:").await.unwrap();
+        let db = Database::connect("sqlite::memory:").await.must();
 
         // Create table
         let builder = db.get_database_backend();
         let schema = Schema::new(builder);
         let stmt = schema.create_table_from_entity(queue::Entity);
-        db.execute_raw(builder.build(&stmt)).await.unwrap();
+        db.execute_raw(builder.build(&stmt)).await.must();
 
         // Insert data
         let model1 = queue::ActiveModel {
@@ -31,7 +53,7 @@ mod tests {
             last_exported_at: Set(None),
             ..Default::default()
         };
-        queue::Entity::insert(model1).exec(&db).await.unwrap();
+        queue::Entity::insert(model1).exec(&db).await.must();
 
         let mut explicit_audio = RouteQueueConfig::default();
         explicit_audio.hold = Some(RouteQueueHoldConfig {
@@ -48,26 +70,26 @@ mod tests {
             last_exported_at: Set(None),
             ..Default::default()
         };
-        queue::Entity::insert(model2).exec(&db).await.unwrap();
+        queue::Entity::insert(model2).exec(&db).await.must();
 
         // Setup temp dir for config
-        let temp_dir = tempdir().unwrap();
+        let temp_dir = tempdir().must();
         let mut config = ProxyConfig::default();
         config.generated_dir = temp_dir.path().to_string_lossy().to_string();
 
         let exporter = QueueExporter::new(db);
-        let result = exporter.export_all(&config).await.unwrap();
+        let result = exporter.export_all(&config).await.must();
 
         assert_eq!(result.len(), 1);
         let file_path = &result[0];
         assert!(file_path.ends_with("queues.generated.toml"));
 
-        let content = fs::read_to_string(file_path).unwrap();
+        let content = fs::read_to_string(file_path).must();
         println!("Generated TOML:\n{}", content);
 
         // Verify content
         let parsed: std::collections::HashMap<String, RouteQueueConfig> =
-            toml::from_str(&content).unwrap();
+            toml::from_str(&content).must();
         assert_eq!(parsed.len(), 2);
 
         let names: Vec<String> = parsed.values().filter_map(|v| v.name.clone()).collect();
@@ -86,7 +108,7 @@ mod tests {
                 crate::call::DEFAULT_QUEUE_WAIT_AUDIO
             };
             assert_eq!(
-                queue.hold.as_ref().unwrap().audio_file.as_deref(),
+                queue.hold.as_ref().must().audio_file.as_deref(),
                 Some(expected),
                 "queue={:?}",
                 queue.name
@@ -94,11 +116,11 @@ mod tests {
         }
 
         config.queue_hold_music = Some("sounds/wait.wav".into());
-        exporter.export_all(&config).await.unwrap();
+        exporter.export_all(&config).await.must();
         let parsed: std::collections::HashMap<String, RouteQueueConfig> =
-            toml::from_str(&fs::read_to_string(file_path).unwrap()).unwrap();
+            toml::from_str(&fs::read_to_string(file_path).must()).must();
         for queue in parsed.values() {
-            let hold = queue.hold.as_ref().unwrap();
+            let hold = queue.hold.as_ref().must();
             if queue.name.as_deref() == Some("sales") {
                 assert_eq!(hold.audio_file.as_deref(), Some("sounds/wait.wav"));
             } else {

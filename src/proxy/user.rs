@@ -311,6 +311,28 @@ pub async fn build_user_backend(
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[tokio::test]
@@ -321,27 +343,27 @@ mod tests {
             realm: Some("example.com".to_string()),
             ..Default::default()
         };
-        backend.create_user(user).await.unwrap();
+        backend.create_user(user).await.must();
 
         // Test with exact realm
         let found = backend
             .get_user("alice", Some("example.com"), None)
             .await
-            .unwrap();
+            .must();
         assert!(found.is_some());
 
         // Test with realm including port
         let found = backend
             .get_user("alice", Some("example.com:5060"), None)
             .await
-            .unwrap();
+            .must();
         assert!(found.is_some());
 
         // Test with wrong realm
         let found = backend
             .get_user("alice", Some("other.com"), None)
             .await
-            .unwrap();
+            .must();
         assert!(found.is_none());
     }
 }

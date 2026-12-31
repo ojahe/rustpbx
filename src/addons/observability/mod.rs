@@ -615,6 +615,28 @@ impl crate::callrecord::CallRecordHook for MetricsCallRecordHook {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::callrecord::{CallDetails, CallRecord, CallRecordHook};
     use axum::{
@@ -749,7 +771,7 @@ mod tests {
         let mut record = make_record("inbound", 200, true);
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .expect("hook must not error");
+            .must();
     }
 
     /// Outbound unanswered call → only counter + duration, no talk_time.
@@ -760,7 +782,7 @@ mod tests {
         let mut record = make_record("outbound", 200, false);
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .expect("hook must not error");
+            .must();
     }
 
     /// 4xx calls are classified as "rejected".
@@ -771,7 +793,7 @@ mod tests {
         let mut record = make_record("inbound", 486, false); // 486 Busy Here
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .expect("hook must not error");
+            .must();
     }
 
     /// 5xx calls are classified as "failed".
@@ -782,7 +804,7 @@ mod tests {
         let mut record = make_record("outbound", 503, false);
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .expect("hook must not error");
+            .must();
     }
 
     /// 3xx calls are classified as "redirect".
@@ -793,7 +815,7 @@ mod tests {
         let mut record = make_record("internal", 302, false);
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .expect("hook must not error");
+            .must();
     }
 
     /// end_time == start_time → elapsed = 0 ms, should not produce negative f64.
@@ -817,7 +839,7 @@ mod tests {
         };
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .expect("zero duration must not error");
+            .must();
     }
 
     /// Build a throw-away router that applies `metrics_auth_middleware` with the
@@ -836,9 +858,9 @@ mod tests {
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {b}"));
         }
 
-        let req = builder.body(Body::empty()).unwrap();
+        let req = builder.body(Body::empty()).must();
 
-        app.oneshot(req).await.unwrap().status()
+        app.oneshot(req).await.must().status()
     }
 
     /// No token configured → every request is allowed through.

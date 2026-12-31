@@ -642,6 +642,28 @@ impl ActionProvider for ThirdPartyTreeProvider {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     fn sample_tree_json() -> String {
@@ -708,17 +730,17 @@ mod tests {
 
     #[test]
     fn test_parse_tree() {
-        let tree = ThirdPartyTree::from_json(&sample_tree_json()).unwrap();
+        let tree = ThirdPartyTree::from_json(&sample_tree_json()).must();
         assert_eq!(tree.entry_id, "entry_1");
         assert_eq!(tree.nodes.len(), 7);
     }
 
     #[test]
     fn test_convert_api_node() {
-        let tree = ThirdPartyTree::from_json(&sample_tree_json()).unwrap();
+        let tree = ThirdPartyTree::from_json(&sample_tree_json()).must();
         let provider = ThirdPartyTreeProvider::new(tree, "http://localhost".into());
         let tree = provider.tree.lock();
-        let api_node = tree.nodes.get("api_1").unwrap();
+        let api_node = tree.nodes.get("api_1").must();
         let action = provider.convert_node(api_node);
         match action {
             EntryAction::Api { url, .. } => {
@@ -730,10 +752,10 @@ mod tests {
 
     #[test]
     fn test_convert_menu_tts_node() {
-        let tree = ThirdPartyTree::from_json(&sample_tree_json()).unwrap();
+        let tree = ThirdPartyTree::from_json(&sample_tree_json()).must();
         let provider = ThirdPartyTreeProvider::new(tree, "http://localhost".into());
         let tree = provider.tree.lock();
-        let menu_node = tree.nodes.get("menu_1").unwrap();
+        let menu_node = tree.nodes.get("menu_1").must();
         let action = provider.convert_node(menu_node);
         match action {
             EntryAction::DtmfMenu {
@@ -755,10 +777,10 @@ mod tests {
 
     #[test]
     fn test_convert_toagent_node() {
-        let tree = ThirdPartyTree::from_json(&sample_tree_json()).unwrap();
+        let tree = ThirdPartyTree::from_json(&sample_tree_json()).must();
         let provider = ThirdPartyTreeProvider::new(tree, "http://localhost".into());
         let tree = provider.tree.lock();
-        let agent_node = tree.nodes.get("agent_1").unwrap();
+        let agent_node = tree.nodes.get("agent_1").must();
         let action = provider.convert_node(agent_node);
         match action {
             EntryAction::RouteToAgent {
@@ -777,7 +799,7 @@ mod tests {
     fn test_prompt_tts_and_dynamic_aliases_do_not_hangup() {
         let provider =
             ThirdPartyTreeProvider::from_json(&sample_tree_json(), "http://localhost".into())
-                .unwrap();
+                .must();
 
         let must = provider.convert_node(&ThirdPartyNode {
             businessnodeid: "n1".into(),
@@ -863,11 +885,11 @@ mod tests {
 
     #[test]
     fn test_build_linear_chain() {
-        let tree = ThirdPartyTree::from_json(&sample_tree_json()).unwrap();
+        let tree = ThirdPartyTree::from_json(&sample_tree_json()).must();
         let provider =
             ThirdPartyTreeProvider::from_json(&sample_tree_json(), "http://localhost".into())
-                .unwrap();
-        let node = tree.nodes.get("prompt_1").unwrap().clone();
+                .must();
+        let node = tree.nodes.get("prompt_1").must().clone();
         let chain = provider.build_linear_chain(&tree, &node);
         match &chain.action {
             EntryAction::Prompt {
@@ -912,7 +934,7 @@ mod tests {
         let start = provider
             .next_action(test_provider_ctx(ProviderEvent::SessionStart))
             .await
-            .unwrap();
+            .must();
         assert!(
             matches!(start.action, EntryAction::Api { .. }),
             "entry child should be api"
@@ -924,7 +946,7 @@ mod tests {
                 body: serde_json::json!("0"),
             }))
             .await
-            .unwrap();
+            .must();
         assert!(
             matches!(after_api.action, EntryAction::Prompt { .. }),
             "api branch 0 should be prompt_break"
@@ -936,7 +958,7 @@ mod tests {
                 interrupted: false,
             }))
             .await
-            .unwrap();
+            .must();
         match &menu.action {
             EntryAction::DtmfMenu {
                 greeting_text,
@@ -961,7 +983,7 @@ mod tests {
     async fn test_resume_continues_at_suspended_node() {
         let provider =
             ThirdPartyTreeProvider::from_json(&sample_tree_json(), "http://localhost".into())
-                .unwrap();
+                .must();
         // Drive to the menu (current_node_id == menu_1), simulating a flow
         // suspended while a bridge owned the media.
         let _menu = drive_to_menu_tts(&provider).await;
@@ -971,7 +993,7 @@ mod tests {
                 resume_from_step_id: Some("200003".into()),
             }))
             .await
-            .unwrap();
+            .must();
         match &resumed.action {
             EntryAction::DtmfMenu { greeting_text, .. } => {
                 assert_eq!(
@@ -990,13 +1012,13 @@ mod tests {
     async fn test_resume_without_current_node_falls_back_to_entry() {
         let provider =
             ThirdPartyTreeProvider::from_json(&sample_tree_json(), "http://localhost".into())
-                .unwrap();
+                .must();
         let resumed = provider
             .next_action(test_provider_ctx(ProviderEvent::Resume {
                 resume_from_step_id: None,
             }))
             .await
-            .unwrap();
+            .must();
         assert!(
             matches!(resumed.action, EntryAction::Api { .. }),
             "cold resume must behave like a fresh entry (api child), got {:?}",
@@ -1008,13 +1030,13 @@ mod tests {
     async fn test_menu_tts_dtmf_matched_pushes_digit() {
         let provider =
             ThirdPartyTreeProvider::from_json(&sample_tree_json(), "http://localhost".into())
-                .unwrap();
+                .must();
         drive_to_menu_tts(&provider).await;
 
         let next = provider
             .next_action(test_provider_ctx(ProviderEvent::Dtmf { digit: "1".into() }))
             .await
-            .unwrap();
+            .must();
         match next.action {
             EntryAction::RouteToAgent { ref target, .. } => {
                 assert_eq!(target, "39257");
@@ -1027,13 +1049,13 @@ mod tests {
     async fn test_menu_tts_unmatched_dtmf_replays_menu() {
         let provider =
             ThirdPartyTreeProvider::from_json(&sample_tree_json(), "http://localhost".into())
-                .unwrap();
+                .must();
         drive_to_menu_tts(&provider).await;
 
         let replayed = provider
             .next_action(test_provider_ctx(ProviderEvent::Dtmf { digit: "9".into() }))
             .await
-            .unwrap();
+            .must();
         match &replayed.action {
             EntryAction::DtmfMenu {
                 greeting_text,
@@ -1049,7 +1071,7 @@ mod tests {
         let matched = provider
             .next_action(test_provider_ctx(ProviderEvent::Dtmf { digit: "1".into() }))
             .await
-            .unwrap();
+            .must();
         assert!(
             matches!(matched.action, EntryAction::RouteToAgent { .. }),
             "menu must still accept a valid key after unmatched DTMF"
@@ -1060,13 +1082,13 @@ mod tests {
     async fn test_menu_tts_timeout_replays_menu() {
         let provider =
             ThirdPartyTreeProvider::from_json(&sample_tree_json(), "http://localhost".into())
-                .unwrap();
+                .must();
         drive_to_menu_tts(&provider).await;
 
         let replayed = provider
             .next_action(test_provider_ctx(ProviderEvent::DtmfMenuTimeout))
             .await
-            .unwrap();
+            .must();
         match replayed.action {
             EntryAction::DtmfMenu { greeting_text, .. } => {
                 assert_eq!(greeting_text.as_deref(), Some("主菜单请按1，人工请按0"));
@@ -1079,13 +1101,13 @@ mod tests {
     async fn test_menu_tts_digit_zero_jumps_ivr() {
         let provider =
             ThirdPartyTreeProvider::from_json(&sample_tree_json(), "http://localhost".into())
-                .unwrap();
+                .must();
         drive_to_menu_tts(&provider).await;
 
         let next = provider
             .next_action(test_provider_ctx(ProviderEvent::Dtmf { digit: "0".into() }))
             .await
-            .unwrap();
+            .must();
         match next.action {
             EntryAction::JumpIvr {
                 ref route_point, ..
@@ -1100,13 +1122,13 @@ mod tests {
     async fn test_menu_tts_dtmf_timeout_replays_menu() {
         let provider =
             ThirdPartyTreeProvider::from_json(&sample_tree_json(), "http://localhost".into())
-                .unwrap();
+                .must();
         drive_to_menu_tts(&provider).await;
 
         let replayed = provider
             .next_action(test_provider_ctx(ProviderEvent::DtmfTimeout))
             .await
-            .unwrap();
+            .must();
         assert!(
             matches!(replayed.action, EntryAction::DtmfMenu { .. }),
             "DtmfTimeout must replay menu_tts, not Repeat"
@@ -1141,11 +1163,11 @@ mod tests {
                 "controltype": ""
             }
         }"#;
-        let provider = ThirdPartyTreeProvider::from_json(json, "http://localhost".into()).unwrap();
+        let provider = ThirdPartyTreeProvider::from_json(json, "http://localhost".into()).must();
         let menu = provider
             .next_action(test_provider_ctx(ProviderEvent::SessionStart))
             .await
-            .unwrap();
+            .must();
         match &menu.action {
             EntryAction::DtmfMenu {
                 greeting_text,
@@ -1161,7 +1183,7 @@ mod tests {
         let hangup = provider
             .next_action(test_provider_ctx(ProviderEvent::Dtmf { digit: "1".into() }))
             .await
-            .unwrap();
+            .must();
         assert!(
             matches!(hangup.action, EntryAction::Hangup { .. }),
             "matched DTMF must execute the child node"

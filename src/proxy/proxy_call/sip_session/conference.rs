@@ -589,6 +589,28 @@ async fn broadcast_feed_loop(
 
 #[cfg(test)]
 mod broadcast_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::media::audio_source::ToneAudioSource;
     use crate::media::conference_mixer::ConferenceAudioMixer;
@@ -605,22 +627,22 @@ mod broadcast_tests {
         let (_member_a_tx, mut rx_a) = mixer
             .add_participant(LegId::new("member-a"), audio_codec::CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (_member_b_tx, mut rx_b) = mixer
             .add_participant(LegId::new("member-b"), audio_codec::CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         // The broadcast source's own output channel is drained in production
         // (a pseudo participant is wired to no leg) — drop it here.
         let (broadcast_tx, _broadcast_rx) = mixer
             .add_participant(LegId::new("sess-playback-1"), audio_codec::CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         mixer.start();
         tokio::task::yield_now().await;
 
         let source = Box::new(
-            ToneAudioSource::new(620, Duration::from_millis(400), 8_000).unwrap(),
+            ToneAudioSource::new(620, Duration::from_millis(400), 8_000).must(),
         );
         let cancel = tokio_util::sync::CancellationToken::new();
         let feed = tokio::spawn(broadcast_feed_loop(
@@ -702,18 +724,18 @@ mod broadcast_tests {
         // EOF) — the 400 ms tone is exhausted well within the advanced time.
         let interrupted = tokio::time::timeout(Duration::from_secs(5), feed)
             .await
-            .expect("feed must end after the source EOFs")
-            .unwrap();
+            .must()
+            .must();
         assert!(!interrupted, "natural EOF must not report interrupted");
 
         // Cancellation (stop_play) reports interrupted.
         let source = Box::new(
-            ToneAudioSource::new(620, Duration::from_secs(600), 8_000).unwrap(),
+            ToneAudioSource::new(620, Duration::from_secs(600), 8_000).must(),
         );
         let (broadcast_tx, _broadcast_rx) = mixer
             .add_participant(LegId::new("sess-playback-2"), audio_codec::CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let cancel = tokio_util::sync::CancellationToken::new();
         let stop = cancel.clone();
         let feed = tokio::spawn(broadcast_feed_loop(
@@ -724,8 +746,8 @@ mod broadcast_tests {
         stop.cancel();
         let interrupted = tokio::time::timeout(Duration::from_secs(5), feed)
             .await
-            .expect("cancelled feed must end")
-            .unwrap();
+            .must()
+            .must();
         assert!(interrupted, "cancellation must report interrupted");
         mixer.stop().await;
     }

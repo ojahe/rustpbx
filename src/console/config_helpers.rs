@@ -145,6 +145,28 @@ pub(crate) fn ensure_table_mut<'doc>(doc: &'doc mut DocumentMut, key: &str) -> &
 
 #[cfg(test)]
 mod envelope_preservation_tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     /// A config.toml containing cipher envelopes must survive a settings
@@ -153,18 +175,18 @@ mod envelope_preservation_tests {
     /// in-memory plaintext.
     #[test]
     fn editing_a_key_preserves_cipher_envelopes_on_disk() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("config.toml");
         let original = "http_addr = \"127.0.0.1:8080\"\n\n[console]\nsession_secret = \"e1.cfg.sk-real\"\n";
-        fs::write(&path, original).unwrap();
+        fs::write(&path, original).must();
 
         // The settings edit flow: parse the on-disk raw doc, touch one
         // non-sensitive key, persist.
-        let mut doc = load_document(path.to_str().unwrap()).unwrap();
+        let mut doc = load_document(path.to_str().must()).must();
         doc["http_addr"] = toml_edit::value("127.0.0.1:9090");
-        persist_document(path.to_str().unwrap(), doc.to_string()).unwrap();
+        persist_document(path.to_str().must(), doc.to_string()).must();
 
-        let edited = fs::read_to_string(&path).unwrap();
+        let edited = fs::read_to_string(&path).must();
         assert!(
             edited.contains("session_secret = \"e1.cfg.sk-real\""),
             "envelope must survive the edit: {edited}"
@@ -172,9 +194,9 @@ mod envelope_preservation_tests {
         assert!(edited.contains("127.0.0.1:9090"));
 
         // And a plain re-read of the untouched original keeps it too.
-        let doc = load_document(path.to_str().unwrap()).unwrap();
-        persist_document(path.to_str().unwrap(), doc.to_string()).unwrap();
-        let roundtripped = fs::read_to_string(&path).unwrap();
+        let doc = load_document(path.to_str().must()).must();
+        persist_document(path.to_str().must(), doc.to_string()).must();
+        let roundtripped = fs::read_to_string(&path).must();
         assert!(roundtripped.contains("e1.cfg.sk-real"));
     }
 }

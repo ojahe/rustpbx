@@ -689,6 +689,29 @@ fn take_tick(
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
 
     /// The mixer now emits one frame per tick even when nothing is audible
@@ -709,10 +732,10 @@ mod tests {
         use tokio::time::{advance, Duration};
 
         let mixer = ConferenceAudioMixer::new("fifo".into(), 8000);
-        let (tx, mut self_rx) = mixer.add_participant(LegId::new("source"), CodecType::PCMU).await.unwrap();
-        let (_listener_tx, mut rx) = mixer.add_participant(LegId::new("listener"), CodecType::PCMU).await.unwrap();
+        let (tx, mut self_rx) = mixer.add_participant(LegId::new("source"), CodecType::PCMU).await.must();
+        let (_listener_tx, mut rx) = mixer.add_participant(LegId::new("listener"), CodecType::PCMU).await.must();
         for value in [100, 200, 300] {
-            tx.send(AudioFrame::new(vec![value; 160], 8000)).await.unwrap();
+            tx.send(AudioFrame::new(vec![value; 160], 8000)).await.must();
         }
         tokio::task::yield_now().await;
         mixer.start();
@@ -723,17 +746,17 @@ mod tests {
         assert!(rx.try_recv().is_err());
         advance(Duration::from_millis(1)).await;
         tokio::task::yield_now().await;
-        assert_eq!(rx.try_recv().unwrap().samples, vec![100; 160]);
+        assert_eq!(rx.try_recv().must().samples, vec![100; 160]);
         assert!(rx.try_recv().is_err(), "one tick must not consume the whole queue");
 
         // Wake late: the next deadline stays at 60 ms rather than drifting
         // to 65 ms as sleep(20 ms) after each completed iteration would.
         advance(Duration::from_millis(25)).await;
         tokio::task::yield_now().await;
-        assert_eq!(rx.try_recv().unwrap().samples, vec![200; 160]);
+        assert_eq!(rx.try_recv().must().samples, vec![200; 160]);
         advance(Duration::from_millis(15)).await;
         tokio::task::yield_now().await;
-        assert_eq!(rx.try_recv().unwrap().samples, vec![300; 160]);
+        assert_eq!(rx.try_recv().must().samples, vec![300; 160]);
         assert_silent_or_empty(&mut self_rx); // N-1 mixing must exclude self audio
 
         advance(Duration::from_millis(20)).await;
@@ -741,16 +764,16 @@ mod tests {
         assert_silent_or_empty(&mut rx); // empty slots must not replay old audio
 
         for value in [400, 500, 600] {
-            tx.send(AudioFrame::new(vec![value; 160], 8000)).await.unwrap();
+            tx.send(AudioFrame::new(vec![value; 160], 8000)).await.must();
         }
         tokio::task::yield_now().await;
         advance(Duration::from_millis(100)).await;
         tokio::task::yield_now().await;
-        assert_eq!(rx.try_recv().unwrap().samples, vec![400; 160]);
+        assert_eq!(rx.try_recv().must().samples, vec![400; 160]);
         assert!(rx.try_recv().is_err(), "missed ticks must not burst-drain the ring");
         advance(Duration::from_millis(20)).await;
         tokio::task::yield_now().await;
-        assert_eq!(rx.try_recv().unwrap().samples, vec![500; 160]);
+        assert_eq!(rx.try_recv().must().samples, vec![500; 160]);
         mixer.stop().await;
     }
 
@@ -767,22 +790,22 @@ mod tests {
         let (tx_a, _rx_a) = mixer
             .add_participant(LegId::new("a"), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (tx_b, _rx_b) = mixer
             .add_participant(LegId::new("b"), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (_tx_c, mut rx_c) = mixer
             .add_participant(LegId::new("c"), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         tx_a.send(AudioFrame::new(vec![10_000; 320], 16_000))
             .await
-            .unwrap();
+            .must();
         tx_b.send(AudioFrame::new(vec![10_000; 320], 16_000))
             .await
-            .unwrap();
+            .must();
         for _ in 0..4 {
             tokio::task::yield_now().await;
         }
@@ -792,10 +815,10 @@ mod tests {
         advance(Duration::from_millis(20)).await;
         tokio::task::yield_now().await;
 
-        let frame = rx_c.try_recv().expect("listener must hear both talkers");
+        let frame = rx_c.try_recv().must();
         assert_eq!(frame.sample_rate, 16_000);
         assert_eq!(frame.samples.len(), 320);
-        let peak = frame.samples.iter().map(|s| s.abs()).max().unwrap();
+        let peak = frame.samples.iter().map(|s| s.abs()).max().must();
         // 2 x 10000 at unity = 20000; normalised by 1/sqrt(2) -> ~14142.
         assert!(
             (13_500..=14_800).contains(&peak),
@@ -815,11 +838,11 @@ mod tests {
         let (tx, _self_rx) = mixer
             .add_participant(LegId::new("source"), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (_listener_tx, mut rx) = mixer
             .add_participant(LegId::new("listener"), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         let mut input = Vec::new();
         for frame_index in 0..2u64 {
@@ -828,7 +851,7 @@ mod tests {
                 .collect();
             let mut frame = AudioFrame::new(samples.clone(), 16_000);
             frame.timestamp = frame_index * 480;
-            tx.send(frame).await.unwrap();
+            tx.send(frame).await.must();
             input.extend_from_slice(&samples);
         }
         for _ in 0..4 {
@@ -867,18 +890,18 @@ mod tests {
         let (tx, _self_rx) = mixer
             .add_participant(LegId::new("source"), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (_listener_tx, mut rx) = mixer
             .add_participant(LegId::new("listener"), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         tx.send(AudioFrame::new(vec![111i16; 320], 16_000))
             .await
-            .unwrap();
+            .must();
         let mut second = AudioFrame::new(vec![222i16; 320], 16_000);
         second.timestamp = 320;
-        tx.send(second).await.unwrap();
+        tx.send(second).await.must();
         for _ in 0..4 {
             tokio::task::yield_now().await;
         }
@@ -889,20 +912,20 @@ mod tests {
         tokio::task::yield_now().await;
         advance(Duration::from_millis(20)).await;
         tokio::task::yield_now().await;
-        assert_eq!(rx.try_recv().unwrap().samples[0], 111);
-        assert_eq!(rx.try_recv().unwrap().samples[0], 222);
+        assert_eq!(rx.try_recv().must().samples[0], 111);
+        assert_eq!(rx.try_recv().must().samples[0], 222);
 
         // Producer advances 1 s (stall); the room clock is still at 640.
         let mut late = AudioFrame::new(vec![333i16; 320], 16_000);
         late.timestamp = 16_000;
-        tx.send(late).await.unwrap();
+        tx.send(late).await.must();
         for _ in 0..3 {
             tokio::task::yield_now().await;
         }
         advance(Duration::from_millis(20)).await;
         tokio::task::yield_now().await;
 
-        let frame = rx.try_recv().expect("resync tick must emit live audio");
+        let frame = rx.try_recv().must();
         assert_eq!(
             frame.samples[0], 333,
             "must jump to live audio instead of padding the stall with silence"
@@ -922,18 +945,18 @@ mod tests {
         let (tx, _self_rx) = mixer
             .add_participant(LegId::new("source"), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (_listener_tx, mut rx) = mixer
             .add_participant(LegId::new("listener"), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         tx.send(AudioFrame::new(vec![111i16; 320], 16_000))
             .await
-            .unwrap();
+            .must();
         let mut second = AudioFrame::new(vec![222i16; 320], 16_000);
         second.timestamp = 320;
-        tx.send(second).await.unwrap();
+        tx.send(second).await.must();
         for _ in 0..4 {
             tokio::task::yield_now().await;
         }
@@ -944,8 +967,8 @@ mod tests {
         tokio::task::yield_now().await;
         advance(Duration::from_millis(20)).await;
         tokio::task::yield_now().await;
-        assert_eq!(rx.try_recv().unwrap().samples[0], 111);
-        assert_eq!(rx.try_recv().unwrap().samples[0], 222);
+        assert_eq!(rx.try_recv().must().samples[0], 111);
+        assert_eq!(rx.try_recv().must().samples[0], 222);
 
         // Run the room clock well past the producer's (now stale) timeline,
         // draining the bounded output window as the idle ticks emit silence —
@@ -959,7 +982,7 @@ mod tests {
         }
         let mut stale = AudioFrame::new(vec![333i16; 320], 16_000);
         stale.timestamp = 1000;
-        tx.send(stale).await.unwrap();
+        tx.send(stale).await.must();
         for _ in 0..3 {
             tokio::task::yield_now().await;
         }
@@ -987,7 +1010,7 @@ mod tests {
                 }
             }
         }
-        let frame = reanchored.expect("re-anchored frame must play");
+        let frame = reanchored.must();
         assert_eq!(
             frame.samples[0], 333,
             "stale producer timeline must be re-anchored, not dropped as late"
@@ -1003,11 +1026,11 @@ mod tests {
 
         let mixer = ConferenceAudioMixer::new("bounded".into(), 8000);
         let source = LegId::new("source");
-        let (tx, _self_rx) = mixer.add_participant(source.clone(), CodecType::PCMU).await.unwrap();
-        let (listener_tx, mut rx) = mixer.add_participant(LegId::new("listener"), CodecType::PCMU).await.unwrap();
+        let (tx, _self_rx) = mixer.add_participant(source.clone(), CodecType::PCMU).await.must();
+        let (listener_tx, mut rx) = mixer.add_participant(LegId::new("listener"), CodecType::PCMU).await.must();
         // Reception runs even when the mixer ticker is not started.
         for value in 1..=8 {
-            tx.send(AudioFrame::new(vec![value; 160], 8000)).await.unwrap();
+            tx.send(AudioFrame::new(vec![value; 160], 8000)).await.must();
             tokio::task::yield_now().await;
         }
         mixer.start();
@@ -1015,14 +1038,14 @@ mod tests {
         for value in 4..=8 {
             advance(Duration::from_millis(20)).await;
             tokio::task::yield_now().await;
-            assert_eq!(rx.try_recv().unwrap().samples, vec![value; 160]);
+            assert_eq!(rx.try_recv().must().samples, vec![value; 160]);
             assert!(rx.try_recv().is_err());
         }
-        mixer.remove_participant(&source).await.unwrap();
+        mixer.remove_participant(&source).await.must();
         tokio::task::yield_now().await;
         assert!(tx.is_closed(), "removing a slot must stop its receiver");
         // Reusing a leg ID must create an empty slot and a fresh receiver.
-        let (replacement_tx, _) = mixer.add_participant(source, CodecType::PCMU).await.unwrap();
+        let (replacement_tx, _) = mixer.add_participant(source, CodecType::PCMU).await.must();
         assert!(!replacement_tx.is_closed());
         mixer.stop().await;
         tokio::task::yield_now().await;
@@ -1035,22 +1058,22 @@ mod tests {
     async fn merged_receiver_survives_closed_inputs_and_new_members() {
         let mixer = ConferenceAudioMixer::new("merged-inputs".into(), 8000);
         let listener = LegId::new("listener");
-        let (tx, mut rx) = mixer.add_participant(listener.clone(), CodecType::PCMU).await.unwrap();
+        let (tx, mut rx) = mixer.add_participant(listener.clone(), CodecType::PCMU).await.must();
         drop(tx); // A receive-only participant remains an output destination.
         mixer.start();
         tokio::task::yield_now().await;
 
         for id in ["first", "second"] {
             let leg = LegId::new(id);
-            let (tx, _) = mixer.add_participant(leg.clone(), CodecType::PCMU).await.unwrap();
+            let (tx, _) = mixer.add_participant(leg.clone(), CodecType::PCMU).await.must();
             assert!(mixer.add_participant(leg.clone(), CodecType::PCMU).await.is_err());
             assert_eq!(mixer.participant_count(), 2);
-            tx.send(AudioFrame::new(vec![700; 160], 8000)).await.unwrap();
+            tx.send(AudioFrame::new(vec![700; 160], 8000)).await.must();
             tokio::task::yield_now().await;
             tokio::time::advance(tokio::time::Duration::from_millis(20)).await;
             tokio::task::yield_now().await;
-            assert_eq!(rx.try_recv().unwrap().samples, vec![700; 160]);
-            mixer.remove_participant(&leg).await.unwrap();
+            assert_eq!(rx.try_recv().must().samples, vec![700; 160]);
+            mixer.remove_participant(&leg).await.must();
             assert!(tx.is_closed());
             assert_eq!(mixer.participant_count(), 1);
         }
@@ -1072,15 +1095,15 @@ mod tests {
         let (_input_tx, _output_rx) = mixer
             .add_participant(leg_id.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         assert_eq!(mixer.participant_count(), 1);
 
-        mixer.remove_participant(&leg_id).await.unwrap();
+        mixer.remove_participant(&leg_id).await.must();
         assert_eq!(mixer.participant_count(), 0);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_audio_mixing() {
         let mixer = ConferenceAudioMixer::new("test-conf".to_string(), 8000);
         mixer.start();
@@ -1092,15 +1115,15 @@ mod tests {
         let (tx1, mut rx1) = mixer
             .add_participant(leg1.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (_tx2, mut rx2) = mixer
             .add_participant(leg2.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         // Send audio from leg1
         let samples1 = vec![1000i16; 160];
-        tx1.send(AudioFrame::new(samples1, 8000)).await.unwrap();
+        tx1.send(AudioFrame::new(samples1, 8000)).await.must();
 
         // Give time for mixing
         tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
@@ -1116,7 +1139,7 @@ mod tests {
         mixer.stop().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_mute() {
         let mixer = ConferenceAudioMixer::new("test-conf".to_string(), 8000);
         mixer.start();
@@ -1127,18 +1150,18 @@ mod tests {
         let (tx1, _rx1) = mixer
             .add_participant(leg1.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (_tx2, mut rx2) = mixer
             .add_participant(leg2.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         // Mute leg1
-        mixer.set_muted(&leg1, true).await.unwrap();
+        mixer.set_muted(&leg1, true).await.must();
 
         // Send audio from leg1 (should be muted)
         let samples1 = vec![1000i16; 160];
-        tx1.send(AudioFrame::new(samples1, 8000)).await.unwrap();
+        tx1.send(AudioFrame::new(samples1, 8000)).await.must();
 
         // Give time for mixing
         tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
@@ -1151,7 +1174,7 @@ mod tests {
         mixer.stop().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_three_participant_conference() {
         let mixer = ConferenceAudioMixer::new("test-conf-3p".to_string(), 8000);
         mixer.start();
@@ -1164,21 +1187,21 @@ mod tests {
         let (tx1, mut rx1) = mixer
             .add_participant(leg1.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (tx2, mut rx2) = mixer
             .add_participant(leg2.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (tx3, mut rx3) = mixer
             .add_participant(leg3.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         // Participant 1 speaks
         let samples1 = vec![1000i16; 160];
         tx1.send(AudioFrame::new(samples1.clone(), 8000))
             .await
-            .unwrap();
+            .must();
 
         tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
 
@@ -1195,7 +1218,7 @@ mod tests {
         let samples2 = vec![2000i16; 160];
         tx2.send(AudioFrame::new(samples2.clone(), 8000))
             .await
-            .unwrap();
+            .must();
 
         tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
 
@@ -1211,14 +1234,14 @@ mod tests {
         // Now all three speak simultaneously
         tx1.send(AudioFrame::new(samples1.clone(), 8000))
             .await
-            .unwrap();
+            .must();
         tx2.send(AudioFrame::new(samples2.clone(), 8000))
             .await
-            .unwrap();
+            .must();
         let samples3 = vec![3000i16; 160];
         tx3.send(AudioFrame::new(samples3.clone(), 8000))
             .await
-            .unwrap();
+            .must();
 
         tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
 
@@ -1236,7 +1259,7 @@ mod tests {
         mixer.stop().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_participant_join_mid_conference() {
         let mixer = ConferenceAudioMixer::new("test-join-mid".to_string(), 8000);
         mixer.start();
@@ -1248,16 +1271,16 @@ mod tests {
         let (tx1, mut rx1) = mixer
             .add_participant(leg1.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (_tx2, _rx2) = mixer
             .add_participant(leg2.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         // First communication
         tx1.send(AudioFrame::new(vec![1000i16; 160], 8000))
             .await
-            .unwrap();
+            .must();
         tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
 
         // Add third participant
@@ -1265,12 +1288,12 @@ mod tests {
         let (tx3, mut rx3) = mixer
             .add_participant(leg3.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         // New participant speaks
         tx3.send(AudioFrame::new(vec![2000i16; 160], 8000))
             .await
-            .unwrap();
+            .must();
         tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
 
         // Leg1 should hear leg3
@@ -1283,7 +1306,7 @@ mod tests {
         // Leg3 should hear leg1 (after leg1 speaks again)
         tx1.send(AudioFrame::new(vec![1500i16; 160], 8000))
             .await
-            .unwrap();
+            .must();
         tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
 
         let frame = rx3.try_recv();
@@ -1292,7 +1315,7 @@ mod tests {
         mixer.stop().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_participant_leave_mid_conference() {
         let mixer = ConferenceAudioMixer::new("test-leave-mid".to_string(), 8000);
         mixer.start();
@@ -1305,32 +1328,32 @@ mod tests {
         let (tx1, _) = mixer
             .add_participant(leg1.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (tx2, mut rx2) = mixer
             .add_participant(leg2.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (_tx3, _) = mixer
             .add_participant(leg3.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         // All participants send audio
         tx1.send(AudioFrame::new(vec![1000i16; 160], 8000))
             .await
-            .unwrap();
+            .must();
         tx2.send(AudioFrame::new(vec![2000i16; 160], 8000))
             .await
-            .unwrap();
+            .must();
         tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
 
         // Leg3 leaves
-        mixer.remove_participant(&leg3).await.unwrap();
+        mixer.remove_participant(&leg3).await.must();
 
         // Remaining participants continue
         tx1.send(AudioFrame::new(vec![1500i16; 160], 8000))
             .await
-            .unwrap();
+            .must();
         tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
 
         // Leg2 should still hear leg1
@@ -1343,7 +1366,7 @@ mod tests {
         mixer.stop().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_concurrent_audio_streams() {
         let mixer = ConferenceAudioMixer::new("test-concurrent".to_string(), 8000);
         mixer.start();
@@ -1354,7 +1377,7 @@ mod tests {
 
         for i in 0..4 {
             let leg = LegId::new(format!("leg{}", i));
-            let (tx, rx) = mixer.add_participant(leg, CodecType::PCMU).await.unwrap();
+            let (tx, rx) = mixer.add_participant(leg, CodecType::PCMU).await.must();
             txs.push(tx);
             rxs.push(rx);
         }
@@ -1362,7 +1385,7 @@ mod tests {
         // All participants send audio simultaneously
         for (i, tx) in txs.iter().enumerate() {
             let samples = vec![(i as i16 + 1) * 500; 160];
-            tx.send(AudioFrame::new(samples, 8000)).await.unwrap();
+            tx.send(AudioFrame::new(samples, 8000)).await.must();
         }
 
         tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
@@ -1377,7 +1400,7 @@ mod tests {
             );
 
             // Verify the mixed samples contain contributions from others
-            let frame = frame.unwrap();
+            let frame = frame.must();
             let has_non_zero = frame.samples.iter().any(|&s| s != 0);
             assert!(has_non_zero, "Mixed audio should contain non-zero samples");
         }
@@ -1385,7 +1408,7 @@ mod tests {
         mixer.stop().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_audio_mixing_with_gains() {
         let mixer = ConferenceAudioMixer::new("test-gains".to_string(), 8000);
         mixer.start();
@@ -1396,19 +1419,19 @@ mod tests {
         let (tx1, _rx1) = mixer
             .add_participant(leg1.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (_tx2, mut rx2) = mixer
             .add_participant(leg2.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         let amplitude = 1000i16;
         let samples = vec![amplitude; 160];
-        tx1.send(AudioFrame::new(samples, 8000)).await.unwrap();
+        tx1.send(AudioFrame::new(samples, 8000)).await.must();
 
         tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
 
-        let frame = rx2.try_recv().expect("Should receive audio");
+        let frame = rx2.try_recv().must();
         assert_eq!(frame.samples.len(), 160, "Frame size should be 160 samples");
 
         let avg_amplitude: i16 =
@@ -1423,7 +1446,7 @@ mod tests {
         mixer.stop().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_route_gain_supervisor_listen() {
         let mixer = ConferenceAudioMixer::new("test-route-listen".to_string(), 8000);
         mixer.start();
@@ -1435,15 +1458,15 @@ mod tests {
         let (tx_cust, mut rx_cust) = mixer
             .add_participant(customer.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (_tx_agent, mut rx_agent) = mixer
             .add_participant(agent.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (_tx_sup, mut rx_sup) = mixer
             .add_participant(supervisor.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         // Listen mode: supervisor sends nothing to customer or agent
         mixer.set_route_gain(&supervisor, &customer, 0.0).await;
@@ -1454,7 +1477,7 @@ mod tests {
         _tx_sup
             .send(AudioFrame::new(sup_samples, 8000))
             .await
-            .unwrap();
+            .must();
 
         tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
 
@@ -1481,7 +1504,7 @@ mod tests {
         tx_cust
             .send(AudioFrame::new(cust_samples, 8000))
             .await
-            .unwrap();
+            .must();
 
         tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
 
@@ -1491,7 +1514,7 @@ mod tests {
         mixer.stop().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_route_gain_supervisor_whisper() {
         let mixer = ConferenceAudioMixer::new("test-route-whisper".to_string(), 8000);
         mixer.start();
@@ -1503,15 +1526,15 @@ mod tests {
         let (_tx_cust, mut rx_cust) = mixer
             .add_participant(customer.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (tx_agent, _rx_agent) = mixer
             .add_participant(agent.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let (tx_sup, mut rx_sup) = mixer
             .add_participant(supervisor.clone(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         // Whisper mode: supervisor speaks to agent only, not customer
         mixer.set_route_gain(&supervisor, &customer, 0.0).await;
@@ -1522,7 +1545,7 @@ mod tests {
         tx_sup
             .send(AudioFrame::new(sup_samples, 8000))
             .await
-            .unwrap();
+            .must();
 
         tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
 
@@ -1540,7 +1563,7 @@ mod tests {
         tx_agent
             .send(AudioFrame::new(agent_samples, 8000))
             .await
-            .unwrap();
+            .must();
 
         tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
 
@@ -1556,14 +1579,14 @@ mod tests {
     async fn test_mixer_drop_without_stop_aborts_task() {
         let mixer = ConferenceAudioMixer::new("drop-test".to_string(), 8000);
         mixer.start();
-        let (tx, mut rx) = mixer.add_participant(LegId::new("leg"), CodecType::PCMU).await.unwrap();
+        let (tx, mut rx) = mixer.add_participant(LegId::new("leg"), CodecType::PCMU).await.must();
 
         // Drop without calling stop() — simulates a cleanup path that
         // forgets to stop the mixer.
         drop(mixer);
 
         tokio::time::timeout(tokio::time::Duration::from_secs(1), tx.closed())
-            .await.expect("dropping the mixer must close its merged inputs");
+            .await.must();
         assert!(rx.recv().await.is_none(), "the local participant outputs must also close");
     }
 }

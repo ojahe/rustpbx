@@ -1,6 +1,6 @@
 [package]
 name = "rustpbx-campaign"
-version = "0.5.2"
+version = "1.0.0"
 edition = "2024"
 description = "RustPBX tenant-aware campaign, script and AI flow orchestration"
 license = "MIT"
@@ -15,9 +15,9 @@ reqwest = { version = "0.13.4", default-features = false, features = [
     "stream",
     "rustls",
 ] }
-rustpbx-authz = { path = "../rustpbx-authz", version = "0.5.2" }
-rustpbx-billing = { path = "../rustpbx-billing", version = "0.5.2" }
-rustpbx-tenant = { path = "../rustpbx-tenant", version = "0.5.2" }
+rustpbx-authz = { path = "../rustpbx-authz", version = "1.0.0" }
+rustpbx-billing = { path = "../rustpbx-billing", version = "1.0.0" }
+rustpbx-tenant = { path = "../rustpbx-tenant", version = "1.0.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx = { version = "0.9.0", features = [

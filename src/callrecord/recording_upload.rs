@@ -2328,6 +2328,30 @@ fn recording_file_size(record: &CallRecord) -> u64 {
 
 #[cfg(test)]
 mod tests {
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
+
     use super::*;
     use crate::callrecord::{CallDetails, CallRecordMedia};
     use std::sync::{
@@ -2341,11 +2365,11 @@ mod tests {
     /// extras. Run with `cargo test segment_metadata -- --nocapture`.
     #[test]
     fn segment_metadata_wire_shape() {
-        let root = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().must();
         let root_session = "0b7e6f4c-5b58-4a1e-9d2f-c3a8b19e7d40";
         // Real naming function — zero-pads seq, sanitizes the label.
         let (seq, path) = crate::callrecord::segmented_wav_path(
-            root.path().to_str().unwrap(),
+            root.path().to_str().must(),
             root_session,
             2,
             "1001",
@@ -2412,9 +2436,9 @@ mod tests {
                 path.to_string_lossy().as_ref(),
             ),
         };
-        println!("{}", serde_json::to_string_pretty(&event).unwrap());
+        println!("{}", serde_json::to_string_pretty(&event).must());
 
-        let value = serde_json::to_value(&event).unwrap();
+        let value = serde_json::to_value(&event).must();
         let meta = &value["metadata"];
         assert_eq!(
             meta["filename"].as_str(),
@@ -2501,7 +2525,7 @@ mod tests {
             Some("https://up/call-1_02_1001.wav")
         );
         assert_eq!(meta.call_type, "inbound");
-        let extra = meta.extra.expect("extra");
+        let extra = meta.extra.must();
         assert_eq!(extra.get("agent_id").map(String::as_str), Some("1001"));
         assert_eq!(extra.get("ivr").map(String::as_str), Some("main"));
         assert_eq!(extra.get("seq").map(String::as_str), Some("2"));
@@ -2544,7 +2568,7 @@ mod tests {
             call_id: record.call_id.clone(),
             metadata: meta,
         })
-        .unwrap();
+        .must();
         assert_eq!(
             value["metadata"]["unique_id"].as_str(),
             Some("0e1c8a52-6f1e-4c8d-9a52-6ff5b0f5f9b1")
@@ -2573,7 +2597,7 @@ mod tests {
             extra: None,
         };
         let meta = build_segment_recording_metadata(&record, &media, "https://up/legacy.wav");
-        let unique_id = meta.unique_id.expect("unique_id must be present");
+        let unique_id = meta.unique_id.must();
         assert_eq!(unique_id.len(), 36, "fallback must be a UUID v4 string");
     }
 
@@ -2590,8 +2614,8 @@ mod tests {
             root: Some("recordings".into()),
             ..Default::default()
         };
-        let (_hook, _, _) = RecordingUploadHook::new(policy.clone()).unwrap();
-        let targets = build_recording_targets(&policy).unwrap();
+        let (_hook, _, _) = RecordingUploadHook::new(policy.clone()).must();
+        let targets = build_recording_targets(&policy).must();
         let mut record = CallRecord {
             recorder: vec![CallRecordMedia {
                 unique_id: None,
@@ -2602,8 +2626,8 @@ mod tests {
             }],
             ..Default::default()
         };
-        RecordingUploadHook::preconstruct_s3_urls(&policy, &targets, &mut record).unwrap();
-        let raw = record.details.recording_url.unwrap();
+        RecordingUploadHook::preconstruct_s3_urls(&policy, &targets, &mut record).must();
+        let raw = record.details.recording_url.must();
         assert_eq!(
             raw,
             "https://test-bucket.oss-cn-beijing.aliyuncs.com/recordings/call.wav"
@@ -2612,7 +2636,7 @@ mod tests {
 
     #[tokio::test]
     async fn s3_enrich_preconstructs_recording_url() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let recorder_root = dir.path().join("recorders");
         let policy = RecordingPolicy {
             enabled: Some(true),
@@ -2631,12 +2655,12 @@ mod tests {
         let output_dir = policy.recording_output_dir(now);
         tokio::fs::create_dir_all(&output_dir)
             .await
-            .expect("create recorder output dir");
+            .must();
         let recording = output_dir.join("call.wav");
         tokio::fs::write(&recording, b"wav")
             .await
-            .expect("write recording");
-        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).expect("recording hook");
+            .must();
+        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).must();
         let mut record = CallRecord {
             call_id: "preconstructed-url".into(),
             start_time: now,
@@ -2654,7 +2678,7 @@ mod tests {
 
         hook.on_record_enrich(std::slice::from_mut(&mut record))
             .await
-            .expect("enrich");
+            .must();
 
         let day = now.format("%Y%m%d");
         let expected = format!("http://127.0.0.1:9000/recordings-bucket/recordings/{day}/call.wav");
@@ -2676,22 +2700,22 @@ mod tests {
 
     #[tokio::test]
     async fn s3_uploader_continues_after_failure_and_removes_successful_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let recorder_root = dir.path().join("recorders");
         let dated_root = recorder_root.join("20260826");
         tokio::fs::create_dir_all(&dated_root)
             .await
-            .expect("create recorder root");
+            .must();
         let missing = dated_root.join("missing.wav");
         let recording = dated_root.join("call.wav");
         tokio::fs::write(&recording, b"wav")
             .await
-            .expect("write recording");
+            .must();
         let object_root = dir.path().join("objects");
         let storage = Storage::new(&StorageConfig::Local {
             path: object_root.to_string_lossy().into_owned(),
         })
-        .expect("local object storage");
+        .must();
         let policy = RecordingPolicy {
             path: Some(recorder_root.to_string_lossy().into_owned()),
             root: Some("recordings".into()),
@@ -2717,7 +2741,7 @@ mod tests {
                 call_start_time: None,
             })
             .await
-            .expect("queue missing path");
+            .must();
         sender
             .send(PendingRecordingUpload {
                 path: recording.clone(),
@@ -2726,15 +2750,15 @@ mod tests {
                 call_start_time: None,
             })
             .await
-            .expect("queue recording");
+            .must();
         drop(sender);
-        uploader.await.expect("uploader task");
+        uploader.await.must();
 
         assert!(!recording.exists(), "successful upload removes local file");
         assert_eq!(
             tokio::fs::read(object_root.join("recordings/20260826/call.wav"))
                 .await
-                .expect("uploaded object"),
+                .must(),
             b"wav"
         );
     }
@@ -2755,16 +2779,16 @@ mod tests {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("bind upload server");
-        let address = listener.local_addr().expect("upload server address");
+            .must();
+        let address = listener.local_addr().must();
         crate::utils::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("early-media.wav");
         tokio::fs::write(&path, b"recorded early media")
             .await
-            .expect("write recording");
+            .must();
         let path = path.to_string_lossy().into_owned();
         let policy = RecordingPolicy {
             enabled: Some(true),
@@ -2772,7 +2796,7 @@ mod tests {
             url: Some(format!("http://{address}/recording")),
             ..Default::default()
         };
-        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).expect("recording hook");
+        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).must();
         let now = chrono::Utc::now();
         let mut record = CallRecord {
             call_id: "early-media-call".to_string(),
@@ -2795,7 +2819,7 @@ mod tests {
         };
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .expect("upload early media");
+            .must();
 
         assert_eq!(requests.load(Ordering::Relaxed), 1);
         assert_eq!(
@@ -2829,7 +2853,7 @@ mod tests {
                 move |path: axum::extract::Path<String>, body: AxumBytes| {
                     let captured = captured_request.clone();
                     async move {
-                        captured.lock().unwrap().extend_from_slice(&body);
+                        captured.lock().must().extend_from_slice(&body);
                         axum::Json(serde_json::json!({
                             "code": 0,
                             "data": { "url": format!("https://cdn.example/{}", path.0) }
@@ -2840,17 +2864,17 @@ mod tests {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("bind upload server");
-        let address = listener.local_addr().expect("upload server address");
+            .must();
+        let address = listener.local_addr().must();
         crate::utils::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("scheme.wav");
         tokio::fs::write(&path, b"scheme-bytes")
             .await
-            .expect("write recording");
+            .must();
         let path = path.to_string_lossy().into_owned();
 
         let policy = RecordingPolicy {
@@ -2870,7 +2894,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).expect("recording hook");
+        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).must();
         let now = chrono::Utc::now();
         let mut record = CallRecord {
             call_id: "scheme-call".to_string(),
@@ -2889,14 +2913,14 @@ mod tests {
         };
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .expect("upload via configurable scheme");
+            .must();
 
         assert_eq!(
             record.details.recording_url.as_deref(),
             Some("https://cdn.example/scheme.wav")
         );
 
-        let body = String::from_utf8_lossy(&captured.lock().unwrap()).to_string();
+        let body = String::from_utf8_lossy(&captured.lock().must()).to_string();
         assert!(body.contains("name=\"filecontent\""), "custom file field: {body}");
         assert!(body.contains("filename=\"scheme.wav\""), "file name: {body}");
         assert!(body.contains("name=\"call_id\""), "extra field: {body}");
@@ -2908,11 +2932,11 @@ mod tests {
     async fn writes_upload_failed_marker_and_keeps_local_file() {
         use crate::callrecord::upload_failed_marker_path;
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("fail.wav");
         tokio::fs::write(&path, b"wav-bytes")
             .await
-            .expect("write recording");
+            .must();
         let path_str = path.to_string_lossy().into_owned();
         let policy = RecordingPolicy {
             enabled: Some(true),
@@ -2920,7 +2944,7 @@ mod tests {
             url: Some("http://127.0.0.1:1/recording".to_string()),
             ..Default::default()
         };
-        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).expect("recording hook");
+        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).must();
         let now = chrono::Utc::now();
         let mut record = CallRecord {
             call_id: "upload-fail-call".to_string(),
@@ -2939,15 +2963,15 @@ mod tests {
         };
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .expect("hook should not fail hard");
+            .must();
 
         assert!(path.exists(), "local file kept after upload failure");
         let marker = upload_failed_marker_path(&path);
         assert!(marker.exists(), "failure marker written");
         let body = tokio::fs::read_to_string(&marker)
             .await
-            .expect("read marker");
-        let parsed: serde_json::Value = serde_json::from_str(&body).expect("marker json");
+            .must();
+        let parsed: serde_json::Value = serde_json::from_str(&body).must();
         assert!(parsed.get("time").is_some());
         assert!(parsed.get("address").is_some());
         assert!(parsed.get("duration_ms").is_some());
@@ -2957,31 +2981,31 @@ mod tests {
     /// Retention requires successful upload evidence, not merely no failure marker.
     #[tokio::test]
     async fn retention_sweep_removes_only_uploaded_old_wav_files_vendor_review_regression() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let sub = dir.path().join("20261101");
-        tokio::fs::create_dir_all(&sub).await.expect("mkdir");
+        tokio::fs::create_dir_all(&sub).await.must();
         tokio::fs::write(sub.join("old.wav"), b"x")
             .await
-            .expect("write");
+            .must();
         tokio::fs::write(sub.join("pending.wav"), b"x")
             .await
-            .expect("write");
+            .must();
         tokio::fs::write(sub.join("unqueued.wav"), b"x")
             .await
-            .expect("write");
+            .must();
         tokio::fs::write(dir.path().join("notes.txt"), b"x")
             .await
-            .expect("write");
+            .must();
         settle_uploaded_local(10, &sub.join("old.wav"), Some("retention-call")).await;
         let pending_marker = crate::callrecord::upload_failed_marker_path(&sub.join("pending.wav"));
         tokio::fs::write(&pending_marker, b"{}")
             .await
-            .expect("write marker");
+            .must();
 
         // A zero window expires confirmed uploads, but cannot authorize unknown files.
         sweep_uploaded_locals(dir.path(), std::time::Duration::from_secs(0))
             .await
-            .expect("sweep");
+            .must();
         assert!(!sub.join("old.wav").exists(), "old uploaded wav swept");
         assert!(
             sub.join("unqueued.wav").exists(),
@@ -3000,11 +3024,11 @@ mod tests {
         // 反向：窗口极长（10 天）→ 什么都不删。
         tokio::fs::write(sub.join("old2.wav"), b"x")
             .await
-            .expect("write");
+            .must();
         settle_uploaded_local(10, &sub.join("old2.wav"), Some("retention-call-2")).await;
         sweep_uploaded_locals(dir.path(), std::time::Duration::from_secs(86_400 * 10))
             .await
-            .expect("sweep");
+            .must();
         assert!(sub.join("old2.wav").exists(), "long window sweeps nothing");
     }
 
@@ -3018,19 +3042,19 @@ mod tests {
         };
 
         for keep_local_days in [0, 10] {
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = tempfile::tempdir().must();
             let path = dir.path().join("retry.wav");
             tokio::fs::write(&path, b"wav-bytes")
                 .await
-                .expect("write recording");
+                .must();
             std::fs::File::options()
                 .write(true)
                 .open(&path)
-                .unwrap()
+                .must()
                 .set_times(std::fs::FileTimes::new().set_modified(
                     std::time::SystemTime::now() - std::time::Duration::from_secs(11 * 86_400),
                 ))
-                .unwrap();
+                .must();
             let marker = crate::callrecord::upload_failed_marker_path(&path);
             let body = serde_json::json!({
                 "time": chrono::Utc::now().to_rfc3339(),
@@ -3040,9 +3064,9 @@ mod tests {
                 "attempts": 1,
                 "call_id": "retry-call",
             });
-            tokio::fs::write(&marker, serde_json::to_vec_pretty(&body).unwrap())
+            tokio::fs::write(&marker, serde_json::to_vec_pretty(&body).must())
                 .await
-                .expect("write marker");
+                .must();
 
             let hit = Arc::new(AtomicBool::new(false));
             let hit_flag = hit.clone();
@@ -3058,8 +3082,8 @@ mod tests {
             );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
-                .expect("bind");
-            let addr: SocketAddr = listener.local_addr().expect("addr");
+                .must();
+            let addr: SocketAddr = listener.local_addr().must();
             tokio::spawn(async move {
                 axum::serve(listener, app).await.ok();
             });
@@ -3081,7 +3105,7 @@ mod tests {
             worker
                 .scan_once(worker.runtime.resolve_targets().ok().flatten())
                 .await
-                .expect("scan");
+                .must();
 
             assert!(hit.load(Ordering::SeqCst), "upload endpoint hit");
             assert_eq!(
@@ -3104,7 +3128,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_type_keeps_daily_output_path_in_place() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let root = dir.path().to_string_lossy().into_owned();
         let policy = RecordingPolicy {
             enabled: Some(true),
@@ -3117,11 +3141,11 @@ mod tests {
         let output_dir = policy.recording_output_dir(now);
         tokio::fs::create_dir_all(&output_dir)
             .await
-            .expect("mkdir daily");
+            .must();
         let path = output_dir.join("sess.wav");
-        tokio::fs::write(&path, b"wav").await.expect("write");
+        tokio::fs::write(&path, b"wav").await.must();
         let path_str = path.to_string_lossy().into_owned();
-        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).expect("hook");
+        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).must();
         let mut record = CallRecord {
             call_id: "local-daily".into(),
             start_time: now,
@@ -3139,7 +3163,7 @@ mod tests {
         };
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .expect("completed");
+            .must();
         let day = now.format("%Y%m%d").to_string();
         let expected = Path::new(&root).join(&day).join("sess.wav");
         assert!(expected.exists(), "written directly under daily subdir");
@@ -3151,7 +3175,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_type_keeps_hourly_output_path_in_place() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let root = dir.path().to_string_lossy().into_owned();
         let policy = RecordingPolicy {
             enabled: Some(true),
@@ -3164,11 +3188,11 @@ mod tests {
         let output_dir = policy.recording_output_dir(now);
         tokio::fs::create_dir_all(&output_dir)
             .await
-            .expect("mkdir hourly");
+            .must();
         let path = output_dir.join("sess.wav");
-        tokio::fs::write(&path, b"wav").await.expect("write");
+        tokio::fs::write(&path, b"wav").await.must();
         let path_str = path.to_string_lossy().into_owned();
-        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).expect("hook");
+        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).must();
         let mut record = CallRecord {
             call_id: "local-hourly".into(),
             start_time: now,
@@ -3186,7 +3210,7 @@ mod tests {
         };
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .expect("completed");
+            .must();
         let day = now.format("%Y%m%d").to_string();
         let hour = now.format("%H").to_string();
         let expected = Path::new(&root).join(&day).join(&hour).join("sess.wav");
@@ -3213,17 +3237,17 @@ mod tests {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("bind");
-        let address = listener.local_addr().expect("addr");
+            .must();
+        let address = listener.local_addr().must();
         crate::utils::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let wav = dir.path().join("a.wav");
         let jsonl = dir.path().join("a.jsonl");
-        tokio::fs::write(&wav, b"wav").await.unwrap();
-        tokio::fs::write(&jsonl, b"{}\n").await.unwrap();
+        tokio::fs::write(&wav, b"wav").await.must();
+        tokio::fs::write(&jsonl, b"{}\n").await.must();
         let wav_s = wav.to_string_lossy().into_owned();
         let jsonl_s = jsonl.to_string_lossy().into_owned();
 
@@ -3233,7 +3257,7 @@ mod tests {
             url: Some(format!("http://{address}/recording")),
             ..Default::default()
         };
-        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).unwrap();
+        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).must();
         let now = chrono::Utc::now();
         let mut record = CallRecord {
             call_id: "multi-artifact".into(),
@@ -3261,7 +3285,7 @@ mod tests {
         };
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .unwrap();
+            .must();
 
         assert_eq!(requests.load(Ordering::Relaxed), 2);
         assert!(!Path::new(&wav_s).exists());
@@ -3285,15 +3309,15 @@ mod tests {
     /// completion.
     #[tokio::test]
     async fn enrich_keeps_custom_path_recordings_in_place() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let root = dir.path().join("recorders");
-        tokio::fs::create_dir_all(&root).await.expect("mkdir root");
+        tokio::fs::create_dir_all(&root).await.must();
         let custom_dir = dir.path().join("custom");
         tokio::fs::create_dir_all(&custom_dir)
             .await
-            .expect("mkdir custom");
+            .must();
         let wav = custom_dir.join("ob.wav");
-        tokio::fs::write(&wav, b"wav").await.expect("write");
+        tokio::fs::write(&wav, b"wav").await.must();
 
         let policy = RecordingPolicy {
             enabled: Some(true),
@@ -3302,7 +3326,7 @@ mod tests {
             subdir: Some("daily".into()),
             ..Default::default()
         };
-        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).expect("hook");
+        let (hook, _upload_manager, _) = RecordingUploadHook::new(policy).must();
         let now = chrono::Utc::now();
         let mut record = CallRecord {
             call_id: "custom-path".into(),
@@ -3322,7 +3346,7 @@ mod tests {
 
         hook.on_record_enrich(std::slice::from_mut(&mut record))
             .await
-            .expect("enrich");
+            .must();
         assert!(
             wav.exists(),
             "enrich must not move files outside the recorder root"
@@ -3345,16 +3369,16 @@ mod tests {
         use std::sync::Arc;
         use std::time::Duration;
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let recorder_root = dir.path().join("recorders");
         tokio::fs::create_dir_all(&recorder_root)
             .await
-            .expect("create recorder root");
+            .must();
         let seg_paths: Vec<std::path::PathBuf> = ["call_01_ivr.wav", "call_02_agent.wav"]
             .iter()
             .map(|name| {
                 let path = recorder_root.join(name);
-                std::fs::write(&path, b"wav").expect("write segment file");
+                std::fs::write(&path, b"wav").must();
                 path
             })
             .collect();
@@ -3369,7 +3393,7 @@ mod tests {
             ..Default::default()
         };
         let (hook, _upload_manager, _) =
-            RecordingUploadHook::new(policy).expect("recording hook");
+            RecordingUploadHook::new(policy).must();
         let hook = hook.with_rwi_gateway(gateway.clone());
 
         let now = chrono::Utc::now();
@@ -3397,7 +3421,7 @@ mod tests {
 
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .expect("on_record_completed");
+            .must();
 
         let mut per_segment = 0u32;
         let mut aggregate = 0u32;
@@ -3543,38 +3567,38 @@ mod tests {
     #[test]
     fn build_recording_targets_maps_sources_and_falls_back() {
         let policy = s3_policy_with_sources();
-        let targets = build_recording_targets(&policy).expect("targets");
+        let targets = build_recording_targets(&policy).must();
 
         // Key normalization: config keys are case/space insensitive.
         assert_eq!(
-            targets.spec_for_tag(Some("agent")).unwrap().bucket,
+            targets.spec_for_tag(Some("agent")).must().bucket,
             "isc_sr"
         );
         assert_eq!(
             targets
                 .spec_for_tag(Some("agent"))
-                .unwrap()
+                .must()
                 .root
                 .as_deref(),
             Some("agent")
         );
         assert_eq!(
-            targets.spec_for_tag(Some("RINGING")).unwrap().bucket,
+            targets.spec_for_tag(Some("RINGING")).must().bucket,
             "test2"
         );
         // Unmapped sources and missing tags resolve to the default bucket.
         assert_eq!(
-            targets.spec_for_tag(Some("ivr")).unwrap().bucket,
+            targets.spec_for_tag(Some("ivr")).must().bucket,
             "default-bucket"
         );
         assert_eq!(
-            targets.spec_for_tag(Some("full")).unwrap().bucket,
+            targets.spec_for_tag(Some("full")).must().bucket,
             "default-bucket"
         );
-        assert_eq!(targets.spec_for_tag(None).unwrap().bucket, "default-bucket");
+        assert_eq!(targets.spec_for_tag(None).must().bucket, "default-bucket");
         // The default target carries the main section's key prefix.
         assert_eq!(
-            targets.spec_for_tag(None).unwrap().root.as_deref(),
+            targets.spec_for_tag(None).must().root.as_deref(),
             Some("base")
         );
         // All S3 targets are presign candidates: the default bucket first,
@@ -3593,7 +3617,7 @@ mod tests {
         // R3: a per-source entry with a partial credential pair fails its
         // Storage build but must not poison the whole target set.
         let mut policy = s3_policy_with_sources();
-        policy.sources.as_mut().unwrap().insert(
+        policy.sources.as_mut().must().insert(
             "ivr".to_string(),
             crate::config::RecordingS3Target {
                 bucket: "test1".into(),
@@ -3602,14 +3626,14 @@ mod tests {
                 ..Default::default()
             },
         );
-        let targets = build_recording_targets(&policy).expect("targets still build");
+        let targets = build_recording_targets(&policy).must();
         assert_eq!(
-            targets.spec_for_tag(Some("ivr")).unwrap().bucket,
+            targets.spec_for_tag(Some("ivr")).must().bucket,
             "default-bucket",
             "broken ivr override must fall back to the default bucket"
         );
         assert_eq!(
-            targets.spec_for_tag(Some("agent")).unwrap().bucket,
+            targets.spec_for_tag(Some("agent")).must().bucket,
             "isc_sr",
             "healthy overrides must be unaffected"
         );
@@ -3618,7 +3642,7 @@ mod tests {
     #[test]
     fn preconstruct_s3_urls_routes_per_source() {
         let policy = s3_policy_with_sources();
-        let targets = build_recording_targets(&policy).expect("targets");
+        let targets = build_recording_targets(&policy).must();
         let mut record = CallRecord {
             call_id: "multi".into(),
             start_time: chrono::Utc::now(),
@@ -3639,17 +3663,17 @@ mod tests {
         };
 
         RecordingUploadHook::preconstruct_s3_urls(&policy, &targets, &mut record)
-            .expect("preconstruct");
+            .must();
 
         let url = |index: usize| {
             record.recorder[index]
                 .extra
                 .as_ref()
-                .unwrap()
+                .must()
                 .get("uploadUrl")
-                .unwrap()
+                .must()
                 .as_str()
-                .unwrap()
+                .must()
                 .to_string()
         };
         // agent → v2/isc_sr with its own prefix; ringing → test2 (no prefix,
@@ -3669,15 +3693,15 @@ mod tests {
 
     #[tokio::test]
     async fn serve_routes_uploads_by_source_tag() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let recorder_root = dir.path().join("recorders");
         tokio::fs::create_dir_all(&recorder_root)
             .await
-            .expect("create recorder root");
+            .must();
         let agent_wav = recorder_root.join("agent.wav");
         let full_wav = recorder_root.join("full.wav");
-        tokio::fs::write(&agent_wav, b"agent").await.expect("write");
-        tokio::fs::write(&full_wav, b"full").await.expect("write");
+        tokio::fs::write(&agent_wav, b"agent").await.must();
+        tokio::fs::write(&full_wav, b"full").await.must();
 
         let default_objects = dir.path().join("objects-default");
         let agent_objects = dir.path().join("objects-agent");
@@ -3695,7 +3719,7 @@ mod tests {
                     storage: Storage::new(&StorageConfig::Local {
                         path: default_objects.to_string_lossy().into_owned(),
                     })
-                    .expect("default storage"),
+                    .must(),
                     bucket: "default-bucket".into(),
                     endpoint: None,
                     vendor: None,
@@ -3708,7 +3732,7 @@ mod tests {
                         storage: Storage::new(&StorageConfig::Local {
                             path: agent_objects.to_string_lossy().into_owned(),
                         })
-                        .expect("agent storage"),
+                        .must(),
                         bucket: "isc_sr".into(),
                         endpoint: None,
                         vendor: None,
@@ -3732,7 +3756,7 @@ mod tests {
                 call_start_time: None,
             })
             .await
-            .expect("queue agent");
+            .must();
         sender
             .send(PendingRecordingUpload {
                 path: full_wav.clone(),
@@ -3741,21 +3765,21 @@ mod tests {
                 call_start_time: None,
             })
             .await
-            .expect("queue unmapped tag → default");
+            .must();
         drop(sender);
-        uploader.await.expect("uploader task");
+        uploader.await.must();
 
         // agent tag → per-source bucket + prefix; unmapped tag → default.
         assert_eq!(
             tokio::fs::read(agent_objects.join("agent/agent.wav"))
                 .await
-                .expect("agent object"),
+                .must(),
             b"agent"
         );
         assert_eq!(
             tokio::fs::read(default_objects.join("base/full.wav"))
                 .await
-                .expect("default object"),
+                .must(),
             b"full"
         );
         assert!(!agent_wav.exists() && !full_wav.exists());
@@ -3775,7 +3799,7 @@ mod tests {
                 "call_id": "c1"
             }"#,
         )
-        .expect("legacy marker parses");
+        .must();
         assert_eq!(legacy.source, None);
         assert_eq!(legacy.attempts, 2);
 
@@ -3789,9 +3813,9 @@ mod tests {
             call_id: Some("c1".into()),
             source: Some("agent".into()),
         };
-        let json = serde_json::to_value(&marker).expect("serialize");
+        let json = serde_json::to_value(&marker).must();
         assert_eq!(json["source"], "agent");
-        let parsed: UploadFailedMarker = serde_json::from_value(json).expect("round-trip");
+        let parsed: UploadFailedMarker = serde_json::from_value(json).must();
         assert_eq!(parsed.source.as_deref(), Some("agent"));
     }
 
@@ -3805,10 +3829,10 @@ mod tests {
     async fn trace_test_db(call_id: &str) -> DatabaseConnection {
         let db = crate::models::connect_db("sqlite::memory:", None)
             .await
-            .expect("in-memory db");
+            .must();
         crate::callrecord::create_call_record_table(&db, "rustpbx_call_records")
             .await
-            .expect("create table");
+            .must();
         let now = chrono::Utc::now();
         let row = ActiveModel {
             call_id: Set(call_id.to_string()),
@@ -3825,7 +3849,7 @@ mod tests {
         CallRecordEntity::insert(row)
             .exec(&db)
             .await
-            .expect("insert row");
+            .must();
         db
     }
 
@@ -3837,8 +3861,8 @@ mod tests {
             .filter(Column::CallId.eq(call_id))
             .one(db)
             .await
-            .expect("query")
-            .expect("row must exist")
+            .must()
+            .must()
     }
 
     async fn stored_trace(db: &DatabaseConnection, call_id: &str) -> Vec<serde_json::Value> {
@@ -3877,14 +3901,14 @@ mod tests {
             vec![serde_json::json!({"code": "recording.upload_failed", "message": "a"})],
         )
         .await
-        .expect("first append");
+        .must();
         crate::models::call_record::append_call_trace(
             &db,
             "append-trace",
             vec![serde_json::json!({"code": "recording.uploaded", "message": "b"})],
         )
         .await
-        .expect("second append");
+        .must();
         let trace = stored_trace(&db, "append-trace").await;
         assert_eq!(trace.len(), 2, "events must accumulate, not replace");
         assert_eq!(trace[0]["code"], "recording.upload_failed");
@@ -3897,7 +3921,7 @@ mod tests {
             vec![serde_json::json!({"code": "x"})],
         )
         .await
-        .expect("no-op for missing row");
+        .must();
     }
 
     #[tokio::test]
@@ -3924,7 +3948,7 @@ mod tests {
         sea_orm::EntityTrait::insert(row_b)
             .exec(&db)
             .await
-            .expect("insert batch-b");
+            .must();
 
         crate::models::call_record::append_call_trace_batch(
             &db,
@@ -3948,7 +3972,7 @@ mod tests {
             ],
         )
         .await
-        .expect("batch append");
+        .must();
 
         let trace_a = stored_trace(&db, "batch-a").await;
         assert_eq!(trace_a.len(), 2, "duplicate call_ids merged in order");
@@ -3962,11 +3986,11 @@ mod tests {
 
     #[tokio::test]
     async fn http_upload_failure_appends_trace_to_cdr_row() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("fail-trace.wav");
         tokio::fs::write(&path, b"wav-bytes")
             .await
-            .expect("write recording");
+            .must();
         let path_str = path.to_string_lossy().into_owned();
         let policy = RecordingPolicy {
             enabled: Some(true),
@@ -3977,7 +4001,7 @@ mod tests {
         let db = trace_test_db("upload-fail-trace").await;
         let runtime = Arc::new(RecordingUploadRuntime::for_policy(Some(policy)));
         let (hook, _, _) = RecordingUploadHook::with_runtime_and_db(runtime, Some(db.clone()))
-            .expect("hook with db");
+            .must();
         let now = chrono::Utc::now();
         let mut record = CallRecord {
             call_id: "upload-fail-trace".to_string(),
@@ -3996,7 +4020,7 @@ mod tests {
         };
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .expect("hook should not fail hard");
+            .must();
 
         let trace = stored_trace(&db, "upload-fail-trace").await;
         let entry = trace_entry(&trace, "recording.upload_failed");
@@ -4033,15 +4057,15 @@ mod tests {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("bind");
-        let address = listener.local_addr().expect("addr");
+            .must();
+        let address = listener.local_addr().must();
         crate::utils::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("trace-success.wav");
-        tokio::fs::write(&path, b"wav").await.expect("write");
+        tokio::fs::write(&path, b"wav").await.must();
         let path_str = path.to_string_lossy().into_owned();
         let policy = RecordingPolicy {
             enabled: Some(true),
@@ -4052,7 +4076,7 @@ mod tests {
         let db = trace_test_db("http-success-trace").await;
         let runtime = Arc::new(RecordingUploadRuntime::for_policy(Some(policy)));
         let (hook, _, _) = RecordingUploadHook::with_runtime_and_db(runtime, Some(db.clone()))
-            .expect("hook with db");
+            .must();
         let now = chrono::Utc::now();
         let mut record = CallRecord {
             call_id: "http-success-trace".to_string(),
@@ -4071,7 +4095,7 @@ mod tests {
         };
         hook.on_record_completed(std::slice::from_mut(&mut record))
             .await
-            .expect("hook");
+            .must();
 
         assert_eq!(requests.load(Ordering::Relaxed), 1);
         // The row was saved before this hook ran with the local path; the
@@ -4097,18 +4121,18 @@ mod tests {
     }
     #[tokio::test]
     async fn s3_manager_appends_trace_to_cdr_row() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let recorder_root = dir.path().join("recorders");
         let dated_root = recorder_root.join("20260826");
-        tokio::fs::create_dir_all(&dated_root).await.expect("mkdir");
+        tokio::fs::create_dir_all(&dated_root).await.must();
         let missing = dated_root.join("missing.wav");
         let recording = dated_root.join("call.wav");
-        tokio::fs::write(&recording, b"wav").await.expect("write");
+        tokio::fs::write(&recording, b"wav").await.must();
         let object_root = dir.path().join("objects");
         let storage = Storage::new(&StorageConfig::Local {
             path: object_root.to_string_lossy().into_owned(),
         })
-        .expect("local object storage");
+        .must();
         let policy = RecordingPolicy {
             path: Some(recorder_root.to_string_lossy().into_owned()),
             root: Some("recordings".into()),
@@ -4129,7 +4153,7 @@ mod tests {
                         call_start_time: Some(chrono::Utc::now() - chrono::Duration::seconds(2)),
                     })
                     .await
-                    .expect("queue missing");
+                    .must();
                 sender
                     .send(PendingRecordingUpload {
                         path: recording.clone(),
@@ -4138,7 +4162,7 @@ mod tests {
                         call_start_time: Some(chrono::Utc::now() - chrono::Duration::seconds(2)),
                     })
                     .await
-                    .expect("queue recording");
+                    .must();
                 receiver
             },
             db: Some(db.clone()),
@@ -4166,9 +4190,9 @@ mod tests {
         // and "recording uploaded": when the process dies / restarts before
         // the background manager runs, the CDR still shows `recording.queued`
         // with no matching `recording.uploaded`.
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("queued.wav");
-        tokio::fs::write(&path, b"wav").await.expect("write");
+        tokio::fs::write(&path, b"wav").await.must();
         let policy = RecordingPolicy {
             enabled: Some(true),
             recording_type: Some(RecordingType::S3),
@@ -4182,14 +4206,14 @@ mod tests {
         let storage = Storage::new(&StorageConfig::Local {
             path: object_root.to_string_lossy().into_owned(),
         })
-        .expect("local object storage");
+        .must();
         runtime.seed_storage(&policy, storage);
         // Binding the manager (instead of `_`) keeps the upload channel
         // receiver alive, so `try_send` succeeds — while never serving it
         // means the upload itself never runs, which is exactly the scenario
         // this event covers (queued but never uploaded).
         let (hook, _manager, _) = RecordingUploadHook::with_runtime_and_db(runtime, Some(db.clone()))
-            .expect("hook with db");
+            .must();
         let now = chrono::Utc::now();
         let mut record = CallRecord {
             call_id: "s3-queued-trace".to_string(),
@@ -4209,7 +4233,7 @@ mod tests {
         let trace = {
             hook.on_record_completed(std::slice::from_mut(&mut record))
                 .await
-                .expect("hook");
+                .must();
             stored_trace(&db, "s3-queued-trace").await
         };
         let queued = trace_entry(&trace, "recording.queued");
@@ -4230,9 +4254,9 @@ mod tests {
     async fn retry_success_appends_trace_and_writes_back_recording_url() {
         use axum::{Router, body::Bytes, routing::post};
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let path = dir.path().join("retry-trace.wav");
-        tokio::fs::write(&path, b"wav-bytes").await.expect("write");
+        tokio::fs::write(&path, b"wav-bytes").await.must();
         let marker = crate::callrecord::upload_failed_marker_path(&path);
         let body = serde_json::json!({
             "time": chrono::Utc::now().to_rfc3339(),
@@ -4242,9 +4266,9 @@ mod tests {
             "attempts": 1,
             "call_id": "retry-trace-call",
         });
-        tokio::fs::write(&marker, serde_json::to_vec_pretty(&body).unwrap())
+        tokio::fs::write(&marker, serde_json::to_vec_pretty(&body).must())
             .await
-            .expect("write marker");
+            .must();
 
         let app = Router::new().route(
             "/recording",
@@ -4252,8 +4276,8 @@ mod tests {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
-            .expect("bind");
-        let addr = listener.local_addr().expect("addr");
+            .must();
+        let addr = listener.local_addr().must();
         tokio::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
@@ -4274,7 +4298,7 @@ mod tests {
         worker
             .scan_once(worker.runtime.resolve_targets().ok().flatten())
             .await
-            .expect("scan");
+            .must();
 
         assert!(!marker.exists(), "marker cleared after retry success");
         let row = stored_row(&db, "retry-trace-call").await;
@@ -4298,7 +4322,7 @@ mod tests {
             recording_type: Some(RecordingType::Local),
             ..Default::default()
         })));
-        let (hook, _, _) = RecordingUploadHook::with_runtime(runtime.clone()).expect("hook");
+        let (hook, _, _) = RecordingUploadHook::with_runtime(runtime.clone()).must();
         runtime.slot.store(Arc::new(Some(RecordingPolicy {
             recording_type: Some(RecordingType::S3),
             bucket: Some("bucket".into()),
@@ -4328,11 +4352,11 @@ mod tests {
 
         // Enrich runs BEFORE the saver persists the row, so the in-memory
         // trace is what reaches the CDR for every saver type.
-        let metadata = record.details.metadata.expect("metadata written");
+        let metadata = record.details.metadata.must();
         let trace = metadata
             .get("trace")
             .and_then(|value| value.as_array())
-            .expect("trace array");
+            .must();
         let entry = trace_entry(trace, "recording.storage_unavailable");
         assert!(
             entry["detail"]["error"]
@@ -4345,7 +4369,7 @@ mod tests {
     #[tokio::test]
     async fn enrich_policy_missing_records_local_file_reason() {
         let runtime = Arc::new(RecordingUploadRuntime::for_policy(None));
-        let (hook, _, _) = RecordingUploadHook::with_runtime(runtime).expect("hook");
+        let (hook, _, _) = RecordingUploadHook::with_runtime(runtime).must();
         let mut record = CallRecord {
             call_id: "policy-missing".into(),
             start_time: chrono::Utc::now(),
@@ -4362,12 +4386,12 @@ mod tests {
         };
         hook.on_record_enrich(std::slice::from_mut(&mut record))
             .await
-            .expect("enrich");
-        let metadata = record.details.metadata.expect("metadata written");
+            .must();
+        let metadata = record.details.metadata.must();
         let trace = metadata
             .get("trace")
             .and_then(|value| value.as_array())
-            .expect("trace array");
+            .must();
         let entry = trace_entry(trace, "recording.policy_missing");
         assert_eq!(entry["severity"], "warn");
     }
@@ -4375,7 +4399,7 @@ mod tests {
     #[test]
     fn recording_output_dir_honors_daily_hourly_and_recording_type() {
         use chrono::TimeZone;
-        let at = chrono::Utc.with_ymd_and_hms(2026, 12, 3, 9, 15, 0).unwrap();
+        let at = chrono::Utc.with_ymd_and_hms(2026, 12, 3, 9, 15, 0).single().must();
 
         let local_default = RecordingPolicy {
             path: Some("/rec".into()),
@@ -4426,9 +4450,9 @@ mod tests {
     async fn local_batch_keeps_direct_and_explicit_paths_in_place() {
         use chrono::TimeZone;
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().must();
         let root = dir.path().to_string_lossy().to_string();
-        let at = chrono::Utc.with_ymd_and_hms(2026, 12, 3, 9, 15, 0).unwrap();
+        let at = chrono::Utc.with_ymd_and_hms(2026, 12, 3, 9, 15, 0).single().must();
 
         let policy = RecordingPolicy {
             enabled: Some(true),
@@ -4441,17 +4465,17 @@ mod tests {
             RecordingUploadHook::with_runtime(Arc::new(RecordingUploadRuntime::for_policy(Some(
                 policy.clone(),
             ))))
-            .expect("hook");
+            .must();
 
         // Record 1: auto-generated recording written directly into `{root}/20261203/09/`.
         let hourly_dir = policy.recording_output_dir(at);
-        std::fs::create_dir_all(&hourly_dir).expect("mkdir hourly");
+        std::fs::create_dir_all(&hourly_dir).must();
         let direct_file = hourly_dir.join("call-direct.wav");
-        std::fs::write(&direct_file, b"direct-wav-bytes").expect("write direct");
+        std::fs::write(&direct_file, b"direct-wav-bytes").must();
 
         // Record 2: explicit RWI/IVR path directly under `{root}/` — must NOT be moved.
         let explicit_file = dir.path().join("call-explicit.wav");
-        std::fs::write(&explicit_file, b"explicit-wav").expect("write explicit");
+        std::fs::write(&explicit_file, b"explicit-wav").must();
 
         let mut records = vec![
             CallRecord {
@@ -4490,10 +4514,10 @@ mod tests {
             },
         ];
 
-        hook.on_record_enrich(&mut records).await.expect("enrich");
+        hook.on_record_enrich(&mut records).await.must();
         hook.on_record_completed(&mut records)
             .await
-            .expect("completed");
+            .must();
 
         assert_eq!(
             records[0].details.recording_url.as_deref(),

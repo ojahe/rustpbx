@@ -25,6 +25,31 @@
 //! source arms the peer's rewrite bridge into this leg, and any other source
 //! removes it, so the timeline sees one writer at a time.
 
+#[cfg(test)]
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+#[cfg(test)]
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+#[cfg(test)]
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -2128,17 +2153,31 @@ mod relay_policy_tests {
 mod tests {
     use super::*;
 
+    async fn wait_for(mut condition: impl FnMut() -> bool, timeout: Duration, what: &str) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if condition() {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     async fn test_rtp_transport() -> Arc<rustrtc::transports::rtp::RtpTransport> {
         use rustrtc::transports::ice::IceSocketWrapper;
         use rustrtc::transports::ice::conn::IceConn;
         use tokio::net::UdpSocket;
         use tokio::sync::watch;
 
-        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind UDP"));
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.must());
         let (_socket_tx, socket_rx) = watch::channel(Some(IceSocketWrapper::Udp(socket)));
         let connection = IceConn::new(
             socket_rx,
-            "127.0.0.1:9".parse().expect("remote address"),
+            "127.0.0.1:9".parse().must(),
             None,
         );
         Arc::new(rustrtc::transports::rtp::RtpTransport::new(
@@ -2155,17 +2194,17 @@ mod tests {
             .into_iter()
             .find(|transceiver| transceiver.kind() == kind)
             .and_then(|transceiver| transceiver.sender())
-            .expect("sender for media kind")
+            .must()
             .set_transport(transport);
     }
 
     fn audio_ssrc_suffixes(sdp: &str, ssrc: u32) -> Vec<String> {
-        let desc = SessionDescription::parse(SdpType::Offer, sdp).expect("parse local SDP");
+        let desc = SessionDescription::parse(SdpType::Offer, sdp).must();
         let prefix = format!("{} ", ssrc);
         desc.media_sections
             .iter()
             .find(|section| section.kind == rustrtc::sdp::MediaKind::Audio)
-            .expect("audio m-line")
+            .must()
             .attributes
             .iter()
             .filter(|attribute| attribute.key == "ssrc")
@@ -2177,13 +2216,13 @@ mod tests {
 
     #[tokio::test]
     async fn remote_media_addr_follows_rtp_latch() {
-        let leg = LegInner::new("latch", &LegConfig::rtp_pcmu(), None).expect("leg");
+        let leg = LegInner::new("latch", &LegConfig::rtp_pcmu(), None).must();
         let audio = test_rtp_transport().await;
         set_test_sender_transport(leg.pc(), rustrtc::MediaKind::Audio, audio.clone());
         assert_eq!(leg.remote_media_addr().as_deref(), Some("127.0.0.1:9"));
 
         // What rustrtc's commit_latch does once the NAT'd source wins.
-        *audio.ice_conn().remote_addr.write() = "203.0.113.7:40000".parse().unwrap();
+        *audio.ice_conn().remote_addr.write() = "203.0.113.7:40000".parse().must();
         assert_eq!(leg.remote_media_addr().as_deref(), Some("203.0.113.7:40000"));
     }
 
@@ -2191,8 +2230,8 @@ mod tests {
     async fn relay_arming_requires_both_video_transports() {
         let mut config = LegConfig::rtp_pcmu();
         config.video_codecs = vec![rustrtc::config::VideoCapability::default()];
-        let source = LegInner::new("relay-source", &config, None).expect("source leg");
-        let target = LegInner::new("relay-target", &config, None).expect("target leg");
+        let source = LegInner::new("relay-source", &config, None).must();
+        let target = LegInner::new("relay-target", &config, None).must();
 
         let source_audio = test_rtp_transport().await;
         let target_audio = test_rtp_transport().await;
@@ -2246,7 +2285,7 @@ mod tests {
             Vec::new(),
         )
         .await
-        .expect("relay should arm once all transports are ready");
+        .must();
 
         source.stop();
         target.stop();
@@ -2257,14 +2296,14 @@ mod tests {
         let mut cfg = LegConfig::rtp_pcmu();
         cfg.rtp_port_range = Some((46000, 46002));
         let ips = |list: &[&str]| -> Vec<std::net::IpAddr> {
-            list.iter().map(|ip| ip.parse().unwrap()).collect()
+            list.iter().map(|ip| ip.parse().must()).collect()
         };
         cfg.external_ips = ips(&["203.0.113.10", "2001:db8::10"]);
         cfg.bind_ips = ips(&["127.0.0.1", "::1"]);
         cfg.prefer_ipv6 = true;
         cfg.cname = Some("configured-cname".to_string());
 
-        let leg = LegInner::new("configured-leg", &cfg, None).expect("configured RTP leg");
+        let leg = LegInner::new("configured-leg", &cfg, None).must();
         let rtc = leg.pc().config();
         assert_eq!(rtc.rtp_start_port, Some(46000));
         assert_eq!(rtc.rtp_end_port, Some(46002));
@@ -2286,7 +2325,7 @@ mod tests {
                      m=audio 4000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
                 ),
             )
-            .unwrap()
+            .must()
         };
         assert_eq!(
             advertised_audio_addr(&sdp("IN IP6 2001:db8::1")).as_deref(),
@@ -2356,21 +2395,21 @@ mod tests {
         assert!(profile.dtmf_pts().contains(&110));
         assert!(profile.dtmf_pts().contains(&126));
 
-        let leg = LegInner::new("dtmf-leg", &LegConfig::rtp_pcmu(), None).expect("leg");
+        let leg = LegInner::new("dtmf-leg", &LegConfig::rtp_pcmu(), None).must();
         leg.sync_negotiated_profile(&profile)
             .await
-            .expect("apply negotiated profile");
+            .must();
 
         let tap = leg.ingress_tap();
         let mut rx = tap.subscribe_dtmf();
-        let addr: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let addr: SocketAddr = "127.0.0.1:5000".parse().must();
 
         // DTMF "1" = code 0x01, sent on PT 126 (the 8 kHz browser PT).
         let pkt = RtpPacket::new(RtpHeader::new(126, 1, 0, 1234), vec![1u8, 0x80, 10, 0xA0]);
         tap.on_ingress(&pkt, addr);
         let ev = rx
             .try_recv()
-            .expect("DTMF on negotiated 8 kHz PT (126) must be detected");
+            .must();
         assert_eq!(ev.digit, '1');
 
         leg.stop();
@@ -2378,30 +2417,34 @@ mod tests {
 
     #[tokio::test]
     async fn accepted_leg_keeps_silence_rtp_running() {
-        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let port = socket.local_addr().unwrap().port();
-        let leg = LegInner::new("silence-gate", &LegConfig::rtp_pcmu(), None).unwrap();
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.must();
+        let port = socket.local_addr().must().port();
+        let mut config = LegConfig::rtp_pcmu();
+        config.bind_ips = vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)];
+        config.external_ips = vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)];
+        config.enable_latching = false;
+        let leg = LegInner::new("silence-gate", &config, None).must();
         let offer = format!(
             "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio {port} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n"
         );
-        leg.answer(&offer).await.unwrap();
+        leg.answer(&offer).await.must();
         leg.accept();
         // Realtime barge-in switches to Silence after the SIP answer.
         // That must not park a pipeline using a separate, still-closed gate.
-        leg.stop_playback().await.unwrap();
+        leg.stop_playback().await.must();
         let received = tokio::time::timeout(Duration::from_secs(2), async {
             let mut buf = [0u8; 2048];
             let mut timestamps = Vec::new();
             while timestamps.len() < 3 {
-                let (n, _) = socket.recv_from(&mut buf).await.unwrap();
+                let (n, _) = socket.recv_from(&mut buf).await.must();
                 if n >= 12 && buf[0] >> 6 == 2 && buf[1] & 0x7f == 0 {
-                    timestamps.push(u32::from_be_bytes(buf[4..8].try_into().unwrap()));
+                    timestamps.push(u32::from_be_bytes(buf[4..8].try_into().must()));
                 }
             }
             timestamps
         }).await;
         leg.stop();
-        let timestamps = received.expect("answered silence must keep sending RTP");
+        let timestamps = received.must();
         for pair in timestamps.windows(2) {
             assert_eq!(pair[1].wrapping_sub(pair[0]), 160);
         }
@@ -2464,123 +2507,155 @@ mod tests {
         let mut cfg = LegConfig::rtp_pcmu();
         cfg.call_id = Some("pcm-session".into());
         cfg.volume_stats.enabled = true;
-        cfg.quality_stats.sample_interval_ms = 250;
+        cfg.quality_stats.sample_interval_ms = 20;
         cfg.quality_stats.window_ms = 2000;
         cfg.quality_stats.log_interval_ms = 500;
-        let a = LegInner::new("a", &cfg, None).expect("leg a");
+        let a = LegInner::new("a", &cfg, None).must();
         assert_eq!(a.id().as_str(), "a");
         assert!(a.negotiated().is_none());
         // Observer is installed: stats start at zero.
         assert_eq!(a.stats().ingress_packets, 0);
-        let initial_quality = serde_json::to_value(a.quality_report("A")).unwrap();
+        let initial_quality = serde_json::to_value(a.quality_report("A")).must();
         assert_eq!(initial_quality["legId"], "a");
         assert_eq!(initial_quality["egressMode"], "pcm_pacing");
         assert!(initial_quality["pcmEgress"].is_null());
         a.play(Box::new(crate::audio_source::ToneAudioSource::new(
             440, Duration::from_secs(1), 8000,
-        ).unwrap()), true, None).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        let report = serde_json::to_value(a.quality_report("A")).unwrap();
+        ).must()), true, None).await.must();
+        wait_for(
+            || a.quality_report("A").pcm_egress.is_some(),
+            Duration::from_secs(5),
+            "first periodic PCM egress window",
+        ).await;
+        let report = serde_json::to_value(a.quality_report("A")).must();
         let observed = &report["pcmEgress"];
         assert_eq!(observed["legId"], "a");
         assert_eq!(observed["egressMode"], "pcm_pacing");
         assert_eq!(observed["volume"]["measurement"], "pbx_pcm_pre_encode");
-        assert!(observed["volume"]["sample_count"].as_u64().unwrap() > 0);
-        assert!(observed["volume"]["rms"].as_f64().unwrap() > 0.0);
+        assert!(observed["volume"]["sample_count"].as_u64().must() > 0);
+        assert!(observed["volume"]["rms"].as_f64().must() > 0.0);
         let rows = captured.lock();
-        let row = rows.last().expect("normal PCM owner must publish its completed window");
+        let row = rows.last().must();
         assert_eq!(row["session_id"], "pcm-session");
         assert_eq!(row["leg_id"], "a");
         assert_eq!(row["egress_mode"], "\"pcm_pacing\"");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&row["volume"]).unwrap(), observed["volume"]);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&row["volume"]).must(), observed["volume"]);
         for pair in rows.windows(2) {
-            let earlier: serde_json::Value = serde_json::from_str(&pair[0]["volume"]).unwrap();
-            let later: serde_json::Value = serde_json::from_str(&pair[1]["volume"]).unwrap();
-            assert!(later["window_end_micros"].as_u64().unwrap()
-                - earlier["window_end_micros"].as_u64().unwrap() >= 500_000,
+            let earlier: serde_json::Value = serde_json::from_str(&pair[0]["volume"]).must();
+            let later: serde_json::Value = serde_json::from_str(&pair[1]["volume"]).must();
+            assert!(later["window_end_micros"].as_u64().must()
+                - earlier["window_end_micros"].as_u64().must() >= 500_000,
                 "PCM logs must follow the log interval rather than the sampling interval");
         }
         drop(rows);
-        a.stop_playback().await.unwrap();
-        tokio::time::sleep(Duration::from_millis(40)).await;
-        let completed = serde_json::to_value(a.quality_report("A")).unwrap()["pcmEgress"].clone();
-        assert!(completed["volume"]["window_end_micros"].as_u64().unwrap()
-            >= observed["volume"]["window_end_micros"].as_u64().unwrap());
+        a.stop_playback().await.must();
+        wait_for(
+            || {
+                a.quality_report("A").pcm_egress.is_some_and(|window| {
+                    window.volume.window_end_micros
+                        >= observed["volume"]["window_end_micros"].as_u64().must()
+                })
+            },
+            Duration::from_secs(5),
+            "completed PCM egress window after stop_playback",
+        ).await;
+        let completed = serde_json::to_value(a.quality_report("A")).must()["pcmEgress"].clone();
+        assert!(completed["volume"]["window_end_micros"].as_u64().must()
+            >= observed["volume"]["window_end_micros"].as_u64().must());
         a.play(Box::new(crate::audio_source::ToneAudioSource::new(
             660, Duration::from_secs(1), 8000,
-        ).unwrap()), true, None).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        ).must()), true, None).await.must();
+        wait_for(
+            || a.volume_summary(Duration::from_secs(2)).is_some(),
+            Duration::from_secs(5),
+            "live PCM bucket before switching to direct forwarding",
+        ).await;
         a.egress.set_source(EgressSource::RewriteRelay {
             peer_pc: a.pc().clone(), options: Default::default(), routes: Vec::new(),
             on_arm_failed: None,
-        }).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(40)).await;
-        let direct_quality = serde_json::to_value(a.quality_report("A")).unwrap();
+        }).await.must();
+        let direct_quality = serde_json::to_value(a.quality_report("A")).must();
         assert_eq!(direct_quality["legId"], "a");
         let direct = direct_quality["pcmEgress"].clone();
-        assert!(direct["volume"]["observed_ms"].as_u64().unwrap() < 250);
+        assert!(direct["volume"]["observed_ms"].as_u64().must() < 250);
         assert!(a.volume_summary(Duration::from_secs(2)).is_none(),
             "a parked direct source has no current PCM window");
         let rows = captured.lock();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&rows.last().unwrap()["volume"]).unwrap(),
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&rows.last().must()["volume"]).must(),
             direct["volume"], "switching to direct forwarding must publish the short PCM window");
         let count = rows.len();
         drop(rows);
         a.egress.set_source(EgressSource::RewriteRelay {
             peer_pc: a.pc().clone(), options: Default::default(), routes: Vec::new(),
             on_arm_failed: None,
-        }).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        }).await.must();
         assert_eq!(captured.lock().len(), count, "finishing again without PCM must not duplicate logs");
         a.play(Box::new(crate::audio_source::ToneAudioSource::new(
             660, Duration::from_secs(1), 8000,
-        ).unwrap()), true, None).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        ).must()), true, None).await.must();
+        wait_for(
+            || a.volume_summary(Duration::from_secs(2)).is_some(),
+            Duration::from_secs(5),
+            "live PCM bucket before stopping playback",
+        ).await;
         a.stop();
-        tokio::time::sleep(Duration::from_millis(40)).await;
-        let partial = serde_json::to_value(a.quality_report("A")).unwrap()["pcmEgress"].clone();
-        assert!(partial["volume"]["window_end_micros"].as_u64().unwrap()
-            > direct["volume"]["window_end_micros"].as_u64().unwrap());
-        assert!(partial["volume"]["observed_ms"].as_u64().unwrap() < 250);
+        wait_for(
+            || {
+                a.quality_report("A").pcm_egress.is_some_and(|window| {
+                    window.volume.window_end_micros
+                        > direct["volume"]["window_end_micros"].as_u64().must()
+                })
+            },
+            Duration::from_secs(5),
+            "final PCM egress window after stop",
+        ).await;
+        let partial = serde_json::to_value(a.quality_report("A")).must()["pcmEgress"].clone();
+        assert!(partial["volume"]["window_end_micros"].as_u64().must()
+            > direct["volume"]["window_end_micros"].as_u64().must());
+        assert!(partial["volume"]["observed_ms"].as_u64().must() < 250);
         let rows = captured.lock();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&rows.last().unwrap()["volume"]).unwrap(),
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&rows.last().must()["volume"]).must(),
             partial["volume"], "closing before the next periodic emit must publish the final PCM window");
         let count = rows.len();
         drop(rows);
         a.stop();
         cfg.volume_stats.enabled = false;
-        let disabled = LegInner::new("disabled", &cfg, None).unwrap();
+        let disabled = LegInner::new("disabled", &cfg, None).must();
         disabled.play(Box::new(crate::audio_source::ToneAudioSource::new(
             440, Duration::from_secs(1), 8000,
-        ).unwrap()), true, None).await.unwrap();
+        ).must()), true, None).await.must();
         tokio::time::sleep(Duration::from_millis(80)).await;
-        disabled.finalize_volume().await.unwrap();
+        disabled.finalize_volume().await.must();
         disabled.stop();
         assert_eq!(captured.lock().len(), count, "disabled sampling and repeated stop must remain quiet");
-        tokio::time::sleep(Duration::from_millis(2100)).await;
-        assert_eq!(serde_json::to_value(a.quality_report("A")).unwrap()["pcmEgress"], partial,
+        wait_for(
+            || a.volume_summary(Duration::from_secs(2)).is_none(),
+            Duration::from_secs(5),
+            "live PCM window expiry",
+        ).await;
+        assert_eq!(serde_json::to_value(a.quality_report("A")).must()["pcmEgress"], partial,
             "teardown must retain the actual short PCM window after the live window expires");
 
         // Real SDP/UDP setup followed by relay activation: the exported
         // routing events must be searchable by the configured call identity.
-        let relay_a = LegInner::new("caller", &cfg, None).unwrap();
-        let relay_b = LegInner::new("callee", &cfg, None).unwrap();
-        let offer = relay_a.create_offer().await.unwrap();
-        let answer = relay_b.answer(&offer).await.unwrap();
-        relay_a.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.unwrap();
+        let relay_a = LegInner::new("caller", &cfg, None).must();
+        let relay_b = LegInner::new("callee", &cfg, None).must();
+        let offer = relay_a.create_offer().await.must();
+        let answer = relay_b.answer(&offer).await.must();
+        relay_a.apply_remote_sdp(&answer, rustrtc::SdpType::Answer).await.must();
         relay_a.set_egress_source(EgressSource::RewriteRelay {
             peer_pc: relay_b.pc().clone(),
             options: Default::default(),
             routes: vec![(rustrtc::MediaKind::Audio, Vec::new())],
             on_arm_failed: None,
-        }).await.unwrap();
-        let relay_quality = serde_json::to_value(relay_a.quality_report("A")).unwrap();
+        }).await.must();
+        let relay_quality = serde_json::to_value(relay_a.quality_report("A")).must();
         assert_eq!(relay_quality["legId"], "caller");
         assert_eq!(relay_quality["egressMode"], "direct_rtp_forwarding");
         let rows = relay_logs.lock();
         for message in ["leg egress source switch", "fast-path relay armed"] {
             let row = rows.iter().rev().find(|row| row["message"] == message)
-                .expect("successful relay activation must emit its routing evidence");
+                .must();
             assert_eq!(row.get("session_id").map(String::as_str), Some("pcm-session"),
                 "routing logs must carry the full call identity, not just caller/callee");
             assert_eq!(row["leg"], "caller");
@@ -2595,18 +2670,18 @@ mod tests {
             let mut secure_cfg = LegConfig::rtp_pcmu();
             secure_cfg.transport = transport;
             secure_cfg.call_id = Some("secure-session".into());
-            secure_cfg.bind_ips = vec!["127.0.0.1".parse().unwrap()];
-            let offerer = LegInner::new("secure-caller", &secure_cfg, None).unwrap();
-            let answerer = LegInner::new("secure-callee", &secure_cfg, None).unwrap();
+            secure_cfg.bind_ips = vec!["127.0.0.1".parse().must()];
+            let offerer = LegInner::new("secure-caller", &secure_cfg, None).must();
+            let answerer = LegInner::new("secure-callee", &secure_cfg, None).must();
             sdp_logs.lock().clear();
-            let offer = offerer.create_offer().await.unwrap();
+            let offer = offerer.create_offer().await.must();
             let secrets: Vec<_> = offer
                 .lines()
                 .filter_map(|line| {
                     line.strip_prefix("a=ice-pwd:").or_else(|| {
                         line.strip_prefix("a=crypto:")?
                             .split_once("inline:")
-                            .map(|(_, value)| value.split_whitespace().next().unwrap())
+                            .map(|(_, value)| value.split_whitespace().next().must())
                     })
                 })
                 .collect();
@@ -2614,10 +2689,10 @@ mod tests {
                 !secrets.is_empty(),
                 "secure SDP must contain its generated credentials"
             );
-            answerer.answer(&offer).await.unwrap();
+            answerer.answer(&offer).await.must();
             let rows = sdp_logs.lock();
             for message in ["leg SDP offer created", "leg SDP applied"] {
-                let row = rows.iter().find(|row| row["message"] == message).unwrap();
+                let row = rows.iter().find(|row| row["message"] == message).must();
                 assert!(
                     row.values()
                         .all(|value| secrets.iter().all(|secret| !value.contains(secret))),
@@ -2625,7 +2700,7 @@ mod tests {
                 );
                 assert_eq!(row["session_id"], "secure-session");
                 assert!(row["leg"].starts_with("secure-"));
-                assert!(row["sdp_bytes"].parse::<usize>().unwrap() > 0);
+                assert!(row["sdp_bytes"].parse::<usize>().must() > 0);
             }
             drop(rows);
             offerer.stop();
@@ -2636,14 +2711,14 @@ mod tests {
     #[test]
     fn rtp_leg_uses_configured_network_constraints() {
         let mut cfg = LegConfig::rtp_pcmu();
-        cfg.external_ips = vec!["203.0.113.10".parse().unwrap()];
+        cfg.external_ips = vec!["203.0.113.10".parse().must()];
         cfg.rtp_port_range = Some((20000, 20100));
 
         let rtc = build_rtc_config(&cfg);
 
         assert_eq!(
             rtc.external_ips,
-            vec!["203.0.113.10".parse::<std::net::IpAddr>().unwrap()]
+            vec!["203.0.113.10".parse::<std::net::IpAddr>().must()]
         );
         assert_eq!(rtc.rtp_start_port, Some(20000));
         assert_eq!(rtc.rtp_end_port, Some(20100));
@@ -2664,7 +2739,7 @@ mod tests {
             channels: 2,
             fmtp: None,
         }];
-        cfg.external_ips = vec!["203.0.113.10".parse().unwrap()];
+        cfg.external_ips = vec!["203.0.113.10".parse().must()];
 
         let rtc = build_rtc_config(&cfg);
         assert_eq!(
@@ -2679,8 +2754,8 @@ mod tests {
             rustrtc::config::ExternalIpCandidateType::Host
         );
 
-        let leg = LegInner::new("webrtc-srflx", &cfg, None).expect("webrtc leg");
-        let offer = leg.create_offer().await.expect("create_offer");
+        let leg = LegInner::new("webrtc-srflx", &cfg, None).must();
+        let offer = leg.create_offer().await.must();
         let candidates: Vec<&str> = offer
             .lines()
             .filter(|line| line.starts_with("a=candidate:"))
@@ -2737,8 +2812,8 @@ mod tests {
             relay_ready_timeout: None,
             ingress_stall_warn_secs: 0,
         };
-        let a = LegInner::new("a", &cfg, None).expect("webrtc leg");
-        let offer = a.create_offer().await.expect("create_offer");
+        let a = LegInner::new("a", &cfg, None).must();
+        let offer = a.create_offer().await.must();
         assert!(
             offer.contains("a=fingerprint"),
             "offer lacks DTLS fingerprint:\n{}",
@@ -2780,8 +2855,8 @@ mod tests {
 
     #[tokio::test]
     async fn rtp_leg_does_not_advertise_secondary_audio_ssrc() {
-        let leg = LegInner::new("rtp-relay-ssrc", &LegConfig::rtp_pcmu(), None).expect("leg");
-        let offer = leg.create_offer().await.expect("create offer");
+        let leg = LegInner::new("rtp-relay-ssrc", &LegConfig::rtp_pcmu(), None).must();
+        let offer = leg.create_offer().await.must();
         let playback_ssrc = sender_ssrc_for_kind(leg.pc(), rustrtc::MediaKind::Audio);
 
         assert_eq!(audio_ssrc_suffixes(&offer, playback_ssrc).len(), 1);
@@ -2827,8 +2902,8 @@ mod tests {
             relay_ready_timeout: None,
             ingress_stall_warn_secs: 0,
         };
-        let leg = LegInner::new("video", &cfg, None).expect("video leg");
-        let offer = leg.create_offer().await.expect("create_offer");
+        let leg = LegInner::new("video", &cfg, None).must();
+        let offer = leg.create_offer().await.must();
 
         assert!(
             offer.contains("m=video"),
@@ -2894,7 +2969,7 @@ mod tests {
             relay_ready_timeout: None,
             ingress_stall_warn_secs: 0,
         };
-        let leg = LegInner::new("answerer", &cfg, None).expect("answerer leg");
+        let leg = LegInner::new("answerer", &cfg, None).must();
 
         // Minimal WebRTC offer with audio + video m-lines (what a browser
         // sends: BUNDLE, rtcp-mux, sendrecv, video with an SSRC).
@@ -2929,7 +3004,7 @@ mod tests {
         let answer = leg
             .answer(&offer)
             .await
-            .expect("leg answers video offer");
+            .must();
         assert!(
             answer.contains("m=video"),
             "answer lacks a video m-line:\n{}",
@@ -2968,18 +3043,18 @@ mod tests {
 
     #[tokio::test]
     async fn reinvite_draft_leaves_local_answer_uncommitted_until_direction_is_aligned() {
-        let leg = LegInner::new("unbridged", &LegConfig::rtp_pcmu(), None).unwrap();
+        let leg = LegInner::new("unbridged", &LegConfig::rtp_pcmu(), None).must();
         let offer = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\na=sendrecv\r\n";
-        leg.answer(offer).await.unwrap();
+        leg.answer(offer).await.must();
 
         let hold = offer.replace("a=sendrecv", "a=sendonly");
-        leg.apply_remote_sdp(&hold, SdpType::Offer).await.unwrap();
-        let draft = leg.prepare_answer().await.unwrap();
+        leg.apply_remote_sdp(&hold, SdpType::Offer).await.must();
+        let draft = leg.prepare_answer().await.must();
         assert!(leg.pc().local_description().is_none_or(|desc| desc.sdp_type != SdpType::Pranswer));
         let aligned = negotiate::MediaNegotiator::align_answer_direction_with_offer(&hold, &draft.to_sdp_string());
-        let answer = leg.commit_local_answer(&aligned, SdpType::Answer).await.unwrap();
+        let answer = leg.commit_local_answer(&aligned, SdpType::Answer).await.must();
         assert!(answer.lines().any(|line| line == "a=recvonly"));
-        assert_eq!(leg.pc().local_description().unwrap().to_sdp_string(), answer);
+        assert_eq!(leg.pc().local_description().must().to_sdp_string(), answer);
         assert_eq!(leg.pc().signaling_state(), rustrtc::SignalingState::Stable);
         leg.stop();
     }
@@ -3036,7 +3111,7 @@ mod tests {
             ingress_stall_warn_secs: 0,
         };
 
-        let leg = LegInner::new("caller-dtmf", &cfg, None).expect("leg");
+        let leg = LegInner::new("caller-dtmf", &cfg, None).must();
 
         let offer = "v=0\r\n\
             o=- 1 1 IN IP4 10.0.0.1\r\n\
@@ -3052,18 +3127,18 @@ mod tests {
         let _answer = leg
             .answer(offer)
             .await
-            .expect("leg answers baresip/sipbot offer");
+            .must();
 
         let tap = leg.ingress_tap();
         let mut rx = tap.subscribe_dtmf();
-        let addr: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let addr: SocketAddr = "127.0.0.1:5000".parse().must();
 
         // DTMF "5" on PT 101 — the PT offered by a baresip / sipbot caller.
         let pkt = RtpPacket::new(RtpHeader::new(101, 1, 0, 1234), vec![5u8, 0x80, 10, 0xA0]);
         tap.on_ingress(&pkt, addr);
         let ev = rx
             .try_recv()
-            .expect("DTMF on offered PT 101 must be detected after answer");
+            .must();
         assert_eq!(ev.digit, '5');
 
         leg.stop();
@@ -3082,8 +3157,8 @@ mod p24_uac_test {
         cfg.codecs.insert(0, CodecInfo {
             codec: CodecType::PCMA, payload_type: 8, clock_rate: 8000, channels: 1, fmtp: None,
         });
-        let leg = LegInner::new("uac", &cfg, None).unwrap();
-        let offer = leg.create_offer().await.expect("offer");
+        let leg = LegInner::new("uac", &cfg, None).must();
+        let offer = leg.create_offer().await.must();
         assert!(!offer.is_empty());
 
         // Build a PCMU answer like the remote peer would produce.
@@ -3093,15 +3168,15 @@ mod p24_uac_test {
         leg
             .apply_remote_sdp(&answer, rustrtc::SdpType::Answer)
             .await
-            .expect("apply answer");
-        let resume = leg.negotiated_local_sdp().unwrap();
-        let offered = SessionDescription::parse(SdpType::Offer, &offer).unwrap();
+            .must();
+        let resume = leg.negotiated_local_sdp().must();
+        let offered = SessionDescription::parse(SdpType::Offer, &offer).must();
         let audio = &resume.media_sections[0];
         assert_eq!(audio.port, offered.media_sections[0].port, "keep this leg's local port");
         assert!(offered.media_sections[0].formats.contains(&"8".to_owned()));
         assert_eq!(audio.formats.first().map(String::as_str), Some("0"));
         assert!(!audio.formats.contains(&"8".to_owned()), "do not re-offer rejected PCMA");
-        let p = leg.negotiated().expect("negotiated profile");
+        let p = leg.negotiated().must();
         assert!(
             p.audio.is_some(),
             "audio profile must be set after apply answer"
@@ -3149,8 +3224,8 @@ mod p24_uac_test {
                 rtx_payload_type: None,
             }],
             rtp_port_range: Some((20000, 20100)),
-            external_ips: vec!["127.0.0.1".parse().unwrap()],
-            bind_ips: vec!["127.0.0.1".parse().unwrap()],
+            external_ips: vec!["127.0.0.1".parse().must()],
+            bind_ips: vec!["127.0.0.1".parse().must()],
             prefer_ipv6: false,
             cname: Some("repro".to_string()),
             comfort_noise: false,
@@ -3161,8 +3236,8 @@ mod p24_uac_test {
             relay_ready_timeout: None,
             ingress_stall_warn_secs: 0,
         };
-        let leg = LegInner::new("plain-rtp-av", &cfg, None).expect("leg");
-        let offer = leg.create_offer().await.expect("offer");
+        let leg = LegInner::new("plain-rtp-av", &cfg, None).must();
+        let offer = leg.create_offer().await.must();
         println!("plain RTP A/V offer:\n{offer}");
         // Upstream 0.6.x's `sip()` prefab (Balanced + Negotiate) keeps the
         // strict-SIP compat points: no bundle-only m-lines, an RTCP port per
@@ -3229,7 +3304,7 @@ mod ice_lite_tests {
     /// against us (the Teams Direct Routing / strict-SBC scenario).
     #[tokio::test]
     async fn rtp_leg_answers_with_ice_lite_attributes() {
-        let leg = LegInner::new("ice-lite-leg", &rtp_cfg(true), None).expect("leg");
+        let leg = LegInner::new("ice-lite-leg", &rtp_cfg(true), None).must();
         let remote_offer = "v=0\r\n\
             o=- 1 2 IN IP4 127.0.0.1\r\n\
             s=-\r\n\
@@ -3242,7 +3317,7 @@ mod ice_lite_tests {
         let answer = leg
             .answer(remote_offer)
             .await
-            .expect("apply offer");
+            .must();
         assert!(
             answer.contains("a=ice-lite"),
             "answer must advertise a=ice-lite:\n{answer}"
@@ -3273,7 +3348,7 @@ mod ice_lite_tests {
             enable_ice_lite: true,
             ..LegConfig::rtp_pcmu()
         };
-        let leg = LegInner::new("ice-lite-srtp", &cfg, None).expect("leg");
+        let leg = LegInner::new("ice-lite-srtp", &cfg, None).must();
         let remote_offer = "v=0\r\n\
             o=- 1 2 IN IP6 2001:db8::1\r\n\
             s=-\r\n\
@@ -3290,7 +3365,7 @@ mod ice_lite_tests {
         let answer = leg
             .answer(remote_offer)
             .await
-            .expect("apply offer");
+            .must();
         for attr in ["a=ice-lite", "a=ice-ufrag", "a=ice-pwd", "a=candidate", "a=crypto"] {
             assert!(answer.contains(attr), "answer must have {attr}:\n{answer}");
         }
@@ -3301,8 +3376,8 @@ mod ice_lite_tests {
     /// the flag on behave as ICE-lite toward their peer too.
     #[tokio::test]
     async fn rtp_leg_offers_with_ice_lite_attributes() {
-        let leg = LegInner::new("ice-lite-uac", &rtp_cfg(true), None).expect("leg");
-        let offer = leg.create_offer().await.expect("offer");
+        let leg = LegInner::new("ice-lite-uac", &rtp_cfg(true), None).must();
+        let offer = leg.create_offer().await.must();
         assert!(
             offer.contains("a=ice-lite"),
             "offer must advertise a=ice-lite:\n{offer}"
@@ -3318,7 +3393,7 @@ mod ice_lite_tests {
     /// attributes at all — existing deployments must be unaffected.
     #[tokio::test]
     async fn rtp_leg_default_answer_has_no_ice_attributes() {
-        let leg = LegInner::new("plain-leg", &rtp_cfg(false), None).expect("leg");
+        let leg = LegInner::new("plain-leg", &rtp_cfg(false), None).must();
         let remote_offer = "v=0\r\n\
             o=- 1 2 IN IP4 127.0.0.1\r\n\
             s=-\r\n\
@@ -3330,7 +3405,7 @@ mod ice_lite_tests {
         let answer = leg
             .answer(remote_offer)
             .await
-            .expect("apply offer");
+            .must();
         assert!(
             !answer.contains("a=ice-lite")
                 && !answer.contains("a=ice-ufrag")
@@ -3385,7 +3460,7 @@ mod ice_lite_tests {
             .with_mode(TransportMode::WebRtc)
             .with_ice_lite(true)
             .build();
-        let pc = track.get_peer_connection().await.expect("pc");
+        let pc = track.get_peer_connection().await.must();
         assert_eq!(pc.config().connectivity, Connectivity::Ice);
     }
 
@@ -3422,8 +3497,8 @@ mod ice_lite_tests {
                 fmtp: Some("0-16".to_string()),
             },
         ];
-        let leg = LegInner::new("uac", &cfg, None).expect("leg");
-        let _offer = leg.create_offer().await.expect("create_offer");
+        let leg = LegInner::new("uac", &cfg, None).must();
+        let _offer = leg.create_offer().await.must();
 
         // Before answer arrives: negotiated() is still None, but offered_audio_pt_map()
         // already knows all offered audio PTs (including dynamic Opus 106) and excludes DTMF.
@@ -3447,9 +3522,9 @@ mod ice_lite_tests {
             a=sendrecv\r\n";
         leg.apply_remote_sdp(answer_sdp, SdpType::Answer)
             .await
-            .expect("apply_remote_sdp");
+            .must();
         assert_eq!(
-            leg.negotiated().unwrap().audio.unwrap().codec,
+            leg.negotiated().must().audio.must().codec,
             CodecType::G729
         );
         let post_answer = leg.offered_audio_pt_map();

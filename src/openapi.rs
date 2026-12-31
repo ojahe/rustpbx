@@ -30,6 +30,28 @@ pub async fn openapi_json() -> Response {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
@@ -211,14 +233,14 @@ mod tests {
 
         let handlers_dir = root.join("src/console/handlers");
         let mut files: Vec<PathBuf> = std::fs::read_dir(&handlers_dir)
-            .expect("handlers dir")
+            .must()
             .filter_map(|entry| entry.ok().map(|e| e.path()))
             .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
             .filter(|path| path.file_name().is_some_and(|name| name != "mod.rs"))
             .collect();
         files.sort();
         for file in files {
-            let src = std::fs::read_to_string(&file).expect("read handler source");
+            let src = std::fs::read_to_string(&file).must();
             if let Some(body) = extract_fn_body(&src, "urls") {
                 add_scan("/console", &body);
             }
@@ -227,12 +249,12 @@ mod tests {
             }
         }
 
-        let api_mod = std::fs::read_to_string(root.join("src/api/mod.rs")).expect("api/mod.rs");
+        let api_mod = std::fs::read_to_string(root.join("src/api/mod.rs")).must();
         if let Some(body) = extract_fn_body(&api_mod, "router") {
             add_scan("/api", &body);
         }
         let control =
-            std::fs::read_to_string(root.join("src/api/control.rs")).expect("api/control.rs");
+            std::fs::read_to_string(root.join("src/api/control.rs")).must();
         if let Some(body) = extract_fn_body(&control, "routes") {
             add_scan("/api", &body);
         }
@@ -240,17 +262,17 @@ mod tests {
         let campaign_routes = std::fs::read_to_string(
             root.join("crates/rustpbx-campaign/src/routes.rs"),
         )
-        .expect("campaign routes.rs");
+        .must();
         add_scan("/campaign/v1", &campaign_routes);
         let campaign_admin =
             std::fs::read_to_string(root.join("crates/rustpbx-campaign/src/admin.rs"))
-                .expect("campaign admin.rs");
+                .must();
         if let Some(body) = extract_fn_body(&campaign_admin, "routes") {
             add_scan("/campaign/v1", &body);
         }
         let campaign_mcp =
             std::fs::read_to_string(root.join("crates/rustpbx-campaign/src/mcp.rs"))
-                .expect("campaign mcp.rs");
+                .must();
         if let Some(body) = extract_fn_body(&campaign_mcp, "routes") {
             add_scan("/campaign/v1", &body);
         }
@@ -274,10 +296,10 @@ mod tests {
         assert_eq!(doc["info"]["title"], "RustPBX API");
         assert!(doc["components"]["securitySchemes"]["bearerAuth"].is_object());
         assert!(doc["components"]["securitySchemes"]["sessionCookie"].is_object());
-        let paths = doc["paths"].as_object().expect("paths object");
+        let paths = doc["paths"].as_object().must();
         assert!(paths.len() >= 200, "expected full API surface, got {}", paths.len());
         for (path, item) in paths {
-            let ops = item.as_object().expect("path item");
+            let ops = item.as_object().must();
             assert!(!ops.is_empty(), "path {path} has no operations");
             for (method, op) in ops {
                 assert!(
@@ -313,7 +335,7 @@ mod tests {
     #[test]
     fn openapi_document_covers_all_registered_routes() {
         let doc = openapi_document();
-        let paths = doc["paths"].as_object().expect("paths object");
+        let paths = doc["paths"].as_object().must();
         let mut documented = BTreeSet::new();
         for (path, item) in paths {
             if let Some(ops) = item.as_object() {

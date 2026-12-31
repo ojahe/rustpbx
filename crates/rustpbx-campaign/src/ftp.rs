@@ -220,18 +220,41 @@ async fn fetch_inner(url: FtpUrl) -> ApiResult<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
+
     use super::*;
 
     #[test]
     fn parses_ftp_urls_with_credentials_and_defaults() {
-        let parsed = parse_ftp_url("ftp://user:p%20w@example.com:2121/lists/a%20b.csv").unwrap();
+        let parsed = parse_ftp_url("ftp://user:p%20w@example.com:2121/lists/a%20b.csv").must();
         assert_eq!(parsed.host, "example.com");
         assert_eq!(parsed.port, 2121);
         assert_eq!(parsed.user, "user");
         assert_eq!(parsed.password, "p w");
         assert_eq!(parsed.path, "/lists/a b.csv");
 
-        let anonymous = parse_ftp_url("ftp://ftp.example.com").unwrap();
+        let anonymous = parse_ftp_url("ftp://ftp.example.com").must();
         assert_eq!(anonymous.port, 21);
         assert_eq!(anonymous.user, "anonymous");
         assert_eq!(anonymous.path, "/");
@@ -241,7 +264,7 @@ mod tests {
 
     #[test]
     fn parses_pasv_response() {
-        let (host, port) = parse_pasv("227 Entering Passive Mode (127,0,0,1,195,80).").unwrap();
+        let (host, port) = parse_pasv("227 Entering Passive Mode (127,0,0,1,195,80).").must();
         assert_eq!(host, "127.0.0.1");
         assert_eq!(port, 195 * 256 + 80);
         assert!(parse_pasv("227 bad").is_err());

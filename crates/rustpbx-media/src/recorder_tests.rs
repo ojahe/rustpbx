@@ -1,5 +1,26 @@
 #[cfg(test)]
 mod recorder_advanced_tests {
+    trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
     use super::super::negotiate::{NegotiatedCodec, NegotiatedLegProfile};
     use super::super::recorder::{DtmfGenerator, Leg, Recorder};
     use audio_codec::CodecType;
@@ -98,7 +119,7 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_wav_header_pcmu() {
         let temp_path = std::env::temp_dir().join("test_wav_header_pcmu.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
         // Create recorder with PCMU
         let recorder = Recorder::new(path_str, CodecType::PCMU).await;
@@ -108,7 +129,7 @@ mod recorder_advanced_tests {
         assert!(temp_path.exists(), "WAV file should be created");
 
         // Read first 44 bytes (WAV header)
-        let file_content = std::fs::read(&temp_path).unwrap();
+        let file_content = std::fs::read(&temp_path).must();
         assert!(
             file_content.len() >= 44,
             "WAV file should have at least 44 bytes header"
@@ -126,7 +147,7 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_wav_header_pcma() {
         let temp_path = std::env::temp_dir().join("test_wav_header_pcma.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
         let recorder = Recorder::new(path_str, CodecType::PCMA).await;
         assert!(recorder.is_ok(), "Should create PCMA recorder");
@@ -140,7 +161,7 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_wav_header_g722() {
         let temp_path = std::env::temp_dir().join("test_wav_header_g722.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
         let recorder = Recorder::new(path_str, CodecType::G722).await;
         assert!(recorder.is_ok(), "Should create G722 recorder");
@@ -156,9 +177,9 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_dual_leg_recording() {
         let temp_path = std::env::temp_dir().join("test_recorder_dual_leg.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.must();
 
         // Create mock audio frames for both legs
         let frame_a = AudioFrame {
@@ -189,18 +210,18 @@ mod recorder_advanced_tests {
         recorder
             .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame_a), None, None, None, None, 0)
             .await
-            .expect("Should write Leg A sample");
+            .must();
 
         recorder
             .write_sample_with_profile(Leg::B, &MediaSample::Audio(frame_b), None, None, None, None, 0)
             .await
-            .expect("Should write Leg B sample");
+            .must();
 
         // Force flush
-        recorder.finalize().await.expect("Should finalize recorder");
+        recorder.finalize().await.must();
 
         // File should have data
-        let metadata = std::fs::metadata(&temp_path).unwrap();
+        let metadata = std::fs::metadata(&temp_path).must();
         assert!(
             metadata.len() > 44,
             "WAV file should have audio data beyond header"
@@ -213,9 +234,9 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_single_channel_recording() {
         let temp_path = std::env::temp_dir().join("test_recorder_single_channel.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.must();
 
         let frame = AudioFrame {
             data: vec![0xFF; 160].into(),
@@ -232,11 +253,11 @@ mod recorder_advanced_tests {
         recorder
             .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame), None, None, None, None, 0)
             .await
-            .expect("Should write sample");
+            .must();
 
-        recorder.finalize().await.expect("Should finalize recorder");
+        recorder.finalize().await.must();
 
-        let metadata = std::fs::metadata(&temp_path).unwrap();
+        let metadata = std::fs::metadata(&temp_path).must();
         assert!(metadata.len() > 44, "WAV file should have audio data");
 
         // Cleanup
@@ -248,9 +269,9 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_dtmf_event_payload() {
         let temp_path = std::env::temp_dir().join("test_recorder_dtmf_event.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.must();
 
         // DTMF payload: digit '5' (code 5), end bit set, duration 800 samples
         let dtmf_payload = vec![
@@ -263,11 +284,11 @@ mod recorder_advanced_tests {
         recorder
             .write_dtmf_payload_at(Leg::A, &dtmf_payload, 0, 8000, None)
             .await
-            .expect("Should write DTMF payload");
+            .must();
 
-        recorder.finalize().await.expect("Should finalize");
+        recorder.finalize().await.must();
 
-        let metadata = std::fs::metadata(&temp_path).unwrap();
+        let metadata = std::fs::metadata(&temp_path).must();
         assert!(metadata.len() > 44, "Should have recorded DTMF tone");
 
         // Cleanup
@@ -282,34 +303,34 @@ mod recorder_advanced_tests {
         let dtmf_payload = [5, 0x80, 0x06, 0x40];
 
         let mut recorder_single =
-            Recorder::new(temp_path_single.to_str().unwrap(), CodecType::PCMU)
+            Recorder::new(temp_path_single.to_str().must(), CodecType::PCMU)
                 .await
-                .unwrap();
+                .must();
         recorder_single
             .write_dtmf_payload_at(Leg::A, &dtmf_payload, 12_345, 8000, None)
             .await
-            .expect("single terminal DTMF should be written");
+            .must();
         recorder_single
             .finalize()
             .await
-            .expect("single finalize should succeed");
+            .must();
 
-        let mut recorder_dup = Recorder::new(temp_path_dup.to_str().unwrap(), CodecType::PCMU)
+        let mut recorder_dup = Recorder::new(temp_path_dup.to_str().must(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         for _ in 0..3 {
             recorder_dup
                 .write_dtmf_payload_at(Leg::A, &dtmf_payload, 12_345, 8000, None)
                 .await
-                .expect("duplicate terminal DTMF packets should be accepted");
+                .must();
         }
         recorder_dup
             .finalize()
             .await
-            .expect("duplicate finalize should succeed");
+            .must();
 
-        let len_single = std::fs::metadata(&temp_path_single).unwrap().len();
-        let len_dup = std::fs::metadata(&temp_path_dup).unwrap().len();
+        let len_single = std::fs::metadata(&temp_path_single).must().len();
+        let len_dup = std::fs::metadata(&temp_path_dup).must().len();
 
         assert_eq!(
             len_dup, len_single,
@@ -323,9 +344,9 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_dtmf_progressive_duration_is_not_appended_repeatedly() {
         let temp_path = std::env::temp_dir().join("test_recorder_dtmf_progressive_duration.wav");
-        let mut recorder = Recorder::new(temp_path.to_str().unwrap(), CodecType::PCMU)
+        let mut recorder = Recorder::new(temp_path.to_str().must(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
         let rtp_timestamp = 12_345;
 
         for duration in [160u16, 320, 480, 640, 800] {
@@ -338,7 +359,7 @@ mod recorder_advanced_tests {
             recorder
                 .write_dtmf_payload_at(Leg::A, &payload, rtp_timestamp, 8000, None)
                 .await
-                .expect("progressive DTMF packet should be accepted");
+                .must();
         }
 
         let terminal_payload = [5, 0x80, 0x03, 0x20];
@@ -346,12 +367,12 @@ mod recorder_advanced_tests {
             recorder
                 .write_dtmf_payload_at(Leg::A, &terminal_payload, rtp_timestamp, 8000, None)
                 .await
-                .expect("repeated terminal DTMF packet should be accepted");
+                .must();
         }
 
-        recorder.finalize().await.expect("finalize should succeed");
+        recorder.finalize().await.must();
 
-        let file_len = std::fs::metadata(&temp_path).unwrap().len();
+        let file_len = std::fs::metadata(&temp_path).must().len();
         assert_eq!(
             file_len,
             44 + 800 * 2,
@@ -366,33 +387,33 @@ mod recorder_advanced_tests {
     async fn test_recorder_dtmf_uses_event_clock_rate() {
         let temp_path_a = std::env::temp_dir().join("test_recorder_dtmf_clock_a.wav");
         let temp_path_b = std::env::temp_dir().join("test_recorder_dtmf_clock_b.wav");
-        let mut recorder_a = Recorder::new(temp_path_a.to_str().unwrap(), CodecType::PCMU)
+        let mut recorder_a = Recorder::new(temp_path_a.to_str().must(), CodecType::PCMU)
             .await
-            .unwrap();
-        let mut recorder_b = Recorder::new(temp_path_b.to_str().unwrap(), CodecType::PCMU)
+            .must();
+        let mut recorder_b = Recorder::new(temp_path_b.to_str().must(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         recorder_a
             .write_dtmf_payload_at(Leg::A, &[5, 0x80, 0x12, 0xC0], 0, 48000, None)
             .await
-            .expect("48k DTMF should be written");
+            .must();
         recorder_b
             .write_dtmf_payload_at(Leg::A, &[5, 0x80, 0x03, 0x20], 0, 8000, None)
             .await
-            .expect("8k DTMF should be written");
+            .must();
 
         recorder_a
             .finalize()
             .await
-            .expect("48k finalize should succeed");
+            .must();
         recorder_b
             .finalize()
             .await
-            .expect("8k finalize should succeed");
+            .must();
 
-        let len_a = std::fs::metadata(&temp_path_a).unwrap().len();
-        let len_b = std::fs::metadata(&temp_path_b).unwrap().len();
+        let len_a = std::fs::metadata(&temp_path_a).must().len();
+        let len_b = std::fs::metadata(&temp_path_b).must().len();
 
         let size_delta = len_a.abs_diff(len_b);
         assert!(
@@ -410,12 +431,12 @@ mod recorder_advanced_tests {
     async fn test_recorder_dtmf_timestamp_uses_event_clock_rate() {
         let temp_path_a = std::env::temp_dir().join("test_recorder_dtmf_ts_a.wav");
         let temp_path_b = std::env::temp_dir().join("test_recorder_dtmf_ts_b.wav");
-        let mut recorder_a = Recorder::new(temp_path_a.to_str().unwrap(), CodecType::PCMU)
+        let mut recorder_a = Recorder::new(temp_path_a.to_str().must(), CodecType::PCMU)
             .await
-            .unwrap();
-        let mut recorder_b = Recorder::new(temp_path_b.to_str().unwrap(), CodecType::PCMU)
+            .must();
+        let mut recorder_b = Recorder::new(temp_path_b.to_str().must(), CodecType::PCMU)
             .await
-            .unwrap();
+            .must();
 
         let frame = AudioFrame {
             data: vec![0xFF; 160].into(),
@@ -432,32 +453,32 @@ mod recorder_advanced_tests {
         recorder_a
             .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame.clone()), None, None, None, None, 0)
             .await
-            .expect("Should write anchor sample");
+            .must();
         recorder_b
             .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame), None, None, None, None, 0)
             .await
-            .expect("Should write anchor sample");
+            .must();
 
         recorder_a
             .write_dtmf_payload_at(Leg::A, &[5, 0x80, 0x12, 0xC0], 4800, 48000, None)
             .await
-            .expect("48k DTMF should be written");
+            .must();
         recorder_b
             .write_dtmf_payload_at(Leg::A, &[5, 0x80, 0x03, 0x20], 800, 8000, None)
             .await
-            .expect("8k DTMF should be written");
+            .must();
 
         recorder_a
             .finalize()
             .await
-            .expect("48k finalize should succeed");
+            .must();
         recorder_b
             .finalize()
             .await
-            .expect("8k finalize should succeed");
+            .must();
 
-        let len_a = std::fs::metadata(&temp_path_a).unwrap().len();
-        let len_b = std::fs::metadata(&temp_path_b).unwrap().len();
+        let len_a = std::fs::metadata(&temp_path_a).must().len();
+        let len_b = std::fs::metadata(&temp_path_b).must().len();
 
         let size_delta = len_a.abs_diff(len_b);
         assert!(
@@ -473,9 +494,9 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_dtmf_all_digits() {
         let temp_path = std::env::temp_dir().join("test_recorder_dtmf_all.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.must();
 
         // Test digits 0-9
         for digit in 0u8..=9u8 {
@@ -491,16 +512,16 @@ mod recorder_advanced_tests {
         recorder
             .write_dtmf_payload_at(Leg::A, &payload_star, 0, 8000, None)
             .await
-            .unwrap();
+            .must();
 
         // Test # (code 11)
         let payload_hash = vec![11, 0x80, 0x03, 0x20];
         recorder
             .write_dtmf_payload_at(Leg::A, &payload_hash, 0, 8000, None)
             .await
-            .unwrap();
+            .must();
 
-        recorder.finalize().await.expect("Should finalize");
+        recorder.finalize().await.must();
 
         // Cleanup
         let _ = std::fs::remove_file(&temp_path);
@@ -509,9 +530,9 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_dtmf_invalid_payload() {
         let temp_path = std::env::temp_dir().join("test_dtmf_invalid.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.must();
 
         // Too short payload (should be ignored)
         let short_payload = vec![5, 0x80];
@@ -527,7 +548,7 @@ mod recorder_advanced_tests {
             .await;
         assert!(result.is_ok(), "Invalid digit should be ignored gracefully");
 
-        recorder.finalize().await.expect("Should finalize");
+        recorder.finalize().await.must();
 
         // Cleanup
         let _ = std::fs::remove_file(&temp_path);
@@ -536,18 +557,18 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_empty_finalize() {
         let temp_path = std::env::temp_dir().join("test_empty.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.must();
 
         // Finalize without writing any samples
         recorder
             .finalize()
             .await
-            .expect("Should finalize empty recorder");
+            .must();
 
         // Should still have valid WAV header
-        let metadata = std::fs::metadata(&temp_path).unwrap();
+        let metadata = std::fs::metadata(&temp_path).must();
         assert_eq!(metadata.len(), 44, "Empty WAV should have just the header");
 
         // Cleanup
@@ -557,23 +578,23 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_multiple_finalize() {
         let temp_path = std::env::temp_dir().join("test_multi_finalize.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.must();
 
         // Multiple finalize calls should be safe
         recorder
             .finalize()
             .await
-            .expect("First finalize should succeed");
+            .must();
         recorder
             .finalize()
             .await
-            .expect("Second finalize should succeed");
+            .must();
         recorder
             .finalize()
             .await
-            .expect("Third finalize should succeed");
+            .must();
 
         // Cleanup
         let _ = std::fs::remove_file(&temp_path);
@@ -582,7 +603,7 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_high_sample_rate() {
         let temp_path = std::env::temp_dir().join("test_high_rate.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
         // Test with 48kHz (Opus sample rate)
         let recorder = Recorder::new(path_str, CodecType::PCMU).await;
@@ -594,10 +615,10 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_transcoding() {
         let temp_path = std::env::temp_dir().join("test_transcoding.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
         // Recorder output is PCMU
-        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.must();
 
         // Input is PCMA (payload type 8)
         let frame = AudioFrame {
@@ -615,11 +636,11 @@ mod recorder_advanced_tests {
         recorder
             .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame), None, None, None, None, 0)
             .await
-            .expect("Should write PCMA sample to PCMU recorder");
+            .must();
 
-        recorder.finalize().await.expect("Should finalize");
+        recorder.finalize().await.must();
 
-        let metadata = std::fs::metadata(&temp_path).unwrap();
+        let metadata = std::fs::metadata(&temp_path).must();
         assert!(metadata.len() > 44, "WAV file should have audio data");
 
         let _ = std::fs::remove_file(&temp_path);
@@ -628,9 +649,9 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_alignment_with_gaps() {
         let temp_path = std::env::temp_dir().join("test_alignment.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.must();
 
         // Leg A starts at 0
         let frame_a = AudioFrame {
@@ -661,16 +682,16 @@ mod recorder_advanced_tests {
         recorder
             .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame_a), None, None, None, None, 0)
             .await
-            .unwrap();
+            .must();
 
         recorder
             .write_sample_with_profile(Leg::B, &MediaSample::Audio(frame_b), None, None, None, None, 0)
             .await
-            .unwrap();
+            .must();
 
-        recorder.finalize().await.unwrap();
+        recorder.finalize().await.must();
 
-        let metadata = std::fs::metadata(&temp_path).unwrap();
+        let metadata = std::fs::metadata(&temp_path).must();
         assert!(metadata.len() > 44);
 
         let _ = std::fs::remove_file(&temp_path);
@@ -680,9 +701,9 @@ mod recorder_advanced_tests {
     #[ignore = "uses RTP-timestamp positioning, replaced by wall-clock"]
     async fn test_recorder_nominal_pcmu_packet_size_matches_rtp_duration() {
         let temp_path = std::env::temp_dir().join("test_nominal_pcmu_duration.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.must();
 
         for i in 0..50u32 {
             let frame = AudioFrame {
@@ -700,12 +721,12 @@ mod recorder_advanced_tests {
             recorder
                 .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame), None, None, None, None, 0)
                 .await
-                .unwrap();
+                .must();
         }
 
-        recorder.finalize().await.unwrap();
+        recorder.finalize().await.must();
 
-        let metadata = std::fs::metadata(&temp_path).unwrap();
+        let metadata = std::fs::metadata(&temp_path).must();
         assert_eq!(
             metadata.len(),
             16_044,
@@ -719,9 +740,9 @@ mod recorder_advanced_tests {
     #[ignore = "uses RTP-timestamp positioning, replaced by wall-clock"]
     async fn repro_recorder_inflates_duration_when_frame_bytes_exceed_rtp_span() {
         let temp_path = std::env::temp_dir().join("test_recorder_inflated_duration.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::PCMA).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMA).await.must();
 
         for i in 0..50u32 {
             let frame = AudioFrame {
@@ -739,12 +760,12 @@ mod recorder_advanced_tests {
             recorder
                 .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame), None, None, None, None, 0)
                 .await
-                .unwrap();
+                .must();
         }
 
-        recorder.finalize().await.unwrap();
+        recorder.finalize().await.must();
 
-        let metadata = std::fs::metadata(&temp_path).unwrap();
+        let metadata = std::fs::metadata(&temp_path).must();
         assert!(
             metadata.len() > 16_044,
             "Oversized frames still inflate the payload beyond the 1-second baseline"
@@ -760,9 +781,9 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_uses_frame_clock_rate_for_timestamp_alignment() {
         let temp_path = std::env::temp_dir().join("test_recorder_mostly_silence.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::PCMA).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMA).await.must();
         let mut encoder = audio_codec::create_encoder(CodecType::PCMA);
         let silence_byte = encoder.encode(&vec![0i16; 160])[0];
 
@@ -782,12 +803,12 @@ mod recorder_advanced_tests {
             recorder
                 .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame), None, None, None, None, 0)
                 .await
-                .unwrap();
+                .must();
         }
 
-        recorder.finalize().await.unwrap();
+        recorder.finalize().await.must();
 
-        let file = std::fs::read(&temp_path).unwrap();
+        let file = std::fs::read(&temp_path).must();
         let payload = &file[44..];
         let leg_a: Vec<u8> = payload.iter().step_by(2).copied().collect();
         let leg_b: Vec<u8> = payload.iter().skip(1).step_by(2).copied().collect();
@@ -819,9 +840,9 @@ mod recorder_advanced_tests {
     #[ignore = "uses RTP-timestamp positioning, replaced by wall-clock"]
     async fn test_recorder_prefers_raw_rtp_payload_over_mutated_frame_data() {
         let temp_path = std::env::temp_dir().join("test_recorder_prefers_raw_payload.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::PCMA).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMA).await.must();
 
         for i in 0..50u32 {
             let raw_payload = vec![0xD5; 160];
@@ -842,12 +863,12 @@ mod recorder_advanced_tests {
             recorder
                 .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame), None, None, None, None, 0)
                 .await
-                .unwrap();
+                .must();
         }
 
-        recorder.finalize().await.unwrap();
+        recorder.finalize().await.must();
 
-        let metadata = std::fs::metadata(&temp_path).unwrap();
+        let metadata = std::fs::metadata(&temp_path).must();
         assert_eq!(
             metadata.len(),
             16_044,
@@ -861,9 +882,9 @@ mod recorder_advanced_tests {
     #[ignore = "uses RTP-timestamp positioning, replaced by wall-clock"]
     async fn test_recorder_resets_timeline_on_rtp_stream_switch() {
         let temp_path = std::env::temp_dir().join("test_recorder_stream_switch.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::PCMA).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMA).await.must();
 
         for i in 0..50u32 {
             let raw_packet = RtpPacket::new(
@@ -885,7 +906,7 @@ mod recorder_advanced_tests {
             recorder
                 .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame), None, None, None, None, 0)
                 .await
-                .unwrap();
+                .must();
         }
 
         for i in 0..50u32 {
@@ -909,12 +930,12 @@ mod recorder_advanced_tests {
             recorder
                 .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame), None, None, None, None, 0)
                 .await
-                .unwrap();
+                .must();
         }
 
-        recorder.finalize().await.unwrap();
+        recorder.finalize().await.must();
 
-        let metadata = std::fs::metadata(&temp_path).unwrap();
+        let metadata = std::fs::metadata(&temp_path).must();
         assert_eq!(
             metadata.len(),
             32_044,
@@ -928,9 +949,9 @@ mod recorder_advanced_tests {
     #[ignore = "uses RTP-timestamp positioning, replaced by wall-clock"]
     async fn test_recorder_handles_183_early_media_then_200_ok_stream_switch() {
         let temp_path = std::env::temp_dir().join("test_recorder_183_200_stream_switch.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::PCMA).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMA).await.must();
 
         // Phase 1: 183 early media arrives on the first RTP stream.
         for i in 0..100u32 {
@@ -954,7 +975,7 @@ mod recorder_advanced_tests {
             recorder
                 .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame), None, None, None, None, 0)
                 .await
-                .unwrap();
+                .must();
         }
 
         // Phase 2: 200 OK lands, media is re-synced, and RTP continues on a new stream
@@ -980,12 +1001,12 @@ mod recorder_advanced_tests {
             recorder
                 .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame), None, None, None, None, 0)
                 .await
-                .unwrap();
+                .must();
         }
 
-        recorder.finalize().await.unwrap();
+        recorder.finalize().await.must();
 
-        let metadata = std::fs::metadata(&temp_path).unwrap();
+        let metadata = std::fs::metadata(&temp_path).must();
         assert_eq!(
             metadata.len(),
             64_044,
@@ -998,9 +1019,9 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_recorder_g729_stereo() {
         let temp_path = std::env::temp_dir().join("test_g729_stereo.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::G729).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::G729).await.must();
         assert_eq!(
             recorder.codec,
             CodecType::PCMU,
@@ -1034,17 +1055,17 @@ mod recorder_advanced_tests {
         recorder
             .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame_a), None, None, None, None, 0)
             .await
-            .unwrap();
+            .must();
         recorder
             .write_sample_with_profile(Leg::B, &MediaSample::Audio(frame_b), None, None, None, None, 0)
             .await
-            .unwrap();
+            .must();
 
-        recorder.finalize().await.unwrap();
+        recorder.finalize().await.must();
 
-        let metadata = std::fs::metadata(&temp_path).unwrap();
+        let metadata = std::fs::metadata(&temp_path).must();
         assert!(metadata.len() > 44);
-        let bytes = std::fs::read(&temp_path).unwrap();
+        let bytes = std::fs::read(&temp_path).must();
         assert_eq!(&bytes[0..4], b"RIFF");
         assert_eq!(&bytes[8..12], b"WAVE");
         assert_eq!(
@@ -1063,7 +1084,7 @@ mod recorder_advanced_tests {
         let recorder = Recorder::new(temp_path, CodecType::Opus).await;
         assert!(recorder.is_ok());
 
-        let mut rec = recorder.unwrap();
+        let mut rec = recorder.must();
         assert_eq!(
             rec.codec,
             CodecType::PCMU,
@@ -1081,7 +1102,7 @@ mod recorder_advanced_tests {
         use bytes::Bytes;
 
         let temp_path = "/tmp/test_dynamic_opus_pt.wav";
-        let mut recorder = Recorder::new(temp_path, CodecType::PCMU).await.unwrap();
+        let mut recorder = Recorder::new(temp_path, CodecType::PCMU).await.must();
         let mut encoder = create_encoder(CodecType::Opus);
         let pcm_samples = vec![100i16; 960 * 2];
         let encoded = encoder.encode(&pcm_samples);
@@ -1101,10 +1122,10 @@ mod recorder_advanced_tests {
         recorder
             .write_sample_with_profile(Leg::A, &frame, None, None, Some(CodecType::Opus), None, 0)
             .await
-            .expect("Should write Opus sample with dynamic payload type");
-        recorder.finalize().await.expect("Should finalize recorder");
+            .must();
+        recorder.finalize().await.must();
 
-        let metadata = std::fs::metadata(temp_path).unwrap();
+        let metadata = std::fs::metadata(temp_path).must();
         assert!(metadata.len() > 44, "WAV file should have audio data");
 
         let _ = std::fs::remove_file(temp_path);
@@ -1117,7 +1138,7 @@ mod recorder_advanced_tests {
         use bytes::Bytes;
 
         let temp_path = "/tmp/test_dynamic_opus_pt_stored.wav";
-        let mut recorder = Recorder::new(temp_path, CodecType::PCMU).await.unwrap();
+        let mut recorder = Recorder::new(temp_path, CodecType::PCMU).await.must();
         recorder.set_profile(NegotiatedLegProfile {
             audio: Some(NegotiatedCodec {
                 codec: CodecType::Opus,
@@ -1157,10 +1178,10 @@ mod recorder_advanced_tests {
         recorder
             .write_sample_with_profile(Leg::A, &frame, None, None, None, None, 0)
             .await
-            .expect("Should write Opus sample using stored leg payload mapping");
-        recorder.finalize().await.expect("Should finalize recorder");
+            .must();
+        recorder.finalize().await.must();
 
-        let metadata = std::fs::metadata(temp_path).unwrap();
+        let metadata = std::fs::metadata(temp_path).must();
         assert!(metadata.len() > 44, "WAV file should have audio data");
 
         let _ = std::fs::remove_file(temp_path);
@@ -1179,7 +1200,7 @@ mod recorder_advanced_tests {
         for (codec, path) in codecs {
             let recorder = Recorder::new(path, codec).await;
             assert!(recorder.is_ok(), "Recorder should support {:?}", codec);
-            recorder.unwrap().finalize().await.ok();
+            recorder.must().finalize().await.ok();
             let _ = std::fs::remove_file(path);
         }
     }
@@ -1191,7 +1212,7 @@ mod recorder_advanced_tests {
         use bytes::Bytes;
 
         let temp_path = "/tmp/test_dual_leg_stereo.wav";
-        let mut recorder = Recorder::new(temp_path, CodecType::PCMU).await.unwrap();
+        let mut recorder = Recorder::new(temp_path, CodecType::PCMU).await.must();
 
         // Generate test audio for both legs
         let mut encoder = create_encoder(CodecType::PCMU);
@@ -1240,7 +1261,7 @@ mod recorder_advanced_tests {
         recorder.finalize().await.ok();
 
         // Verify file exists and has content
-        let metadata = std::fs::metadata(temp_path).unwrap();
+        let metadata = std::fs::metadata(temp_path).must();
         assert!(
             metadata.len() > 44,
             "WAV file should have more than just header"
@@ -1255,7 +1276,7 @@ mod recorder_advanced_tests {
         use bytes::Bytes;
 
         let temp_path = "/tmp/test_dtmf_recording.wav";
-        let mut recorder = Recorder::new(temp_path, CodecType::PCMU).await.unwrap();
+        let mut recorder = Recorder::new(temp_path, CodecType::PCMU).await.must();
 
         // Create DTMF payload (RFC 4733)
         // Format: [digit, flags, duration_high, duration_low]
@@ -1396,7 +1417,7 @@ mod recorder_advanced_tests {
             recorder
                 .write_sample_with_profile(leg, &frame, None, None, None, None, 0)
                 .await
-                .expect("write_sample for telephone-event should succeed");
+                .must();
         }
     }
 
@@ -1451,8 +1472,8 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_telephone_event_recorded_as_dtmf_audio_digit5() {
         let temp_path = std::env::temp_dir().join("test_te_renders_dtmf_5.wav");
-        let path_str = temp_path.to_str().unwrap();
-        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.unwrap();
+        let path_str = temp_path.to_str().must();
+        let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.must();
 
         // Production-realistic: the leg profile carries the negotiated audio
         // payload type (PCMU=0) and the telephone-event payload type (101).
@@ -1490,13 +1511,13 @@ mod recorder_advanced_tests {
         recorder
             .write_sample_with_profile(Leg::A, &anchor, None, None, None, None, 0)
             .await
-            .expect("anchor write");
+            .must();
 
         // Digit '5' = row 770Hz / col 1336Hz, 200ms (1600 samples @ 8kHz),
         // delivered as a realistic begin/continue/end RFC 4733 burst.
         feed_telephone_event_digit(&mut recorder, Leg::A, 5, 160, 1600, 101).await;
 
-        recorder.finalize().await.expect("finalize");
+        recorder.finalize().await.must();
 
         // Left channel (leg A): skip the 160-sample silence anchor, the rest is
         // the rendered tone.
@@ -1527,8 +1548,8 @@ mod recorder_advanced_tests {
             (9u8, 852.0, 1477.0, "9"),
         ] {
             let temp_path = std::env::temp_dir().join(format!("test_te_renders_{name}.wav"));
-            let path_str = temp_path.to_str().unwrap();
-            let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.unwrap();
+            let path_str = temp_path.to_str().must();
+            let mut recorder = Recorder::new(path_str, CodecType::PCMU).await.must();
             recorder.set_profile(NegotiatedLegProfile {
                 audio: Some(NegotiatedCodec {
                     codec: CodecType::PCMU,
@@ -1547,7 +1568,7 @@ mod recorder_advanced_tests {
                 ..Default::default()
             });
             feed_telephone_event_digit(&mut recorder, Leg::A, digit_code, 0, 1600, 101).await;
-            recorder.finalize().await.expect("finalize");
+            recorder.finalize().await.must();
 
             let pcm = read_pcmu_wav_channel(path_str, 0);
             assert!(pcm.len() > 800, "recording for digit {name} too short");
@@ -1565,11 +1586,11 @@ mod recorder_advanced_tests {
     #[tokio::test]
     async fn test_mono_caller_only_recording_keeps_full_amplitude() {
         let temp_path = std::env::temp_dir().join("test_mono_caller_only.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
         let mut recorder = Recorder::new_with_channels(&crate::recorder::RecorderOption::new(path_str.to_string()), CodecType::PCMU, 1, true)
             .await
-            .unwrap();
+            .must();
         let profile = NegotiatedLegProfile {
             audio: Some(NegotiatedCodec {
                 codec: CodecType::PCMU,
@@ -1600,7 +1621,7 @@ mod recorder_advanced_tests {
         recorder
             .write_sample_with_profile(Leg::A, &MediaSample::Audio(frame_a), None, None, None, None, 0)
             .await
-            .expect("write leg A");
+            .must();
 
         // Leg B: silence (the voicemail egress leg).
         let mut enc_b = audio_codec::create_encoder(CodecType::PCMU);
@@ -1620,12 +1641,12 @@ mod recorder_advanced_tests {
         recorder
             .write_sample_with_profile(Leg::B, &MediaSample::Audio(frame_b), None, None, None, None, 0)
             .await
-            .expect("write leg B");
+            .must();
 
-        recorder.finalize().await.expect("finalize");
+        recorder.finalize().await.must();
 
         // Header must declare a single (mono) channel.
-        let bytes = std::fs::read(&temp_path).unwrap();
+        let bytes = std::fs::read(&temp_path).must();
         assert_eq!(&bytes[0..4], b"RIFF", "RIFF signature");
         let channels = u16::from_le_bytes([bytes[22], bytes[23]]);
         assert_eq!(channels, 1, "caller-only recording must be single-channel");
@@ -1646,11 +1667,11 @@ mod recorder_advanced_tests {
 
     #[tokio::test]
     async fn test_recorder_pt13_cn_and_4b_opus_never_spoof_dtmf_or_leak_plc() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let temp_path = dir.path().join("test_pt13_opus_dtx.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::Opus).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::Opus).await.must();
         recorder.set_profile(NegotiatedLegProfile {
             audio: Some(NegotiatedCodec {
                 codec: CodecType::Opus,
@@ -1693,7 +1714,7 @@ mod recorder_advanced_tests {
         recorder
             .write_sample_with_profile(Leg::A, &mk_frame(111, 1, 0, speech), None, None, None, None, 0)
             .await
-            .unwrap();
+            .must();
         // Opus DTX markers at t=20ms, 40ms, 60ms (must NOT inject opus-rs PLC noise).
         for (idx, marker) in [(2u16, vec![0xF8]), (3, vec![0xFA, 0]), (4, vec![0xFB, 2])] {
             recorder
@@ -1707,7 +1728,7 @@ mod recorder_advanced_tests {
                     0,
                 )
                 .await
-                .unwrap();
+                .must();
         }
         // 4-byte RFC 3389 PT 13 CN whose first byte matches digit '5' (previously spoofed DTMF).
         recorder
@@ -1721,7 +1742,7 @@ mod recorder_advanced_tests {
                 0,
             )
             .await
-            .unwrap();
+            .must();
         // 4-byte payload on the negotiated Opus PT whose first byte is digit '5'
         // (must NOT trigger the 4-byte DTMF fallback).
         recorder
@@ -1735,16 +1756,16 @@ mod recorder_advanced_tests {
                 0,
             )
             .await
-            .unwrap();
+            .must();
         // Tail speech at t=300ms (ts = 14400 @ 48 kHz -> 2400 samples @ 8 kHz) so the
         // intermediate DTX/CN window is flushed into the WAV.
         let tail = opus_enc.encode(&sine_48k);
         recorder
             .write_sample_with_profile(Leg::A, &mk_frame(111, 7, 14_400, tail), None, None, None, None, 0)
             .await
-            .unwrap();
+            .must();
 
-        recorder.finalize().await.unwrap();
+        recorder.finalize().await.must();
 
         let pcm_a = read_pcmu_wav_channel(path_str, 0);
         assert!(pcm_a.len() >= 2560, "expected >= 320 ms WAV, got {} samples", pcm_a.len());
@@ -1756,11 +1777,11 @@ mod recorder_advanced_tests {
 
     #[tokio::test]
     async fn test_recorder_g729_sid_suppresses_cng_and_keeps_speech() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().must();
         let temp_path = dir.path().join("test_g729_dtx.wav");
-        let path_str = temp_path.to_str().unwrap();
+        let path_str = temp_path.to_str().must();
 
-        let mut recorder = Recorder::new(path_str, CodecType::G729).await.unwrap();
+        let mut recorder = Recorder::new(path_str, CodecType::G729).await.must();
         recorder.set_profile(NegotiatedLegProfile {
             audio: Some(NegotiatedCodec {
                 codec: CodecType::G729,
@@ -1819,9 +1840,9 @@ mod recorder_advanced_tests {
             recorder
                 .write_sample_with_profile(Leg::A, &mk_g729(seq, ts, payload), None, None, None, None, 0)
                 .await
-                .unwrap();
+                .must();
         }
-        recorder.finalize().await.unwrap();
+        recorder.finalize().await.must();
 
         let pcm_a = read_pcmu_wav_channel(path_str, 0);
         assert!(pcm_a.len() >= 3200, "terminal DTX SID must preserve 400 ms WAV duration, got {} samples", pcm_a.len());

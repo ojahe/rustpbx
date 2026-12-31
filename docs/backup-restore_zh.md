@@ -36,7 +36,7 @@ pg_restore --no-owner --exit-on-error -h <host> -p <port> -U <user> -d <db_new> 
 
 ## 2. 升级前检查与回滚
 
-1. 新二进制执行 `rustpbx --conf <cfg> --check-config`（校验配置、端口占用与生产加固告警）。
+1. 新二进制执行 `rustpbx --conf <cfg> check-config`（校验配置、端口占用与生产加固告警）。
 2. 确认 `[cipher]`/数据库迁移与密钥引用可解析；先完成一次 §1 的数据库备份。
 3. 保留旧二进制与旧配置一份；回滚时恢复旧二进制、旧配置与升级前备份（若新版本已执行不可逆迁移，
    必须同时回滚数据库到备份）。

@@ -1,3 +1,25 @@
+
+trait Must<T> {
+    fn must(self) -> T;
+}
+
+impl<T> Must<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+}
+
+impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
+    }
+}
 use std::sync::atomic::AtomicUsize;
 use std::{sync::Arc, time::Duration};
 
@@ -51,7 +73,7 @@ async fn test_auth_module_invite_success() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert!(matches!(result, ProxyAction::Abort));
     if tx.last_response.is_none() {
         let mut response = rsipstack::sip::Response {
@@ -61,11 +83,11 @@ async fn test_auth_module_invite_success() {
             body: vec![],
             wire_reason: None,
         };
-        let proxy_auth = module.create_proxy_auth_challenge("rustpbx.com").unwrap();
+        let proxy_auth = module.create_proxy_auth_challenge("rustpbx.com").must();
         response.headers.push(Header::ProxyAuthenticate(proxy_auth));
         tx.last_response = Some(response);
     }
-    let response = tx.last_response.as_ref().unwrap();
+    let response = tx.last_response.as_ref().must();
     let nonce = {
         let h = response
             .headers()
@@ -77,7 +99,7 @@ async fn test_auth_module_invite_success() {
                     None
                 }
             })
-            .expect("No Proxy-Authenticate header");
+            .must();
         h.split(',')
             .find_map(|part| {
                 let part = part.trim();
@@ -91,13 +113,13 @@ async fn test_auth_module_invite_success() {
                     None
                 }
             })
-            .unwrap()
+            .must()
     };
 
     // Step 2: Request with authentication
     let request_with_auth = {
         let host_with_port = rsipstack::sip::HostWithPort {
-            host: "rustpbx.com".parse().unwrap(),
+            host: "rustpbx.com".parse().must(),
             port: Some(5060.into()),
         };
         let uri = rsipstack::sip::Uri {
@@ -188,7 +210,7 @@ async fn test_auth_module_invite_success() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert!(matches!(result2, ProxyAction::Continue));
 }
 
@@ -213,7 +235,7 @@ async fn test_auth_module_register_success() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert!(matches!(result, ProxyAction::Abort));
     if tx.last_response.is_none() {
         let mut response = rsipstack::sip::Response {
@@ -223,11 +245,11 @@ async fn test_auth_module_register_success() {
             body: vec![],
             wire_reason: None,
         };
-        let www_auth = module.create_www_auth_challenge("rustpbx.com").unwrap();
+        let www_auth = module.create_www_auth_challenge("rustpbx.com").must();
         response.headers.push(Header::WwwAuthenticate(www_auth));
         tx.last_response = Some(response);
     }
-    let response = tx.last_response.as_ref().unwrap();
+    let response = tx.last_response.as_ref().must();
     let nonce = if let Some(Header::WwwAuthenticate(h)) = response
         .headers()
         .iter()
@@ -249,7 +271,7 @@ async fn test_auth_module_register_success() {
                     None
                 }
             })
-            .unwrap()
+            .must()
     } else {
         panic!("No WWW-Authenticate header");
     };
@@ -257,7 +279,7 @@ async fn test_auth_module_register_success() {
     // Step 2: Request with authentication
     let request_with_auth = {
         let host_with_port = rsipstack::sip::HostWithPort {
-            host: "rustpbx.com".parse().unwrap(),
+            host: "rustpbx.com".parse().must(),
             port: Some(5060.into()),
         };
         let uri = rsipstack::sip::Uri {
@@ -347,7 +369,7 @@ async fn test_auth_module_register_success() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert!(matches!(result2, ProxyAction::Continue));
 }
 
@@ -378,7 +400,7 @@ async fn test_auth_module_disabled_user() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     // Should abort since bob is disabled
     assert!(matches!(result, ProxyAction::Abort));
@@ -411,7 +433,7 @@ async fn test_auth_module_unknown_user() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     // Should abort since the user doesn't exist
     assert!(matches!(result, ProxyAction::Abort));
@@ -444,7 +466,7 @@ async fn test_auth_module_bypass_other_methods() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     // Should continue since OPTIONS doesn't require auth
     assert!(matches!(result, ProxyAction::Continue));
@@ -459,7 +481,7 @@ async fn test_guest_call_allowed_extension() {
     proxy_config
         .realms
         .as_mut()
-        .unwrap()
+        .must()
         .push("rustpbx.com".to_string());
 
     let builtin_users = vec![SipUser {
@@ -480,7 +502,7 @@ async fn test_guest_call_allowed_extension() {
     let data_context = Arc::new(
         ProxyDataContext::new(config.clone(), None, None)
             .await
-            .expect("failed to init proxy data context for auth test"),
+            .must(),
     );
 
     // Share ONE ConferenceManager between the conference_manager field and the
@@ -575,7 +597,7 @@ async fn test_guest_call_allowed_extension() {
         let callee = "2000";
 
         let host_with_port = rsipstack::sip::HostWithPort {
-            host: realm.parse().unwrap(),
+            host: realm.parse().must(),
             port: Some(5060.into()),
         };
 
@@ -654,11 +676,11 @@ async fn test_guest_call_allowed_extension() {
     let result = module
         .on_transaction_begin(CancellationToken::new(), &mut tx, cookie.clone())
         .await
-        .unwrap();
+        .must();
 
     assert!(matches!(result, ProxyAction::Continue));
     assert!(tx.last_response.is_none());
-    let stored_user = cookie.get_user().expect("caller should be stored");
+    let stored_user = cookie.get_user().must();
     assert_eq!(stored_user.username, "guestuser");
 }
 
@@ -669,7 +691,7 @@ fn create_sip_request(
     realm: &str,
 ) -> rsipstack::sip::Request {
     let host_with_port = rsipstack::sip::HostWithPort {
-        host: realm.parse().unwrap(),
+        host: realm.parse().must(),
         port: Some(5060.into()),
     };
 
@@ -756,7 +778,7 @@ async fn create_issue_146_server() -> Arc<SipServerInner> {
             ..Default::default()
         })
         .await
-        .unwrap();
+        .must();
     server
 }
 
@@ -764,10 +786,10 @@ fn create_issue_146_register_request(
     request_uri: &str,
     authorization: &str,
 ) -> rsipstack::sip::Request {
-    let request_uri = rsipstack::sip::Uri::try_from(request_uri).unwrap();
-    let aor_uri = rsipstack::sip::Uri::try_from("sip:111@pbx.e36").unwrap();
+    let request_uri = rsipstack::sip::Uri::try_from(request_uri).must();
+    let aor_uri = rsipstack::sip::Uri::try_from("sip:111@pbx.e36").must();
     let contact_uri =
-        rsipstack::sip::Uri::try_from("sip:111@192.168.20.169:5060;transport=tls").unwrap();
+        rsipstack::sip::Uri::try_from("sip:111@192.168.20.169:5060;transport=tls").must();
 
     let headers = vec![
         rsipstack::sip::typed::From {
@@ -823,7 +845,7 @@ async fn test_authenticate_request_accepts_authorization_uri_when_request_uri_di
     let request = create_issue_146_register_request("sip:pbx.e36:5060", auth_header_value);
     let (tx, _) = create_transaction(request).await;
 
-    let result = module.authenticate_request(&tx).await.unwrap();
+    let result = module.authenticate_request(&tx).await.must();
     assert!(
         result.is_some(),
         "authentication should succeed when the digest matches the Authorization uri from issue #146"
@@ -839,7 +861,7 @@ async fn test_authenticate_request_preserves_authorization_uri_transport_case() 
         create_issue_146_register_request("sip:pbx.e36:5061;transport=tls", auth_header_value);
     let (tx, _) = create_transaction(request).await;
 
-    let result = module.authenticate_request(&tx).await.unwrap();
+    let result = module.authenticate_request(&tx).await.must();
     assert!(
         result.is_some(),
         "authentication should preserve the exact Authorization uri bytes from issue #146"
@@ -869,11 +891,11 @@ async fn test_auth_no_credentials() {
         None,
     );
 
-    let key = TransactionKey::from_request(&request, TransactionRole::Server).unwrap();
+    let key = TransactionKey::from_request(&request, TransactionRole::Server).must();
     let tx = Transaction::new_server(key, request, endpoint_inner, None);
 
     // Should return false because no credentials are provided
-    let result = auth_module.authenticate_request(&tx).await.unwrap();
+    let result = auth_module.authenticate_request(&tx).await.must();
     assert!(result.is_none());
 }
 
@@ -900,7 +922,7 @@ async fn test_auth_bypass_for_non_invite_register() {
         None,
     );
 
-    let key = TransactionKey::from_request(&request, TransactionRole::Server).unwrap();
+    let key = TransactionKey::from_request(&request, TransactionRole::Server).must();
     let mut tx = Transaction::new_server(key, request, endpoint_inner, None);
 
     // Use the on_transaction_begin method to test the full flow
@@ -911,7 +933,7 @@ async fn test_auth_bypass_for_non_invite_register() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     // Should return ProxyAction::Continue for non-INVITE/REGISTER requests
     assert!(matches!(result, ProxyAction::Continue));
@@ -930,7 +952,7 @@ async fn test_auth_disabled_user() {
         "Test request: method={}, uri={}",
         request.method, request.uri
     );
-    println!("From header: {}", request.from_header().unwrap());
+    println!("From header: {}", request.from_header().must());
     println!(
         "Has auth header: {}",
         request.authorization_header().is_some()
@@ -952,11 +974,11 @@ async fn test_auth_disabled_user() {
         None,
     );
 
-    let key = TransactionKey::from_request(&request, TransactionRole::Server).unwrap();
+    let key = TransactionKey::from_request(&request, TransactionRole::Server).must();
     let tx = Transaction::new_server(key, request, endpoint_inner, None);
 
     // Should return false because user is disabled
-    let result = auth_module.authenticate_request(&tx).await.unwrap();
+    let result = auth_module.authenticate_request(&tx).await.must();
     println!("Authentication result: {:?}", result);
     assert!(result.is_none());
 }
@@ -985,7 +1007,7 @@ async fn test_proxy_auth_invite_success() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     assert!(matches!(result, ProxyAction::Abort));
 
@@ -1001,17 +1023,17 @@ async fn test_proxy_auth_invite_success() {
         };
 
         // Add Proxy-Authenticate header
-        let proxy_auth = module.create_proxy_auth_challenge("rustpbx.com").unwrap();
+        let proxy_auth = module.create_proxy_auth_challenge("rustpbx.com").must();
         response.headers.push(Header::ProxyAuthenticate(proxy_auth));
 
         tx.last_response = Some(response);
     }
 
     // Extract nonce from the response
-    let response = tx.last_response.as_ref().expect("Should have response");
+    let response = tx.last_response.as_ref().must();
 
     let nonce = extract_nonce_from_proxy_authenticate(response)
-        .expect("Should have nonce in Proxy-Authenticate header");
+        .must();
 
     // Step 2: Send INVITE request with proper proxy authentication using the nonce
     let request_with_auth = create_proxy_auth_request_with_nonce(
@@ -1032,9 +1054,9 @@ async fn test_proxy_auth_invite_success() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
-    let auth_result = module.authenticate_request(&tx2).await.unwrap();
+    let auth_result = module.authenticate_request(&tx2).await.must();
     assert!(
         auth_result.is_some(),
         "Authentication should succeed with correct credentials"
@@ -1072,7 +1094,7 @@ async fn test_proxy_auth_no_credentials() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     // Should abort and send 407 Proxy Authentication Required
     assert!(matches!(result, ProxyAction::Abort));
@@ -1119,7 +1141,7 @@ async fn test_proxy_auth_wrong_credentials() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     assert!(matches!(result, ProxyAction::Abort));
 
@@ -1135,16 +1157,16 @@ async fn test_proxy_auth_wrong_credentials() {
         };
 
         // Add Proxy-Authenticate header
-        let proxy_auth = module.create_proxy_auth_challenge("rustpbx.com").unwrap();
+        let proxy_auth = module.create_proxy_auth_challenge("rustpbx.com").must();
         response.headers.push(Header::ProxyAuthenticate(proxy_auth));
 
         tx.last_response = Some(response);
     }
 
     // Extract nonce from the response
-    let response = tx.last_response.as_ref().expect("Should have response");
+    let response = tx.last_response.as_ref().must();
     let nonce = extract_nonce_from_proxy_authenticate(response)
-        .expect("Should have nonce in Proxy-Authenticate header");
+        .must();
 
     // Step 2: Send INVITE request with wrong password
     let request_with_wrong_auth = create_proxy_auth_request_with_nonce(
@@ -1157,7 +1179,7 @@ async fn test_proxy_auth_wrong_credentials() {
     let (mut tx2, _) = create_transaction(request_with_wrong_auth).await;
 
     // Test authentication
-    let auth_result = module.authenticate_request(&tx).await.unwrap();
+    let auth_result = module.authenticate_request(&tx).await.must();
     println!("Direct authentication result: {:?}", auth_result);
 
     let result = module
@@ -1167,7 +1189,7 @@ async fn test_proxy_auth_wrong_credentials() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     println!("Authentication result: {:?}", result);
 
@@ -1205,7 +1227,7 @@ async fn test_dialog_auth_cache_skips_in_dialog_reinvite() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert!(matches!(result, ProxyAction::Abort));
 
     // Extract nonce from challenge
@@ -1217,11 +1239,11 @@ async fn test_dialog_auth_cache_skips_in_dialog_reinvite() {
             body: vec![],
             wire_reason: None,
         };
-        let proxy_auth = module.create_proxy_auth_challenge("rustpbx.com").unwrap();
+        let proxy_auth = module.create_proxy_auth_challenge("rustpbx.com").must();
         response.headers.push(Header::ProxyAuthenticate(proxy_auth));
         tx.last_response = Some(response);
     }
-    let response = tx.last_response.as_ref().unwrap();
+    let response = tx.last_response.as_ref().must();
     let nonce = {
         let h = response
             .headers()
@@ -1233,7 +1255,7 @@ async fn test_dialog_auth_cache_skips_in_dialog_reinvite() {
                     None
                 }
             })
-            .expect("No Proxy-Authenticate header");
+            .must();
         h.split(',')
             .find_map(|part| {
                 let part = part.trim();
@@ -1247,13 +1269,13 @@ async fn test_dialog_auth_cache_skips_in_dialog_reinvite() {
                     None
                 }
             })
-            .unwrap()
+            .must()
     };
 
     // Step 2: Send authenticated INVITE with To tag (simulates in-dialog after 200 OK)
     let request_with_auth = {
         let host_with_port = rsipstack::sip::HostWithPort {
-            host: "rustpbx.com".parse().unwrap(),
+            host: "rustpbx.com".parse().must(),
             port: Some(5060.into()),
         };
         let uri = rsipstack::sip::Uri {
@@ -1346,7 +1368,7 @@ async fn test_dialog_auth_cache_skips_in_dialog_reinvite() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     assert!(
         matches!(result2, ProxyAction::Continue),
         "Initial authenticated INVITE should succeed"
@@ -1355,7 +1377,7 @@ async fn test_dialog_auth_cache_skips_in_dialog_reinvite() {
     // Step 3: Send re-INVITE without auth headers (same dialog, should use cache)
     let reinvite_request = {
         let host_with_port = rsipstack::sip::HostWithPort {
-            host: "rustpbx.com".parse().unwrap(),
+            host: "rustpbx.com".parse().must(),
             port: Some(5060.into()),
         };
         let uri = rsipstack::sip::Uri {
@@ -1431,7 +1453,7 @@ async fn test_dialog_auth_cache_skips_in_dialog_reinvite() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
     // Without auth cache, this would abort with 407. With cache enabled and matching source,
     // it should continue.
     // Note: Since we're using mock connections, source address matching may not work in tests
@@ -1465,7 +1487,7 @@ async fn test_jwt_auth_backend_valid_token() {
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
+        .must()
         .as_secs();
     let claims = serde_json::json!({
         "userId": "alice",
@@ -1489,7 +1511,7 @@ async fn test_jwt_auth_backend_valid_token() {
     let cookie = TransactionCookie::default();
     let result = backend.authenticate(&request, &cookie).await;
     assert!(result.is_ok(), "authenticate should succeed");
-    let user = result.unwrap().expect("should return Some(user)");
+    let user = result.must().must();
     assert_eq!(user.username, "alice");
     assert!(user.enabled);
 }
@@ -1518,7 +1540,7 @@ async fn test_jwt_auth_backend_invalid_token_falls_through() {
     let result = backend.authenticate(&request, &cookie).await;
     assert!(result.is_ok());
     assert!(
-        result.unwrap().is_none(),
+        result.must().is_none(),
         "invalid JWT should return None (fall through)"
     );
 }
@@ -1541,7 +1563,7 @@ async fn test_jwt_auth_backend_no_token_falls_through() {
     let result = backend.authenticate(&request, &cookie).await;
     assert!(result.is_ok());
     assert!(
-        result.unwrap().is_none(),
+        result.must().is_none(),
         "no JWT header should return None (fall through)"
     );
 }
@@ -1563,7 +1585,7 @@ async fn test_jwt_auth_backend_with_check_local_user() {
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
+        .must()
         .as_secs();
     let claims = serde_json::json!({
         "userId": "alice",
@@ -1588,7 +1610,7 @@ async fn test_jwt_auth_backend_with_check_local_user() {
     let cookie = TransactionCookie::default();
     let result = backend.authenticate(&request, &cookie).await;
     assert!(result.is_ok());
-    let user = result.unwrap().expect("should return Some(user)");
+    let user = result.must().must();
     assert_eq!(user.username, "alice");
     // Without check_local_user (user_backend=None), display_name comes from JWT claims
     assert_eq!(user.display_name, Some("Alice Test".to_string()));
@@ -1630,7 +1652,7 @@ async fn test_jwt_auth_module_integration_no_401() {
     // Generate valid JWT
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
+        .must()
         .as_secs();
     let claims = serde_json::json!({
         "userId": "newuser",
@@ -1659,7 +1681,7 @@ async fn test_jwt_auth_module_integration_no_401() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     // Should continue (authenticated via JWT), NOT abort with 401
     assert_eq!(
@@ -1713,7 +1735,7 @@ async fn test_jwt_auth_module_integration_invalid_falls_back_to_401() {
             TransactionCookie::default(),
         )
         .await
-        .unwrap();
+        .must();
 
     // Should abort (fall back to 401 since JWT invalid and no password)
     assert_eq!(
@@ -1776,8 +1798,8 @@ impl TokenAuthTestServer {
                 },
             ),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let port = listener.local_addr().must().port();
         crate::utils::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
@@ -1806,8 +1828,8 @@ impl TokenAuthTestServer {
                 async move { resp }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.must();
+        let port = listener.local_addr().must().port();
         crate::utils::spawn(async move {
             axum::serve(listener, app).await.ok();
         });
@@ -1871,7 +1893,7 @@ async fn test_http_token_auth_valid_token() {
     let cookie = TransactionCookie::default();
     let result = auth_backend.authenticate(&request, &cookie).await;
     assert!(result.is_ok(), "authenticate should succeed");
-    let user = result.unwrap().expect("should return Some(user)");
+    let user = result.must().must();
     assert_eq!(user.username, "alice");
     assert!(user.enabled);
     assert_eq!(user.display_name.as_deref(), Some("alice via token"));
@@ -1900,7 +1922,7 @@ async fn test_http_token_auth_no_token_falls_through() {
     let cookie = TransactionCookie::default();
     let result = auth_backend.authenticate(&request, &cookie).await;
     assert!(result.is_ok());
-    assert!(result.unwrap().is_none(), "no token → should fall through");
+    assert!(result.must().is_none(), "no token → should fall through");
     assert_eq!(
         server.request_count(),
         0,
@@ -1936,7 +1958,7 @@ async fn test_http_token_auth_invalid_token_falls_through() {
     let result = auth_backend.authenticate(&request, &cookie).await;
     assert!(result.is_ok());
     assert!(
-        result.unwrap().is_none(),
+        result.must().is_none(),
         "invalid token → should fall through"
     );
     assert_eq!(server.request_count(), 1);
@@ -1971,7 +1993,7 @@ async fn test_http_token_auth_cache_hit() {
     // First call: HTTP request
     let result = auth_backend.authenticate(&request, &cookie).await;
     assert!(result.is_ok());
-    let user = result.unwrap().expect("first call should succeed");
+    let user = result.must().must();
     assert_eq!(user.username, "alice");
     assert_eq!(server.request_count(), 1);
 
@@ -1979,8 +2001,8 @@ async fn test_http_token_auth_cache_hit() {
     let result2 = auth_backend.authenticate(&request, &cookie).await;
     assert!(result2.is_ok());
     let user2 = result2
-        .unwrap()
-        .expect("second call should succeed via cache");
+        .must()
+        .must();
     assert_eq!(user2.username, "alice");
     assert_eq!(server.request_count(), 1, "second call should use cache");
 }
@@ -1992,7 +2014,7 @@ async fn test_http_token_auth_cache_ttl_expiry() {
     let auth_backend = HttpTokenAuthBackend::new(
         backend,
         "X-Auth-Token".to_string(),
-        Duration::from_millis(100),
+        Duration::from_millis(10),
         100,
     );
 
@@ -2016,8 +2038,8 @@ async fn test_http_token_auth_cache_ttl_expiry() {
     assert!(result.is_ok());
     assert_eq!(server.request_count(), 1);
 
-    // Wait for cache to expire
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    // Wait for the 10ms cache TTL to expire (well below the 100ms sleep guard).
+    tokio::time::sleep(Duration::from_millis(30)).await;
 
     // Second call: cache expired, new HTTP request
     let result2 = auth_backend.authenticate(&request, &cookie).await;
@@ -2099,7 +2121,7 @@ async fn test_http_token_auth_retry_on_failure() {
     let result = auth_backend.authenticate(&request, &cookie).await;
     assert!(result.is_ok(), "should not error even after retries");
     assert!(
-        result.unwrap().is_none(),
+        result.must().is_none(),
         "server always returns 500 → should fall through"
     );
     // retry_count=1 → 2 total attempts

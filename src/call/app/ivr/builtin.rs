@@ -95,6 +95,28 @@ fn check_voicemail() -> IvrDefinition {
 
 #[cfg(test)]
 mod tests {
+        trait Must<T> {
+        fn must(self) -> T;
+    }
+
+    impl<T> Must<T> for Option<T> {
+        fn must(self) -> T {
+            match self {
+                Some(value) => value,
+                None => panic!("unexpected None"),
+            }
+        }
+    }
+
+    impl<T, E: std::fmt::Debug> Must<T> for Result<T, E> {
+        fn must(self) -> T {
+            match self {
+                Ok(value) => value,
+                Err(error) => panic!("unexpected error: {error:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -122,7 +144,7 @@ mod tests {
     fn builtin_definitions_validate() {
         for name in ["post_call_csat", "check_voicemail"] {
             let def = get(name).expect(name);
-            def.validate().expect("builtin IVR must validate");
+            def.validate().must();
         }
     }
 
@@ -133,16 +155,16 @@ mod tests {
     /// the max-retries branch and hung up instead of ever chaining.
     #[test]
     fn builtin_trampoline_menus_have_no_dtmf_wait_and_a_timeout_action() {
-        let def = get("post_call_csat").unwrap();
-        let csat = def.menus.get("csat").unwrap();
+        let def = get("post_call_csat").must();
+        let csat = def.menus.get("csat").must();
         assert_eq!(csat.timeout_ms, None, "post_call_csat must not wait");
         assert!(
             csat.timeout_action.is_some(),
             "post_call_csat must chain via timeout_action"
         );
 
-        let def = get("check_voicemail").unwrap();
-        let root = def.root.as_ref().unwrap();
+        let def = get("check_voicemail").must();
+        let root = def.root.as_ref().must();
         assert_eq!(root.timeout_ms, None, "check_voicemail must not wait");
         assert!(
             root.timeout_action.is_some(),
