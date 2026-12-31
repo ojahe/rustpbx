@@ -59,6 +59,7 @@
 | 问题 | 答案与跳转 |
 |---|---|
 | 呼外线要配哪几样？ | SIP Trunk + 呼出路由 + 主叫改写 + NAT/RTP 防火墙。见 [30](30-专题-外呼配置与使用.md) |
+| 怎么和 FreeSWITCH / Asterisk 等其他交换机对接？ | 用双向 IP 中继或注册级联：两边各建 Trunk + 入/出局路由，对齐号码前缀、编码、NAT 与 IP 白名单，自定义头需显式 `header_passthrough`。见 [38](38-专题-对接其他交换机与SIP互联.md) |
 | HTTP Router 超时会怎样？ | `fallback_to_static = true` 时回退静态路由；否则按 SIP 500 失败。见 [40](40-二开对接指南.md) |
 | AI 外呼接通后没声音？ | 查 `preset` 是否在 `[[realtime]].name` 与 `[campaign].allowed_presets`、上游 URL/凭据、网络。见 [31](31-专题-AI外呼配置与使用.md) |
 | 话术编译报变量缺失？ | 名单 `vars_json` 缺 `{{变量}}` 对应键；编译器**不填空串**，直接报错。见 [32](32-专题-话术与流程配置.md) |
@@ -84,6 +85,7 @@
 | 系统架构 | `docs/architecture_zh.md` |
 | 配置全解 | `docs/config/00-overview_zh.md` ~ `08-sipflow_zh.md`、`config.toml.example`（1187 行） |
 | 外呼与 Trunk | `docs/outbound-setup_zh.md`、`docs/trunk-retry.md`、`docs/config/04-routing_zh.md`、`05-trunks-queues_zh.md` |
+| 交换机互联与互通矩阵 | `docs/interop-matrix_zh.md`、`docs/long-tail-protocols_zh.md`、`docs/remaining-todo-guide_zh.md`（第 7 项）、`docs/open-source-integration-plan_zh.md` |
 | AI 外呼 / Campaign | `docs/campaign-ai-outbound-plan_zh.md`（含 §13 业界对标）、`docs/campaign-runtime-semantics_zh.md` |
 | IVR / 步模式 | `docs/ivr_editor_step_mode.md`、`docs/ivr_step_protocol_zh.md`、`examples/unified_ivr_provider.py` |
 | 控制接口 | `docs/api_integration_guide_zh.md`、`docs/rwi_zh.md`、`docs/rwi_events_reference.md`、`docs/api/openapi.json` |
